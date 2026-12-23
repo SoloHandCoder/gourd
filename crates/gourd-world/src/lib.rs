@@ -1,5 +1,6 @@
 //! Chunks and their wire format, plus the traits world generators and storage implement.
 pub mod chunk;
+pub mod light;
 pub use chunk::{BlockEntity, Chunk, Light, Section};
 
 /// Chunk coordinates.
@@ -27,7 +28,7 @@ impl Dim {
         self.sections() as i32 * 16
     }
     pub fn has_sky(self) -> bool {
-        self == Dim::Overworld
+        self != Dim::Nether
     }
     pub fn name(self) -> &'static str {
         ["overworld", "the_nether", "the_end"][self as usize]

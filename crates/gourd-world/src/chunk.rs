@@ -68,6 +68,18 @@ impl Light {
     }
 }
 
+impl Light {
+    /// Back to the uniform form where possible.
+    pub fn compact(&mut self) {
+        if let Light::Data(d) = self
+            && d.iter().all(|b| *b == d[0])
+            && d[0] & 15 == d[0] >> 4
+        {
+            *self = Light::Uniform(d[0] & 15);
+        }
+    }
+}
+
 /// Extra data of a block (chest contents, sign text...).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockEntity {
@@ -96,8 +108,20 @@ pub struct Chunk {
     pub block_entities: HashMap<BlockPos, BlockEntity>,
     /// Mobs and items that should be spawned when the chunk is loaded, vanilla entity NBT.
     pub entities: Vec<Nbt>,
+    /// Scheduled block ticks, only filled while the chunk is on its way to or from storage: position, block id, delay.
+    pub ticks: Vec<(BlockPos, u16, i32)>,
+    /// Data from vanilla that is kept but not used (structures...).
+    pub extra: Vec<(String, Nbt)>,
     /// Changed since it was last saved.
     pub dirty: bool,
+
+    // see `light.rs`
+    /// The light arrays are valid; otherwise `light::prepare` fills them.
+    pub lit: bool,
+    /// Lowest cell open to the sky per column, counted from the bottom of the world.
+    pub sky_open: Box<[i16; 256]>,
+    /// Sections (bits, sky and block) whose light changed since it was last sent.
+    pub light_changed: [u32; 2],
 }
 
 #[inline]
@@ -119,7 +143,12 @@ impl Chunk {
             block_light: vec![Light::Uniform(0); n + 2],
             block_entities: HashMap::new(),
             entities: vec![],
+            ticks: vec![],
+            extra: vec![],
             dirty: false,
+            lit: false,
+            sky_open: Box::new([0; 256]),
+            light_changed: [0; 2],
         }
     }
     fn section(&self, y: i32) -> Option<usize> {
@@ -159,6 +188,12 @@ impl Chunk {
         }
         let i = index(x, y, z);
         (self.sky_light[s as usize].get(i), self.block_light[s as usize].get(i))
+    }
+    pub(crate) fn layer(&self, i: usize) -> &[Light] {
+        if i == 0 { &self.sky_light } else { &self.block_light }
+    }
+    pub(crate) fn layer_mut(&mut self, i: usize) -> &mut [Light] {
+        if i == 0 { &mut self.sky_light } else { &mut self.block_light }
     }
     /// Highest y + 1 whose state matches, or min_y.
     pub fn height(&self, x: i32, z: i32, matches: impl Fn(State) -> bool) -> i32 {
@@ -226,29 +261,26 @@ impl Chunk {
         p = p.list(self.block_entities.iter(), |p, ((x, y, z), be)| {
             p.u8(((x & 15) << 4 | (z & 15)) as u8).i16(*y as i16).varint(be.kind as i32).nbt(&be.nbt)
         });
-        self.write_light(p)
+        self.write_light(p, [u32::MAX; 2])
     }
-    /// The light part shared by `level_chunk_with_light` and `light_update`.
-    pub fn write_light(&self, mut p: Packet) -> Packet {
-        let layers = [&self.sky_light, &self.block_light];
-        let dark = |l: &Light| matches!(l, Light::Uniform(0));
-        for empty in [false, true] {
-            for l in layers {
-                let mut mask = 0u32;
-                l.iter().enumerate().filter(|(_, l)| dark(l) == empty).for_each(|(i, _)| mask |= 1 << i);
-                let b = mask.to_le_bytes();
-                let n = 4 - mask.leading_zeros() as usize / 8;
-                p = p.byte_array(&b[..n]);
-            }
-        }
-        for l in layers {
-            p = p.varint(l.iter().filter(|l| !dark(l)).count() as i32);
-            for l in l.iter().filter(|l| !dark(l)) {
-                p = match l {
-                    Light::Uniform(v) => p.byte_array(&[v | v << 4; 2048]),
-                    Light::Data(d) => p.byte_array(&d[..]),
-                };
-            }
+    /// The light part shared by `level_chunk_with_light` and `light_update`, for the sections in `masks` (sky, block).
+    pub fn write_light(&self, mut p: Packet, masks: [u32; 2]) -> Packet {
+        let layers = [0, 1].map(|i| {
+            let picked = self.layer(i).iter().enumerate().filter(move |(s, _)| masks[i] >> s & 1 != 0);
+            picked.partition::<Vec<_>, _>(|(_, l)| !matches!(l, Light::Uniform(0)))
+        });
+        let write_mask = |p: Packet, sections: &[(usize, &Light)]| {
+            let b = sections.iter().fold(0u32, |m, (s, _)| m | 1 << s).to_le_bytes();
+            let n = b.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+            p.byte_array(&b[..n])
+        };
+        p = layers.iter().fold(p, |p, l| write_mask(p, &l.0));
+        p = layers.iter().fold(p, |p, l| write_mask(p, &l.1));
+        for (lit, _) in &layers {
+            p = p.list(lit.iter(), |p, (_, l)| match l {
+                Light::Uniform(v) => p.byte_array(&[v | v << 4; 2048]),
+                Light::Data(d) => p.byte_array(&d[..]),
+            });
         }
         p
     }
