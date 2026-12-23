@@ -1,13 +1,13 @@
 //! Damage between entities, projectiles, explosions.
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos, distance};
 use crate::physics::{body_box, raycast_solid};
-use crate::projectile::{Projectile, living_near};
+use crate::projectile::{Pickup, Projectile, living_near};
 use crate::server::Server;
 use crate::stats::{Hit, attribute, component, enchant, enchant_bonus};
 use crate::survival::{Cause, exhaust, hurt, ignite, knockback, submerged};
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{attribute as attr, block_of, damage_type, effect, enchantment, entity, info, item, metadata, particle, sound, state};
-use gourd_protocol::Packet;
+use gourd_protocol::{ItemStack, Packet};
 use gourd_world::{BlockPos, Dim};
 use std::collections::HashSet;
 
@@ -171,7 +171,7 @@ pub fn tick(s: &mut Server) {
                 b.vel = [b.vel[0] * 0.7, b.vel[1] * -0.5, b.vel[2] * 0.7];
             }
             let e = w.entities.get_mut(&id).unwrap();
-            let Kind::Tnt { fuse } = &mut e.kind else { continue };
+            let Kind::Tnt { fuse, .. } = &mut e.kind else { continue };
             *fuse -= 1;
             let left = *fuse;
             b.meta.set(metadata::PRIMED_TNT_DATA_FUSE_ID, |m| m.varint(left));
@@ -186,8 +186,9 @@ pub fn tick(s: &mut Server) {
         explode(s, dim, pos, 4.0, false, Some(id));
     }
 }
-/// Replaces a TNT block by a lit one that goes off in `fuse` ticks (80 is normal). The block must already be gone.
-pub fn prime_tnt(s: &mut Server, dim: Dim, pos: BlockPos, fuse: i32) -> EntityId {
+/// Replaces a TNT block by a lit one that goes off in `fuse` ticks (80 is normal), blamed on `owner`.
+/// The caller removes the block.
+pub fn prime_tnt(s: &mut Server, dim: Dim, pos: BlockPos, fuse: i32, owner: Option<EntityId>) -> EntityId {
     let at = [pos.0 as f64 + 0.5, pos.1 as f64, pos.2 as f64 + 0.5];
     let mut b = Body::new(entity::TNT, dim, at);
     let angle = rand::random::<f64>() * std::f64::consts::TAU;
@@ -195,12 +196,29 @@ pub fn prime_tnt(s: &mut Server, dim: Dim, pos: BlockPos, fuse: i32) -> EntityId
     b.meta.set(metadata::PRIMED_TNT_DATA_FUSE_ID, |m| m.varint(fuse));
     b.meta.set(metadata::PRIMED_TNT_DATA_BLOCK_STATE_ID, |m| m.varint(state::TNT as i32));
     s.sound(dim, at, sound::ENTITY_TNT_PRIMED, 4, 1.0, 1.0, None);
-    s.spawn(b, Kind::Tnt { fuse })
+    s.spawn(b, Kind::Tnt { fuse, owner })
 }
 
 /// Launches a projectile (`gourd_data::entity` id: arrow, snowball, egg, ender_pearl, small_fireball...).
+/// Arrows multiply `damage` (2 for bows) by their speed.
 pub fn shoot(s: &mut Server, owner: Option<EntityId>, kind: u16, dim: Dim, pos: Vec3, vel: Vec3, damage: f32) -> Option<EntityId> {
-    let mut p = Projectile { owner, damage, ..Default::default() };
+    shoot_item(s, owner, kind, dim, pos, vel, damage, ItemStack::EMPTY)
+}
+/// [`shoot`] with the item it is made of, which matters for potions, tipped arrows and fireworks.
+#[allow(clippy::too_many_arguments)]
+pub fn shoot_item(
+    s: &mut Server,
+    owner: Option<EntityId>,
+    kind: u16,
+    dim: Dim,
+    pos: Vec3,
+    vel: Vec3,
+    damage: f32,
+    item: ItemStack,
+) -> Option<EntityId> {
+    // skeletons keep their arrows
+    let pickup = if owner.is_none_or(|o| s.players.contains_key(&o)) { Pickup::Always } else { Pickup::Never };
+    let mut p = Projectile { owner, damage, pickup, item: ItemStack { count: 1, ..item }, ..Default::default() };
     if matches!(kind, entity::FIREBALL | entity::SMALL_FIREBALL | entity::WITHER_SKULL | entity::DRAGON_FIREBALL) {
         let len = distance(vel, [0.0; 3]).max(1e-9);
         p.accel = vel.map(|v| v / len * 0.1);
@@ -214,12 +232,12 @@ pub fn explode(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, sour
     let kind = if blame.is_some_and(|b| s.players.contains_key(&b)) { damage_type::PLAYER_EXPLOSION } else { damage_type::EXPLOSION };
     explode_as(s, dim, pos, power, fire, source, kind);
 }
-/// Who is responsible: the shooter of a fireball, or the entity itself if it is alive.
+/// Who is responsible: the shooter of a fireball, who lit the TNT, or the entity itself if it is alive.
 fn blame(s: &Server, dim: Dim, source: Option<EntityId>) -> Option<EntityId> {
     let id = source?;
     match s.world(dim).entities.get(&id).map(|e| &e.kind) {
         Some(Kind::Projectile(p)) => p.owner,
-        Some(Kind::Tnt { .. }) => None,
+        Some(Kind::Tnt { owner, .. }) => *owner,
         _ => Some(id),
     }
 }
@@ -230,7 +248,7 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
     let cause = Cause { kind: damage, attacker: blame(s, dim, source), direct: source };
     push_entities(s, dim, pos, power as f64, source, Some(cause), 1.0);
 
-    let mut drops: Vec<(BlockPos, gourd_protocol::ItemStack)> = vec![];
+    let mut drops: Vec<(BlockPos, ItemStack)> = vec![];
     for &p in &blocks {
         let state = s.block(dim, p);
         if state == 0 {
@@ -239,7 +257,7 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
         let b = block_of(state);
         s.set_block(dim, p, 0);
         if b.name == "tnt" {
-            prime_tnt(s, dim, p, rand::random_range(10..30));
+            prime_tnt(s, dim, p, rand::random_range(10..30), cause.attacker);
             continue;
         }
         let ctx = crate::loot::Context { block: state, explosion: (!tnt).then_some(power), ..Default::default() };

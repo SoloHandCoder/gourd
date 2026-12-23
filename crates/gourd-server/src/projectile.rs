@@ -236,6 +236,7 @@ fn tick_one(s: &mut Server, dim: Dim, id: EntityId) {
         entity::SPLASH_POTION | entity::LINGERING_POTION => (0.05, 0.99),
         entity::LLAMA_SPIT => (0.06, 0.99),
         k if is_arrow(k) => (0.05, 0.99),
+        entity::SHULKER_BULLET => (0.0, 1.0),
         k if is_fireball(k) => (0.0, if p.accel == [0.0; 3] { 1.0 } else { 0.95 }),
         _ => (0.03, 0.99),
     };
@@ -350,7 +351,7 @@ fn hit_entity(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, target
             p.hit.len() as i32 <= p.pierce
         }
         entity::SNOWBALL => {
-            hurt(s, target, if victim == entity::BLAZE { 3.0 } else { 0.0 }, cause(damage_type::THROWN));
+            hurt(s, target, if victim == entity::BLAZE { 3.0 } else { p.damage }, cause(damage_type::THROWN));
             s.entity_event(id, 3);
             false
         }
@@ -400,6 +401,8 @@ fn hit_block(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, at: Blo
     let Some(b) = s.body_mut(id) else { return false };
     let (kind, vel) = (b.kind, b.vel);
     let out = crate::blocks::FACES[face];
+    crate::redstone::projectile_hit(s, dim, at, face, point, id);
+    let Some(b) = s.body_mut(id) else { return false };
     if is_arrow(kind) {
         let len = distance(vel, [0.0; 3]).max(1e-9);
         // sits a little in front of the surface it hit
@@ -416,12 +419,9 @@ fn hit_block(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, at: Blo
         let noise = if kind == entity::TRIDENT { sound::ITEM_TRIDENT_HIT_GROUND } else { sound::ENTITY_ARROW_HIT };
         s.sound(dim, pos, noise, 7, 1.0, 1.2 / (rand::random::<f32>() * 0.2 + 0.9), None);
         let state = s.block(dim, at);
-        if block_of(state).name == "target" && kind != entity::TRIDENT {
-            crate::redstone::block_changed(s, dim, at, state, state);
-        }
         if p.flame && block_of(state).name == "tnt" {
             s.set_block(dim, at, 0);
-            crate::combat::prime_tnt(s, dim, at, 80);
+            crate::combat::prime_tnt(s, dim, at, 80, p.owner);
             return false;
         }
         return true;

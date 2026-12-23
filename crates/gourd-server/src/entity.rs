@@ -283,6 +283,7 @@ pub enum Kind {
     /// Primed TNT, see `combat::prime_tnt`.
     Tnt {
         fuse: i32,
+        owner: Option<EntityId>,
     },
     /// Experience orb worth `value`, standing for `count` merged ones.
     Xp {

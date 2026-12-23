@@ -1,5 +1,5 @@
 //! Redstone: wire, torches, repeaters, comparators, levers, buttons, plates, pistons, doors and lamps reacting. TODO(redstone)
-use crate::entity::EntityId;
+use crate::entity::{EntityId, Vec3};
 use crate::server::Server;
 use gourd_data::State;
 use gourd_world::{BlockPos, Dim};
@@ -15,6 +15,8 @@ pub fn scheduled_tick(_s: &mut Server, _dim: Dim, _p: BlockPos, _state: State) -
 pub fn use_block(_s: &mut Server, _player: EntityId, _dim: Dim, _p: BlockPos, _state: State) -> bool {
     false
 }
+/// A projectile hit a block at `point`: targets give power.
+pub fn projectile_hit(_s: &mut Server, _dim: Dim, _p: BlockPos, _face: usize, _point: Vec3, _projectile: EntityId) {}
 /// Redstone signal (0-15) arriving at a position.
 pub fn power_at(_s: &Server, _dim: Dim, _p: BlockPos) -> u8 {
     0
