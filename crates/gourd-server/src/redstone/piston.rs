@@ -53,9 +53,9 @@ impl Moving {
     fn save(&self) -> Nbt {
         let name = format!("minecraft:{}", block_of(self.state).name);
         let props = block_of(self.state).props.iter().map(|p| (p.name.to_owned(), Nbt::from(prop(self.state, p.name).unwrap_or(""))));
-        let mut moved = compound! { "Name" => name };
+        let mut moved = compound! { "id" => name };
         if !block_of(self.state).props.is_empty() {
-            moved.set("Properties", Nbt::Compound(props.collect()));
+            moved.set("properties", Nbt::Compound(props.collect()));
         }
         compound! {
             "blockState" => moved, "facing" => self.dir as i32, "progress" => self.last_progress as f32,
@@ -64,8 +64,8 @@ impl Moving {
     }
     pub fn load(n: &Nbt) -> Option<Moving> {
         let moved = n.get("blockState")?;
-        let mut state = gourd_data::block_by_name(moved.str("Name")?)?.default;
-        if let Some(Nbt::Compound(props)) = moved.get("Properties") {
+        let mut state = gourd_data::block_by_name(moved.str("id")?)?.default;
+        if let Some(Nbt::Compound(props)) = moved.get("properties") {
             state = props.iter().fold(state, |s, (k, v)| with(s, k, v.as_str().unwrap_or("")));
         }
         let progress = n.f64("progress").unwrap_or(0.0);

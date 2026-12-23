@@ -618,3 +618,21 @@ fn wire_field_is_fast() {
     println!("{each:?} per switch of a 16x16 wire field");
     assert!(each.as_millis() < 20, "{each:?} per switch");
 }
+
+/// A chunk saved while a block is moving finishes the move after loading.
+#[test]
+fn moving_blocks_survive_reload() {
+    let mut t = Test::new();
+    t.put(0, 0, 0, "piston[facing=east]");
+    t.put(1, 0, 0, "oak_log[axis=x]");
+    t.put(0, 1, 0, "redstone_block");
+    t.wait(1);
+    assert_eq!(t.name(2, 0, 0), "moving_piston");
+    let w = t.world_mut(O);
+    let nbt = &w.chunk_at((2, Y, 0)).unwrap().block_entities[&(2, Y, 0)].nbt;
+    assert_eq!(nbt.get("blockState").and_then(|b| b.str("id")), Some("minecraft:oak_log"), "what clients read");
+    w.redstone.moving.clear();
+    t.wait(24);
+    assert_eq!(state_string(t.at(2, 0, 0)), "minecraft:oak_log[axis=x]");
+    assert_eq!(t.name(1, 0, 0), "piston_head");
+}
