@@ -689,6 +689,7 @@ dependencies = [
  "gourd-plugin-types",
  "gourd-protocol",
  "gourd-world",
+ "gourd-worldgen",
  "hmac",
  "md-5",
  "rand",
@@ -715,6 +716,19 @@ dependencies = [
  "gourd-data",
  "gourd-protocol",
  "libc",
+ "tracing",
+]
+
+[[package]]
+name = "gourd-worldgen"
+version = "0.1.0"
+dependencies = [
+ "gourd-data",
+ "gourd-protocol",
+ "gourd-world",
+ "md-5",
+ "serde_json",
+ "sha2",
  "tracing",
 ]
 
