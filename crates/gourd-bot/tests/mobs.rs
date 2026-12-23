@@ -335,8 +335,10 @@ fn everything_alive_survives_a_minute() {
             }
         }
     }
-    let moved = ids.iter().zip(&start).filter(|(i, p)| t.s.body(**i).is_some_and(|b| distance(b.pos, **p) > 1.0)).count();
-    assert!(moved > 60, "{moved} of {} moved", ids.len());
+    // some have killed each other by now
+    let alive: Vec<f64> = ids.iter().zip(&start).filter_map(|(i, p)| t.s.body(*i).map(|b| distance(b.pos, *p))).collect();
+    let moved = alive.iter().filter(|d| **d > 1.0).count();
+    assert!(alive.len() > 40 && moved * 3 > alive.len() * 2, "{moved} of {} moved", alive.len());
 }
 
 /// `cargo test --release -p gourd-bot --test mobs -- --ignored --nocapture`

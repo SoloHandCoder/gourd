@@ -1,7 +1,6 @@
 //! Dispatches packets of players in the world.
 use crate::entity::EntityId;
 use crate::events::Event;
-use crate::player::GameMode;
 use crate::server::Server;
 use anyhow::{Result, ensure};
 use gourd_data::packet::play_c2s as c2s;
@@ -48,13 +47,22 @@ impl Server {
             }
             c2s::PLAYER_ABILITIES => {
                 let fly = r.u8()? & 2 != 0;
-                p.flying = fly && matches!(p.gamemode, GameMode::Creative | GameMode::Spectator);
+                let allowed = p.may_fly();
+                if fly != p.flying && (!allowed || !self.allowed(Event::ToggleFlight { player: id, flying: fly, cancelled: false })) {
+                    self.players.get(&id).into_iter().for_each(|p| p.send_abilities());
+                } else if let Some(p) = self.players.get_mut(&id) {
+                    p.flying = fly;
+                }
             }
             c2s::PLAYER_INPUT => {
                 let i = r.u8()?;
                 p.input = i;
-                p.sneaking = i & 32 != 0;
-                p.body.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 1, p.sneaking);
+                let was = std::mem::replace(&mut p.sneaking, i & 32 != 0);
+                let sneak = p.sneaking;
+                p.body.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 1, sneak);
+                if sneak != was {
+                    self.fire(&mut Event::Sneak { player: id, sneaking: sneak });
+                }
             }
             c2s::PLAYER_COMMAND => {
                 r.varint()?;
@@ -62,7 +70,8 @@ impl Server {
             }
             c2s::PUNCH => {
                 p.vitals.swing = 0;
-                self.send_watchers(id, Packet::new(s2c::SWING_ANIMATION).varint(id).varint(0).varint(1).varint(6), false)
+                self.send_watchers(id, Packet::new(s2c::SWING_ANIMATION).varint(id).varint(0).varint(1).varint(6), false);
+                self.fire(&mut Event::Swing { player: id });
             }
             c2s::CHAT => {
                 let m = r.string(256)?.to_owned();
@@ -90,6 +99,7 @@ impl Server {
                 ensure!(s < 9, "bad hotbar slot");
                 p.inventory.selected = s as usize;
                 self.held_item_changed(id);
+                self.fire(&mut Event::HotbarChange { player: id, slot: s as u8 });
             }
             c2s::SET_CREATIVE_MODE_SLOT => {
                 let (slot, item) = (r.i16()?, ItemStack::read_delimited(&mut r)?);
@@ -154,6 +164,10 @@ impl Server {
             | c2s::BUNDLE_ITEM_SELECTED
             | c2s::PLACE_RECIPE
             | c2s::RENAME_ITEM => {
+                if packet == c2s::CONTAINER_CLICK && !crate::plugins::allow_click(self, id, Reader::new(r.data))? {
+                    self.send_inventory(id);
+                    return Ok(());
+                }
                 crate::containers::packet(self, id, packet, &mut r)?;
             }
             _ => {} // everything else is optional or purely informational
