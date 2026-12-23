@@ -125,12 +125,12 @@ fn digging_takes_time_and_drops() {
     let crack = b.wait(s2c::BLOCK_DESTRUCTION).unwrap();
     assert_eq!(Reader::new(&crack).varint().unwrap(), a.entity_id);
     a.idle(400).unwrap();
-    a.dig(2, (1, -60, 0), 1);
+    a.dig(3, (1, -60, 0), 1);
     assert_eq!(b.wait_block((1, -60, 0)).unwrap(), 0);
     assert_eq!(wait_item(&mut a, item::COBBLESTONE), 1);
     // far too fast: nothing happens at first, the server finishes in its own time
     a.dig(0, (0, -60, 1), 1);
-    a.dig(2, (0, -60, 1), 1);
+    a.dig(3, (0, -60, 1), 1);
     a.log.clear();
     a.idle(150).unwrap();
     assert!(!a.log.iter().any(|(id, _)| *id == s2c::BLOCK_UPDATE), "broke at once");
@@ -214,7 +214,7 @@ fn bows_shoot_and_arrows_stick() {
     let mut a = equipped(&s, "Alice", &[(36, stack(item::BOW, 1)), (37, stack(item::ARROW, 5))]);
     a.use_item();
     a.idle(1200).unwrap();
-    a.dig(5, (0, 0, 0), 0);
+    a.dig(6, (0, 0, 0), 0);
     let arrow = spawned(&mut a, entity::ARROW);
     // stuck in the planks: the in-ground flag is metadata 10
     a.wait_for(|id, d| {
@@ -358,4 +358,32 @@ fn tnt_is_blamed_on_whoever_lit_it() {
     let mut r = Reader::new(&d);
     let fields = [r.varint().unwrap(), r.varint().unwrap(), r.varint().unwrap()];
     assert_eq!(fields, [a.entity_id, damage_type::EXPLOSION as i32, owner + 1]);
+}
+
+#[test]
+fn sprinting_makes_hungry() {
+    let s = survival(|_| {});
+    let mut a = Bot::join(s.addr, "Alice").unwrap();
+    a.send(Packet::new(c2s::PLAYER_COMMAND).varint(a.entity_id).varint(1).varint(0));
+    for i in 0..70 {
+        a.move_to([0.5 + (i % 2) as f64 * 5.0, -60.0, 0.5], true);
+        a.idle(10).unwrap();
+    }
+    a.idle(500).unwrap();
+    let food = a.log.iter().filter(|p| p.0 == s2c::SET_HEALTH).map(|(_, d)| Reader::new(&d[4..]).varint().unwrap()).min();
+    // 350 blocks cost 35 exhaustion: 5 points of saturation, then food
+    assert!((16..20).contains(&food.unwrap()), "{food:?}");
+}
+
+#[test]
+fn forced_spawn_points_need_no_bed() {
+    use gourd_server::{sleep::respawn_place, survival::RespawnPoint};
+    survival(|s| {
+        let mut point = RespawnPoint { dim: Dim::Overworld, pos: (4, -60, 4), forced: false };
+        assert_eq!(respawn_place(s, point), None);
+        point.forced = true;
+        assert_eq!(respawn_place(s, point).map(|p| p[0]), Some(4.5));
+        s.world_mut(Dim::Overworld).set_raw((4, -59, 4), state::STONE);
+        assert_eq!(respawn_place(s, point), None);
+    });
 }

@@ -159,7 +159,7 @@ fn ray_box(from: Vec3, dir: Vec3, b: &Aabb) -> Option<f64> {
     (enter <= exit).then_some(enter)
 }
 /// First living entity (or other projectile target) on a path.
-fn first_hit(s: &Server, dim: Dim, from: Vec3, step: Vec3, skip: impl Fn(EntityId) -> bool) -> Option<(f64, EntityId)> {
+pub fn first_hit(s: &Server, dim: Dim, from: Vec3, step: Vec3, skip: impl Fn(EntityId) -> bool) -> Option<(f64, EntityId)> {
     let players = s.players.values().filter(|p| !p.dead && p.gamemode != crate::player::GameMode::Spectator).map(|p| &p.body);
     let others = s.world(dim).entities.values().filter(|e| !e.removed && matches!(e.kind, Kind::Mob(_))).map(|e| &e.body);
     let mut best: Option<(f64, EntityId)> = None;

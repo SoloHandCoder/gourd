@@ -2,7 +2,7 @@
 use crate::entity::EntityId;
 use crate::server::Server;
 use anyhow::Result;
-use gourd_protocol::Reader;
+use gourd_protocol::{ItemStack, Reader};
 use gourd_world::{BlockPos, Dim};
 
 #[derive(Clone, Debug)]
@@ -12,6 +12,8 @@ pub struct Menu {}
 pub fn open_block(_s: &mut Server, _id: EntityId, _dim: Dim, _pos: BlockPos) -> bool {
     false
 }
+/// Copies what a container item remembers (contents, name) from the block at `pos` onto its drop.
+pub fn keep_contents(_s: &Server, _dim: Dim, _pos: BlockPos, _item: &mut ItemStack) {}
 /// Closes whatever window the player has open and returns loose items.
 pub fn close(_s: &mut Server, _id: EntityId) {}
 /// Container packets from the client; `packet` is a `play_c2s` id.

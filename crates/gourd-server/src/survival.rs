@@ -14,6 +14,16 @@ use gourd_protocol::{ItemStack, Packet, Text};
 use gourd_world::{BlockPos, Dim};
 use std::collections::HashMap;
 
+/// A personal spawn point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RespawnPoint {
+    pub dim: Dim,
+    /// Head of the bed, or the block to stand in if `forced`.
+    pub pos: BlockPos,
+    /// Set by a command: no bed needed, only space for the player.
+    pub forced: bool,
+}
+
 /// Player-only state of a life.
 #[derive(Clone, Debug)]
 pub struct Vitals {
@@ -25,8 +35,8 @@ pub struct Vitals {
     /// Progress to the next level, 0-1.
     pub xp_progress: f32,
     pub xp_total: i32,
-    /// Bed to respawn at (its head).
-    pub respawn: Option<(Dim, BlockPos)>,
+    /// Where to come back after dying instead of at the world spawn.
+    pub respawn: Option<RespawnPoint>,
     /// Bed the player lies in and for how many ticks.
     pub sleeping: Option<(BlockPos, u32)>,
     /// Item held in use, see `using.rs`.
@@ -985,12 +995,12 @@ pub fn player_command(s: &mut Server, id: EntityId, action: i32) {
 /// The respawn button.
 pub fn respawn(s: &mut Server, id: EntityId) {
     let Some(p) = s.players.get(&id).filter(|p| p.dead) else { return };
-    let bed = p.vitals.respawn;
-    let at = bed.and_then(|(dim, pos)| Some((dim, crate::sleep::stand_up(s, dim, pos)?)));
+    let point = p.vitals.respawn;
+    let at = point.and_then(|r| Some((r.dim, crate::sleep::respawn_place(s, r)?)));
     let (x, y, z) = s.spawn;
     let (dim, pos) = at.unwrap_or((Dim::Overworld, [x as f64 + 0.5, y as f64, z as f64 + 0.5]));
     let p = s.players.get_mut(&id).unwrap();
-    p.vitals = Vitals { respawn: at.and(bed), ..Default::default() };
+    p.vitals = Vitals { respawn: at.and(point), ..Default::default() };
     p.dead = false;
     p.sprinting = false;
     p.sneaking = false;
@@ -1004,7 +1014,7 @@ pub fn respawn(s: &mut Server, id: EntityId) {
     p.body.pos = pos;
     let health = max_health(&p.body);
     p.body.living.hurt_time = 0;
-    if bed.is_some() && at.is_none() {
+    if point.is_some() && at.is_none() {
         p.send(Packet::new(s2c::GAME_EVENT).u8(0).f32(0.0));
     }
     set_health(s, id, health);

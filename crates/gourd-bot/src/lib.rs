@@ -216,7 +216,7 @@ impl Bot {
         self.pos = pos;
         self.send(Packet::new(play_c2s::MOVE_PLAYER_POS).f64(pos[0]).f64(pos[1]).f64(pos[2]).u8(on_ground as u8));
     }
-    /// 0 start digging, 1 abort, 2 finish; see `Server::player_action`.
+    /// 0 start digging, 2 abort, 3 finish; see `Server::player_action`.
     pub fn dig(&mut self, action: i32, pos: BlockPos, face: u8) {
         self.seq += 1;
         self.send(Packet::new(play_c2s::PLAYER_ACTION).varint(action).pos(pos).u8(face).varint(self.seq));

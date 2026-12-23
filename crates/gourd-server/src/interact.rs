@@ -19,11 +19,11 @@ impl Server {
             p.ack = Some(p.ack.unwrap_or(0).max(seq));
         }
     }
-    /// 0 start digging, 1 abort, 2 finish, 3 drop stack, 4 drop item, 5 release use item, 6 swap hands
+    /// 0 start digging, 1 other face, 2 abort, 3 finish, 4 drop stack, 5 drop item, 6 release use item, 7 cancel use, 8 swap hands, 9 stab
     pub fn player_action(&mut self, id: EntityId, action: i32, pos: BlockPos, _face: usize, seq: i32) {
         let Some(p) = self.players.get_mut(&id) else { return };
         match action {
-            0 | 2 => {
+            0 | 3 => {
                 self.acknowledge(id, seq);
                 let p = &self.players[&id];
                 if !self.in_reach(id, pos) || matches!(p.gamemode, GameMode::Spectator | GameMode::Adventure) {
@@ -32,20 +32,23 @@ impl Server {
                 if p.creative() && action == 0 {
                     self.break_block(id, pos);
                 } else {
-                    crate::survival::dig(self, id, pos, action == 2);
+                    crate::survival::dig(self, id, pos, action == 3);
                 }
             }
-            1 => p.digging = None,
-            3 | 4 => {
+            2 => p.digging = None,
+            4 | 5 => {
                 let slot = p.inventory.hand_slot(0);
-                let n = if action == 3 { i32::MAX } else { 1 };
+                let n = if action == 4 { i32::MAX } else { 1 };
                 let item = p.inventory.slots[slot].take(n);
                 let rest = p.inventory.slots[slot].clone();
                 self.set_slot(id, slot, rest);
                 self.drop_from_player(id, item);
             }
-            5 => crate::survival::release_item(self, id),
-            6 => {
+            6 => crate::survival::release_item(self, id),
+            7 => crate::using::stop(self, id),
+            9 => crate::combat::stab(self, id),
+            8 => {
+                p.vitals.using = None;
                 let (a, b) = (p.inventory.hand_slot(0), p.inventory.hand_slot(1));
                 p.inventory.slots.swap(a, b);
                 self.send_inventory(id);

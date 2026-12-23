@@ -1,6 +1,7 @@
 //! Beds: sleeping, skipping the night and waking up.
 use crate::entity::{EntityId, Kind, Vec3};
 use crate::server::Server;
+use crate::survival::RespawnPoint;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{Aabb, block_in_tag, entity, info, metadata, prop, prop_on, shape, state, with};
 use gourd_protocol::{Packet, Text};
@@ -56,8 +57,9 @@ pub fn use_bed(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos) -> bool {
         actionbar(s, id, "block.minecraft.bed.obstructed");
     } else {
         let p = s.players.get_mut(&id).unwrap();
-        if p.vitals.respawn != Some((dim, head)) {
-            p.vitals.respawn = Some((dim, head));
+        let point = Some(RespawnPoint { dim, pos: head, forced: false });
+        if p.vitals.respawn != point {
+            p.vitals.respawn = point;
             p.message(Text::translate("block.minecraft.set_spawn", []));
         }
         if !dark(s) {
@@ -118,6 +120,20 @@ pub fn wake(s: &mut Server, id: EntityId) {
     s.move_entity(id, to);
 }
 
+/// Where a player with this spawn point appears, `None` if the bed is gone or there is no space.
+pub fn respawn_place(s: &mut Server, r: RespawnPoint) -> Option<Vec3> {
+    if !r.forced {
+        return stand_up(s, r.dim, r.pos);
+    }
+    s.load_chunk_now(r.dim, (r.pos.0 >> 4, r.pos.2 >> 4));
+    let at = [r.pos.0 as f64 + 0.5, r.pos.1 as f64 + 0.1, r.pos.2 as f64 + 0.5];
+    crate::physics::is_free(s.world(r.dim), player_box(at)).then_some(at)
+}
+fn player_box([x, y, z]: Vec3) -> Aabb {
+    let ty = gourd_data::entity_type(entity::PLAYER);
+    let h = ty.width / 2.0;
+    Aabb { min: [x - h, y, z - h], max: [x + h, y + ty.height, z + h] }
+}
 /// A free place next to a bed, `None` if the bed is gone or walled in.
 pub fn stand_up(s: &mut Server, dim: Dim, head: BlockPos) -> Option<Vec3> {
     s.load_chunk_now(dim, (head.0 >> 4, head.2 >> 4));
@@ -127,7 +143,6 @@ pub fn stand_up(s: &mut Server, dim: Dim, head: BlockPos) -> Option<Vec3> {
     }
     let foot = crate::blocks::offset(head, facing(bed) ^ 1);
     let w = s.world(dim);
-    let ty = gourd_data::entity_type(entity::PLAYER);
     let floor = |p: BlockPos| shape(info(w.get(p)).collision).iter().map(|b| b.max[1]).fold(f64::NEG_INFINITY, f64::max);
     let mut spots = vec![];
     for (bx, by, bz) in [head, foot] {
@@ -139,10 +154,9 @@ pub fn stand_up(s: &mut Server, dim: Dim, head: BlockPos) -> Option<Vec3> {
     spots.into_iter().find_map(|p| {
         let below = floor((p.0, p.1 - 1, p.2));
         let y = if below.is_finite() { (p.1 - 1) as f64 + below } else { return None };
-        let (x, z, h) = (p.0 as f64 + 0.5, p.2 as f64 + 0.5, ty.width / 2.0);
-        let area = Aabb { min: [x - h, y, z - h], max: [x + h, y + ty.height, z + h] };
+        let at = [p.0 as f64 + 0.5, y, p.2 as f64 + 0.5];
         let safe = info(w.get(p)).fluid_kind() != 2 && !block_in_tag(w.get(p), "fire");
-        (safe && crate::physics::is_free(w, area)).then_some([x, y, z])
+        (safe && crate::physics::is_free(w, player_box(at))).then_some(at)
     })
 }
 

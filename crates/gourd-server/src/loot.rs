@@ -83,7 +83,8 @@ pub fn drop_block(s: &mut Server, dim: Dim, pos: BlockPos, state: State) {
 fn drop_with(s: &mut Server, dim: Dim, pos: BlockPos, state: State, ctx: Context) {
     let table = block_of(state).loot;
     if !table.is_empty() {
-        for i in roll(table, ctx) {
+        for mut i in roll(table, ctx) {
+            crate::containers::keep_contents(s, dim, pos, &mut i);
             s.pop_item(dim, pos, i);
         }
     }

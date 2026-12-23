@@ -128,6 +128,15 @@ pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
     }
     exhaust(s, attacker, 0.1);
 }
+/// Thrust with a spear: hits whatever is in line.
+pub fn stab(s: &mut Server, attacker: EntityId) {
+    let Some(p) = s.players.get(&attacker).filter(|p| component(p.inventory.held(), "piercing_weapon").is_object()) else { return };
+    let (dim, eye, look) = (p.body.dim, p.body.eye(), p.body.look().map(|c| c * 4.5));
+    let wall = raycast_solid(s.world(dim), eye, look).map_or(f64::INFINITY, |(_, _, at)| distance(at, eye) / 4.5);
+    if let Some((_, target)) = crate::projectile::first_hit(s, dim, eye, look, |e| e == attacker).filter(|h| h.0 < wall) {
+        player_attack(s, attacker, target);
+    }
+}
 /// Bonus of a falling mace.
 fn smash_damage(fallen: f32) -> f32 {
     match fallen {
@@ -255,13 +264,16 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
             continue;
         }
         let b = block_of(state);
-        s.set_block(dim, p, 0);
         if b.name == "tnt" {
+            s.set_block(dim, p, 0);
             prime_tnt(s, dim, p, rand::random_range(10..30), cause.attacker);
             continue;
         }
         let ctx = crate::loot::Context { block: state, explosion: (!tnt).then_some(power), ..Default::default() };
-        for mut i in if b.loot.is_empty() { vec![] } else { crate::loot::roll(b.loot, ctx) } {
+        let mut dropped = if b.loot.is_empty() { vec![] } else { crate::loot::roll(b.loot, ctx) };
+        dropped.iter_mut().for_each(|i| crate::containers::keep_contents(s, dim, p, i));
+        s.set_block(dim, p, 0);
+        for mut i in dropped {
             // few big stacks instead of hundreds of single items
             for (_, d) in &mut drops {
                 let n = i.count.min((d.max_stack() - d.count).min(16));
