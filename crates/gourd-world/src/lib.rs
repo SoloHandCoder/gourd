@@ -1,5 +1,9 @@
 //! Chunks and their wire format, plus the traits world generators and storage implement.
+pub mod anvil;
 pub mod chunk;
+pub mod light;
+mod region;
+pub use anvil::Anvil;
 pub use chunk::{BlockEntity, Chunk, Light, Section};
 
 /// Chunk coordinates.
@@ -27,7 +31,7 @@ impl Dim {
         self.sections() as i32 * 16
     }
     pub fn has_sky(self) -> bool {
-        self == Dim::Overworld
+        self != Dim::Nether
     }
     pub fn name(self) -> &'static str {
         ["overworld", "the_nether", "the_end"][self as usize]
@@ -47,7 +51,20 @@ pub trait Generator: Send + Sync {
 /// Loads and saves chunks. Called from worker threads.
 pub trait Storage: Send + Sync {
     fn load(&self, dim: Dim, pos: ChunkPos) -> anyhow::Result<Option<Chunk>>;
+    /// May write in the background; `load` and `read_file` always see what was saved last.
     fn save(&self, dim: Dim, chunk: &Chunk) -> anyhow::Result<()>;
+    /// Reads a compressed NBT file such as `level.dat`, by path inside the world folder.
+    fn read_file(&self, _path: &str) -> anyhow::Result<Option<gourd_protocol::Nbt>> {
+        Ok(None)
+    }
+    /// Replaces a compressed NBT file.
+    fn write_file(&self, _path: &str, _data: gourd_protocol::Nbt) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// Waits until everything is safely on disk.
+    fn flush(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 /// Keeps nothing; for tests.

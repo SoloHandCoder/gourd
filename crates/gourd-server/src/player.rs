@@ -7,7 +7,7 @@ use crate::net::{ClientInfo, Conn, write_profile};
 use crate::server::Server;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{entity, metadata};
-use gourd_protocol::{Packet, Text};
+use gourd_protocol::{ItemStack, Packet, Text};
 use gourd_world::{ChunkPos, Dim};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -52,6 +52,11 @@ pub struct Player {
     pub inventory: Inventory,
     /// Open container, see `containers.rs`.
     pub menu: Option<crate::containers::Menu>,
+    /// What the client knows about its slots.
+    pub sync: crate::containers::Sync,
+    pub ender_chest: Vec<ItemStack>,
+    /// Decides what enchanting tables offer; changes with every enchantment.
+    pub enchant_seed: i32,
     /// Health, hunger, experience, effects: see `survival.rs`.
     pub vitals: crate::survival::Vitals,
     /// On the death screen.
@@ -60,6 +65,8 @@ pub struct Player {
     pub digging: Option<(gourd_world::BlockPos, u64)>,
     /// Latency in milliseconds.
     pub ping: i32,
+    /// What was last read or written, see `playerdata.rs`.
+    pub saved: gourd_protocol::Nbt,
 
     // chunk streaming
     pub view_distance: i32,
@@ -131,9 +138,6 @@ impl Server {
         if let Some(old) = self.players.values().find(|p| p.profile.uuid == profile.uuid).map(|p| p.body.id) {
             self.kick(old, Text::translate("multiplayer.disconnect.duplicate_login", []));
         }
-        if self.players.len() >= self.config.max_players {
-            return refuse(Text::translate("multiplayer.disconnect.server_full", []));
-        }
         let spawn = self.spawn;
         let mut body = Body::new(entity::PLAYER, Dim::Overworld, [spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5]);
         body.uuid = profile.uuid;
@@ -144,7 +148,7 @@ impl Server {
             info,
             body,
             gamemode: self.default_gamemode(),
-            op_level: 0,
+            op_level: self.level_of(profile.uuid),
             flying: false,
             fly_allowed: false,
             fly_speed: 1.0,
@@ -153,10 +157,14 @@ impl Server {
             sprinting: false,
             inventory: Inventory::default(),
             menu: None,
+            sync: Default::default(),
+            ender_chest: vec![ItemStack::EMPTY; 27],
+            enchant_seed: rand::random(),
             vitals: Default::default(),
             dead: false,
             digging: None,
             ping: 0,
+            saved: gourd_protocol::Nbt::Compound(vec![]),
             view_distance: self.config.view_distance,
             chunks: HashSet::new(),
             wanted: vec![],
@@ -183,14 +191,15 @@ impl Server {
             .varint(self.config.view_distance)
             .varint(self.config.simulation_distance)
             .bool(false) // reduced debug info
-            .bool(true) // death screen
+            .bool(!self.rules.immediate_respawn) // death screen
             .bool(false); // limited crafting
         p.send(p.spawn_info(login, self.config.world_type == "flat").bool(self.config.online_mode).bool(false));
         p.send(Packet::new(s2c::CHANGE_DIFFICULTY).varint(self.difficulty()).bool(false));
         p.send_abilities();
         p.send(Packet::new(s2c::SET_HELD_SLOT).varint(p.inventory.selected as i32));
         self.players.insert(id, p);
-        self.net.online.store(self.players.len(), Ordering::Relaxed);
+        self.access.known.insert(name.to_lowercase(), Some((&self.players[&id].profile).into()));
+        self.update_status();
         self.broadcast(Self::player_info([&self.players[&id]]));
         self.players[&id].send(Self::player_info(self.players.values()));
         self.send_world_info(id);
@@ -200,6 +209,9 @@ impl Server {
         };
         self.teleport(id, pos, yaw, pitch);
         self.send_inventory(id);
+        for p in crate::crafting::JOIN_PACKETS.iter() {
+            self.players[&id].conn.send_bytes(p.clone());
+        }
         crate::commands::send_tree(self, id);
         crate::survival::send_all(self, id);
         let mut e = Event::Join { player: id, message: Some(Text::translate("multiplayer.player.joined", [name.into()]).color("yellow")) };
@@ -216,7 +228,7 @@ impl Server {
             Packet::new(s2c::INITIALIZE_BORDER).f64(0.0).f64(0.0).f64(5.9999968E7).f64(5.9999968E7).varlong(0).varint(29999984).varint(5).varint(15),
         );
         p.send(self.time_packet());
-        p.send(Packet::new(s2c::SET_DEFAULT_SPAWN_POSITION).string("minecraft:overworld").pos(self.spawn).f32(0.0).f32(0.0));
+        p.send(self.spawn_packet());
         p.send(Packet::new(s2c::GAME_EVENT).u8(13).f32(0.0)); // chunks are coming
     }
 
@@ -247,7 +259,7 @@ impl Server {
         self.save_player(id);
         let p = self.players.remove(&id).unwrap();
         self.conns.remove(&p.conn.id);
-        self.net.online.store(self.players.len(), Ordering::Relaxed);
+        self.update_status();
         for w in p.body.seen_by.iter().filter_map(|w| self.players.get(w)) {
             w.send(Packet::new(s2c::REMOVE_ENTITIES).varint(1).varint(id));
         }
@@ -366,15 +378,10 @@ impl Server {
         }
     }
 
-    /// Reason to refuse a login (bans, whitelist), if any.
-    fn may_join(&self, _profile: &Profile, _addr: std::net::SocketAddr) -> Option<Text> {
-        None // TODO(commands): ban list and whitelist
-    }
-    /// Restores saved state (position, inventory...) into a joining player.
-    fn load_player(&mut self, _p: &mut Player) {
-        // TODO(storage)
-    }
-    pub fn save_player(&mut self, _id: EntityId) {
-        // TODO(storage)
+    /// Player count and names for the server list.
+    fn update_status(&self) {
+        const SAMPLE: usize = 12;
+        self.net.online.store(self.players.len(), Ordering::Relaxed);
+        *self.net.sample.lock().unwrap() = self.players.values().take(SAMPLE).map(|p| (p.profile.name.clone(), p.profile.uuid)).collect();
     }
 }

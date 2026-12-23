@@ -24,7 +24,11 @@ pub fn block_boxes(w: &World, area: Aabb) -> Vec<Aabb> {
         for z in lo[2]..=hi[2] {
             // one lower, for shapes taller than a block such as fences
             for y in lo[1] - 1..=hi[1] {
-                for s in shape(info(w.get((x, y, z))).collision) {
+                let state = info(w.get((x, y, z)));
+                if state.block == gourd_data::block::MOVING_PISTON {
+                    out.extend(crate::redstone::moving_boxes(w, (x, y, z)).into_iter().filter(|b| overlaps(b, &area)));
+                }
+                for s in shape(state.collision) {
                     let o = [x as f64, y as f64, z as f64];
                     let b = Aabb { min: std::array::from_fn(|i| s.min[i] + o[i]), max: std::array::from_fn(|i| s.max[i] + o[i]) };
                     if overlaps(&b, &area) {

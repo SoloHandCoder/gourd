@@ -43,6 +43,7 @@ public class Extract {
     Path out = Path.of(args[0]);
     BlockGetterHolder g = new BlockGetterHolder();
     JsonArray blocks = new JsonArray();
+    JsonObject instruments = new JsonObject();
     for (Block b : BuiltInRegistries.BLOCK) {
       JsonObject o = new JsonObject();
       o.addProperty("name", BuiltInRegistries.BLOCK.getKey(b).getPath());
@@ -67,6 +68,9 @@ public class Extract {
       o.addProperty("jump", b.getJumpFactor());
       o.addProperty("tool", d.requiresCorrectToolForDrops());
       o.addProperty("push", d.getPistonPushReaction().name().toLowerCase());
+      String ins = d.instrument().getSerializedName();
+      if (!instruments.has(ins)) instruments.add(ins, new JsonArray());
+      if (!ins.equals("harp")) instruments.getAsJsonArray(ins).add(BuiltInRegistries.BLOCK.getKey(b).getPath());
       o.addProperty("loot", b.getLootTable().map(k -> k.identifier().getPath()).orElse(""));
       List<Integer> flags = new ArrayList<>(), light = new ArrayList<>(), damp = new ArrayList<>(), col = new ArrayList<>(),
           outl = new ArrayList<>(), occ = new ArrayList<>(), fluid = new ArrayList<>(), sturdy = new ArrayList<>();
@@ -108,6 +112,7 @@ public class Extract {
     bo.add("blocks", blocks);
     JsonArray sh = new JsonArray(); shapes.forEach(sh::add); bo.add("shapes", sh);
     Files.writeString(out.resolve("blocks.json"), bo.toString());
+    Files.writeString(out.resolve("instruments.json"), instruments.toString());
 
     // the entity class is only visible in the generic type of the constants: EntityType<Zombie> ZOMBIE
     Map<Object, Class<?>> classes = new HashMap<>();

@@ -2,8 +2,7 @@
 //! 0 crafting result, 1-4 crafting grid, 5-8 armour (head to feet), 9-35 main, 36-44 hotbar, 45 off hand.
 use crate::entity::EntityId;
 use crate::server::Server;
-use gourd_data::packet::play_s2c as s2c;
-use gourd_protocol::{ItemStack, Packet};
+use gourd_protocol::ItemStack;
 
 pub const HOTBAR: usize = 36;
 pub const OFFHAND: usize = 45;
@@ -53,24 +52,21 @@ impl Inventory {
 impl Server {
     /// Sends the whole inventory window.
     pub fn send_inventory(&mut self, id: EntityId) {
-        let Some(p) = self.players.get(&id) else { return };
-        let k =
-            Packet::new(s2c::CONTAINER_SET_CONTENT).varint(0).varint(0).list(p.inventory.slots.iter(), |k, i| k.item(i)).item(&p.inventory.cursor);
-        p.send(k);
+        crate::containers::send_all(self, id);
         self.held_item_changed(id);
     }
     /// Changes one inventory slot and tells the client.
     pub fn set_slot(&mut self, id: EntityId, slot: usize, item: ItemStack) {
         let Some(p) = self.players.get_mut(&id) else { return };
         p.inventory.slots[slot] = if item.is_empty() { ItemStack::EMPTY } else { item };
-        p.send(Packet::new(s2c::CONTAINER_SET_SLOT).varint(0).varint(0).i16(slot as i16).item(&p.inventory.slots[slot]));
+        crate::containers::sync(self, id);
         self.held_item_changed(id);
     }
     /// Gives an item, dropping what does not fit.
     pub fn give(&mut self, id: EntityId, item: ItemStack) {
         let Some(p) = self.players.get_mut(&id) else { return };
         let rest = p.inventory.add(item);
-        self.send_inventory(id);
+        crate::containers::sync(self, id);
         if !rest.is_empty() {
             self.drop_from_player(id, rest);
         }
@@ -81,8 +77,12 @@ impl Server {
         let s = &p.inventory.slots;
         p.body.equipment = [p.inventory.held(), &s[OFFHAND], &s[8], &s[7], &s[6], &s[5]].map(Clone::clone);
     }
-    pub fn creative_slot(&mut self, id: EntityId, slot: i16, item: ItemStack) {
+    pub fn creative_slot(&mut self, id: EntityId, slot: i16, mut item: ItemStack) {
         let Some(p) = self.players.get_mut(&id) else { return };
+        // component data we can't read would be passed on to other clients and could crash them
+        let sent = item.components.added.len();
+        item.components.added.retain(|(c, wire)| gourd_protocol::component::to_nbt(*c, wire).is_some());
+        let refused = item.components.added.len() < sent;
         if !p.creative() || item.count > item.max_stack() {
             return;
         }
@@ -90,7 +90,11 @@ impl Server {
             self.drop_from_player(id, item);
         } else if (1..=45).contains(&slot) {
             p.inventory.slots[slot as usize] = item;
+            crate::containers::client_set(self, id, slot as usize);
             self.held_item_changed(id);
+            if refused {
+                self.send_inventory(id);
+            }
         }
     }
 }

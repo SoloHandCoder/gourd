@@ -1,6 +1,6 @@
 use crate::{BlockPos, ChunkPos, Dim};
 use gourd_data::{State, block_in_tag, flag, info};
-use gourd_protocol::{ItemStack, Nbt, Packet};
+use gourd_protocol::{ItemStack, Nbt, Packet, compound};
 use std::collections::HashMap;
 
 /// 4096 values, stored as one value while uniform. Indexed `y << 8 | z << 4 | x`.
@@ -35,8 +35,8 @@ impl Cells {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
     pub states: Cells,
-    /// Biome ids per 4x4x4 cell, indexed `y << 4 | z << 2 | x`.
-    pub biomes: Box<[u16; 64]>,
+    /// Biome id of every block, same index order as `states`.
+    pub biomes: Cells,
 }
 
 /// Nibble light data of one section: 2048 bytes, low nibble first, same index order as blocks.
@@ -68,6 +68,18 @@ impl Light {
     }
 }
 
+impl Light {
+    /// Back to the uniform form where possible.
+    pub fn compact(&mut self) {
+        if let Light::Data(d) = self
+            && d.iter().all(|b| *b == d[0])
+            && d[0] & 15 == d[0] >> 4
+        {
+            *self = Light::Uniform(d[0] & 15);
+        }
+    }
+}
+
 /// Extra data of a block (chest contents, sign text...).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlockEntity {
@@ -80,8 +92,71 @@ pub struct BlockEntity {
 }
 
 impl BlockEntity {
+    const OWN_KEYS: [&str; 5] = ["id", "x", "y", "z", "keepPacked"];
+
     pub fn new(kind: u16, slots: usize) -> Self {
         Self { kind, items: vec![ItemStack::EMPTY; slots], nbt: Nbt::Compound(vec![]) }
+    }
+    /// Reads vanilla's form, where items are part of the NBT. `None` for unknown kinds.
+    pub fn from_nbt(mut nbt: Nbt) -> Option<(BlockPos, Self)> {
+        let pos = [nbt.i64("x")?, nbt.i64("y")?, nbt.i64("z")?].map(|c| c as i32);
+        let kind = gourd_data::id_of("block_entity_type", nbt.str("id")?)?;
+        let (slots, key) = item_storage(kind);
+        let stored = nbt.get(key).cloned();
+        if let Nbt::Compound(c) = &mut nbt {
+            c.retain(|(k, _)| k != key && !Self::OWN_KEYS.contains(&&k[..]));
+        }
+        let mut items = vec![ItemStack::EMPTY; slots];
+        match &stored {
+            Some(Nbt::List(l)) => {
+                for i in l {
+                    let slot = i.i64("Slot").unwrap_or(0) as u8 as usize;
+                    items.resize(items.len().max(slot + 1), ItemStack::EMPTY);
+                    items[slot] = ItemStack::from_nbt(i);
+                }
+            }
+            Some(i) if slots == 1 => items[0] = ItemStack::from_nbt(i),
+            _ => {}
+        }
+        Some(((pos[0], pos[1], pos[2]), Self { kind, items, nbt }))
+    }
+    /// The inverse of [`BlockEntity::from_nbt`].
+    pub fn to_nbt(&self, (x, y, z): BlockPos) -> Nbt {
+        let id = format!("minecraft:{}", gourd_data::name_of("block_entity_type", self.kind));
+        let mut n = compound! { "id" => id, "x" => x, "y" => y, "z" => z, "keepPacked" => false };
+        if let (Nbt::Compound(n), Nbt::Compound(own)) = (&mut n, &self.nbt) {
+            n.extend(own.iter().filter(|(k, _)| !BlockEntity::OWN_KEYS.contains(&&k[..])).cloned());
+        }
+        let filled = || self.items.iter().enumerate().filter(|(_, i)| !i.is_empty());
+        match item_storage(self.kind) {
+            (_, "Items") if !self.items.is_empty() => {
+                let list = filled().map(|(slot, i)| {
+                    let mut i = i.to_nbt();
+                    i.set("Slot", slot as i8);
+                    i
+                });
+                n.set("Items", list.collect::<Vec<_>>());
+            }
+            (_, key) => filled().take(1).for_each(|(_, i)| n.set(key, i.to_nbt())),
+        }
+        n
+    }
+}
+
+/// How vanilla stores the items of a block entity: number of slots and NBT key.
+fn item_storage(kind: u16) -> (usize, &'static str) {
+    use gourd_data::block_entity::*;
+    match kind {
+        CHEST | TRAPPED_CHEST | BARREL | SHULKER_BOX => (27, "Items"),
+        DISPENSER | DROPPER | CRAFTER => (9, "Items"),
+        CHISELED_BOOKSHELF => (6, "Items"),
+        HOPPER | BREWING_STAND => (5, "Items"),
+        CAMPFIRE => (4, "Items"),
+        FURNACE | BLAST_FURNACE | SMOKER | SHELF => (3, "Items"),
+        JUKEBOX => (1, "RecordItem"),
+        LECTERN => (1, "Book"),
+        DECORATED_POT | BRUSHABLE_BLOCK => (1, "item"),
+        _ => (0, "Items"),
     }
 }
 
@@ -96,8 +171,22 @@ pub struct Chunk {
     pub block_entities: HashMap<BlockPos, BlockEntity>,
     /// Mobs and items that should be spawned when the chunk is loaded, vanilla entity NBT.
     pub entities: Vec<Nbt>,
+    /// The entities are out in the world and not in `entities`, so saving must leave the stored ones alone.
+    pub entities_live: bool,
+    /// Scheduled block ticks, only filled while the chunk is on its way to or from storage: position, block id, delay.
+    pub ticks: Vec<(BlockPos, u16, i32)>,
+    /// Data from vanilla that is kept but not used (structures...).
+    pub extra: Vec<(String, Nbt)>,
     /// Changed since it was last saved.
     pub dirty: bool,
+
+    // see `light.rs`
+    /// The light arrays are valid; otherwise `light::prepare` fills them.
+    pub lit: bool,
+    /// Lowest cell open to the sky per column, counted from the bottom of the world.
+    pub sky_open: Box<[i16; 256]>,
+    /// Sections (bits, sky and block) whose light changed since it was last sent.
+    pub light_changed: [u32; 2],
 }
 
 #[inline]
@@ -114,12 +203,18 @@ impl Chunk {
         Self {
             dim,
             pos,
-            sections: vec![Section { states: Cells::Uniform(0), biomes: Box::new([biome; 64]) }; n],
+            sections: vec![Section { states: Cells::Uniform(0), biomes: Cells::Uniform(biome) }; n],
             sky_light: vec![Light::Uniform(sky); n + 2],
             block_light: vec![Light::Uniform(0); n + 2],
             block_entities: HashMap::new(),
             entities: vec![],
+            entities_live: false,
+            ticks: vec![],
+            extra: vec![],
             dirty: false,
+            lit: false,
+            sky_open: Box::new([0; 256]),
+            light_changed: [0; 2],
         }
     }
     fn section(&self, y: i32) -> Option<usize> {
@@ -144,11 +239,11 @@ impl Chunk {
     }
     pub fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
         let y = y.clamp(self.dim.min_y(), self.dim.min_y() + self.dim.height() - 1);
-        self.sections[self.section(y).unwrap()].biomes[((y >> 2 & 3) << 4 | (z >> 2 & 3) << 2 | (x >> 2 & 3)) as usize]
+        self.sections[self.section(y).unwrap()].biomes.get(index(x, y, z))
     }
     pub fn set_biome(&mut self, x: i32, y: i32, z: i32, biome: u16) {
         if let Some(s) = self.section(y) {
-            self.sections[s].biomes[((y >> 2 & 3) << 4 | (z >> 2 & 3) << 2 | (x >> 2 & 3)) as usize] = biome;
+            self.sections[s].biomes.set(index(x, y, z), biome);
         }
     }
     /// (sky, block) light at a position.
@@ -159,6 +254,12 @@ impl Chunk {
         }
         let i = index(x, y, z);
         (self.sky_light[s as usize].get(i), self.block_light[s as usize].get(i))
+    }
+    pub(crate) fn layer(&self, i: usize) -> &[Light] {
+        if i == 0 { &self.sky_light } else { &self.block_light }
+    }
+    pub(crate) fn layer_mut(&mut self, i: usize) -> &mut [Light] {
+        if i == 0 { &mut self.sky_light } else { &mut self.block_light }
     }
     /// Highest y + 1 whose state matches, or min_y.
     pub fn height(&self, x: i32, z: i32, matches: impl Fn(State) -> bool) -> i32 {
@@ -217,35 +318,35 @@ impl Chunk {
                 Cells::Uniform(v) => data.u8(0).varint(*v as i32),
                 Cells::Dense(d) => write_paletted(data, &d[..], 4, 8, bits_for(gourd_data::state_count())),
             };
-            data = write_paletted(data, &s.biomes[..], 1, 3, bits_for(gourd_data::registry("worldgen/biome").len()));
+            data = match &s.biomes {
+                Cells::Uniform(v) => data.u8(0).varint(*v as i32),
+                Cells::Dense(d) => write_paletted(data, &d[..], 1, 8, bits_for(gourd_data::registry("worldgen/biome").len())),
+            };
         }
         p = p.byte_array(&data.buf);
         p = p.list(self.block_entities.iter(), |p, ((x, y, z), be)| {
             p.u8(((x & 15) << 4 | (z & 15)) as u8).i16(*y as i16).varint(be.kind as i32).nbt(&be.nbt)
         });
-        self.write_light(p)
+        self.write_light(p, [u32::MAX; 2])
     }
-    /// The light part shared by `level_chunk_with_light` and `light_update`.
-    pub fn write_light(&self, mut p: Packet) -> Packet {
-        let layers = [&self.sky_light, &self.block_light];
-        let dark = |l: &Light| matches!(l, Light::Uniform(0));
-        for empty in [false, true] {
-            for l in layers {
-                let mut mask = 0u32;
-                l.iter().enumerate().filter(|(_, l)| dark(l) == empty).for_each(|(i, _)| mask |= 1 << i);
-                let b = mask.to_le_bytes();
-                let n = 4 - mask.leading_zeros() as usize / 8;
-                p = p.byte_array(&b[..n]);
-            }
-        }
-        for l in layers {
-            p = p.varint(l.iter().filter(|l| !dark(l)).count() as i32);
-            for l in l.iter().filter(|l| !dark(l)) {
-                p = match l {
-                    Light::Uniform(v) => p.byte_array(&[v | v << 4; 2048]),
-                    Light::Data(d) => p.byte_array(&d[..]),
-                };
-            }
+    /// The light part shared by `level_chunk_with_light` and `light_update`, for the sections in `masks` (sky, block).
+    pub fn write_light(&self, mut p: Packet, masks: [u32; 2]) -> Packet {
+        let layers = [0, 1].map(|i| {
+            let picked = self.layer(i).iter().enumerate().filter(move |(s, _)| masks[i] >> s & 1 != 0);
+            picked.partition::<Vec<_>, _>(|(_, l)| !matches!(l, Light::Uniform(0)))
+        });
+        let write_mask = |p: Packet, sections: &[(usize, &Light)]| {
+            let b = sections.iter().fold(0u32, |m, (s, _)| m | 1 << s).to_le_bytes();
+            let n = b.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+            p.byte_array(&b[..n])
+        };
+        p = layers.iter().fold(p, |p, l| write_mask(p, &l.0));
+        p = layers.iter().fold(p, |p, l| write_mask(p, &l.1));
+        for (lit, _) in &layers {
+            p = p.list(lit.iter(), |p, (_, l)| match l {
+                Light::Uniform(v) => p.byte_array(&[v | v << 4; 2048]),
+                Light::Data(d) => p.byte_array(&d[..]),
+            });
         }
         p
     }
@@ -266,7 +367,7 @@ impl MotionBlocking {
     }
 }
 
-fn bits_for(n: usize) -> u32 {
+pub(crate) fn bits_for(n: usize) -> u32 {
     usize::BITS - (n - 1).leading_zeros()
 }
 

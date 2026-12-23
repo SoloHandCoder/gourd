@@ -58,12 +58,32 @@ for n in static["item"]:
 save("items.json", {n: {strip(k): v for k, v in c.items()} for n, c in items.items()})
 save("recipes.json", tree("recipe"))
 save("loot_tables.json", tree("loot_table"))
+save("dispense_behaviors.json", tree("dispense_behavior"))
 save("damage_types.json", tree("damage_type"))
 save("enchantments.json", tree("enchantment"))
 save("biomes.json", tree("worldgen/biome"))
 save("dimension_types.json", tree("dimension_type"))
-for f in ("blocks.json", "entities.json", "serializers.json"):
+for f in ("blocks.json", "entities.json", "serializers.json", "instruments.json"):
     save(f, json.load(open(os.path.join(ex, f))))
+
+# block states a tool or honeycomb turns into others: item -> [{from: to, ...}] with sound, particle and conditions
+transforms = {}
+for tool, entries in tree("block_transformer").items():
+    transforms[tool] = []
+    for e in entries:
+        blocks_to, need_air = {}, False
+        for r in e["block_state_provider"]["rules"]:
+            cond = r["if_true"].get("predicates") or [r["if_true"]]
+            need_air |= len(cond) > 1
+            key = cond[0].get("blocks") or "#" + cond[0]["tag"]
+            to = r["then"].get("source", r["then"])["id"]
+            for k in key if isinstance(key, list) else [key]:
+                blocks_to[k.replace("minecraft:", "")] = strip(to)
+        transforms[tool].append({"blocks": blocks_to, "need_air": need_air, "sound": strip(e["sound"]), "particle": e.get("particle", ""),
+                                 "not_below": "down" in e.get("disallowed_faces", []), "loot": strip(e.get("loot", ""))})
+sound_sets = {n: {strip(k): strip(v) if isinstance(v, str) else v for k, v in s.items()} for n, s in tree("block_sound_set").items()}
+save("block_extra.json", {"sound_sets": sound_sets, "transforms": transforms,
+                          "blocks": {k: v for k, v in json.load(open(os.path.join(ex, "block_extra.json"))).items() if v}})
 
 packets = json.load(open(os.path.join(gen, "reports/packets.json")))
 blocks = json.load(open(os.path.join(ex, "blocks.json")))["blocks"]

@@ -79,6 +79,15 @@ impl Server {
                 let (n, text) = (r.varint()?, r.string(32500)?.to_owned());
                 crate::commands::suggest(self, id, n, &text);
             }
+            c2s::SIGN_UPDATE => {
+                let pos = r.pos()?;
+                let lines = [r.string(384)?, r.string(384)?, r.string(384)?, r.string(384)?];
+                crate::blocks::signs::update(self, id, pos, lines, r.varint()? == 1);
+            }
+            c2s::PICK_ITEM_FROM_BLOCK => {
+                let pos = r.pos()?;
+                crate::blocks::usage::pick_block(self, id, pos);
+            }
             c2s::SET_CARRIED_ITEM => {
                 let s = r.u16()?;
                 ensure!(s < 9, "bad hotbar slot");
@@ -119,7 +128,13 @@ impl Server {
                     crate::survival::respawn(self, id);
                 }
             }
-            c2s::CONTAINER_CLICK | c2s::CONTAINER_CLOSE | c2s::CONTAINER_BUTTON_CLICK | c2s::PLACE_RECIPE | c2s::RENAME_ITEM => {
+            c2s::CONTAINER_CLICK
+            | c2s::CONTAINER_CLOSE
+            | c2s::CONTAINER_BUTTON_CLICK
+            | c2s::CONTAINER_SLOT_STATE_CHANGED
+            | c2s::BUNDLE_ITEM_SELECTED
+            | c2s::PLACE_RECIPE
+            | c2s::RENAME_ITEM => {
                 if packet == c2s::CONTAINER_CLICK && !crate::plugins::allow_click(self, id, Reader::new(r.data))? {
                     self.send_inventory(id);
                     return Ok(());
@@ -160,6 +175,10 @@ impl Server {
         }
         (p.body.pos, p.body.yaw, p.body.pitch, p.body.head_yaw) = (to, yaw, pitch.clamp(-90.0, 90.0), yaw);
         p.body.on_ground = on_ground;
+        if on_ground {
+            let (dim, fell) = (p.body.dim, p.body.fall_distance + (from[1] - to[1]).max(0.0));
+            crate::blocks::stepped_on(self, dim, to, fell);
+        }
         crate::survival::moved(self, id, from, to, on_ground);
         Ok(())
     }

@@ -449,3 +449,4 @@ fn guide_compiles() {
     std::fs::write(base.join("snippets/src/lib.rs"), code + "#[plugin]\nfn main(_: &mut Setup) {}\n").unwrap();
     cargo_build(&base.join("snippets"));
 }
+

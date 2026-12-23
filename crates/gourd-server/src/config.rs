@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `gourd.toml`. Missing keys take their defaults; the file is created on first start.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -28,6 +28,23 @@ pub struct Config {
     pub whitelist: bool,
     /// Packets of at least this many bytes are compressed; -1 turns compression off.
     pub compression_threshold: i32,
+    /// Refuse players whose session was started from another address (VPNs, proxies). Online mode only.
+    pub prevent_proxy_connections: bool,
+    /// Where official services are looked up. Change only to test against a local mock.
+    pub discovery_url: String,
+    /// Players sending more packets than this per second are kicked; 0 turns the limit off.
+    pub max_packets_per_second: u32,
+    /// Connections one address may open within 10 seconds; 0 turns the limit off. Local connections are never limited.
+    pub connections_per_address: u32,
+    /// Operator level of players who are not in ops.json. Leave at 0 on real servers.
+    pub default_op_level: i32,
+    /// Remote console, off when the password is empty.
+    pub rcon_address: String,
+    pub rcon_password: String,
+
+    /// Folder of the config file, where ban lists and the like are kept.
+    #[serde(skip)]
+    pub dir: PathBuf,
 }
 
 impl Default for Config {
@@ -49,6 +66,14 @@ impl Default for Config {
             pvp: true,
             whitelist: false,
             compression_threshold: 256,
+            prevent_proxy_connections: false,
+            discovery_url: "https://discovery.minecraftservices.com/minecraft/client".into(),
+            max_packets_per_second: 500,
+            connections_per_address: 20,
+            default_op_level: 0,
+            rcon_address: "127.0.0.1:25575".into(),
+            rcon_password: String::new(),
+            dir: PathBuf::new(),
         }
     }
 }
@@ -56,14 +81,61 @@ impl Default for Config {
 impl Config {
     pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref();
+        let dir = path.parent().unwrap_or(Path::new("")).to_owned();
         if !path.exists() {
-            let c = Self::default();
+            let c = Self { dir, ..Self::default() };
             std::fs::write(path, toml::to_string_pretty(&c)?)?;
             return Ok(c);
         }
         let mut c: Self = toml::from_str(&std::fs::read_to_string(path)?)?;
+        c.dir = dir;
         c.view_distance = c.view_distance.clamp(2, 32);
         c.simulation_distance = c.simulation_distance.clamp(2, c.view_distance);
         Ok(c)
+    }
+
+    /// False for in-memory servers (tests), which must not touch the disk.
+    pub fn persistent(&self) -> bool {
+        !self.world_dir.is_empty()
+    }
+    /// Changes one setting in the config file, leaving the rest of the file as the owner wrote it.
+    pub fn persist(&self, key: &str, value: impl Into<toml::Value>) {
+        if !self.persistent() {
+            return;
+        }
+        let path = self.dir.join("gourd.toml");
+        let result = std::fs::read_to_string(&path).and_then(|t| std::fs::write(&path, set_key(&t, key, &value.into())));
+        if let Err(e) = result {
+            tracing::warn!("could not save {key} to {}: {e}", path.display());
+        }
+    }
+}
+
+/// Replaces a top level key, or adds it at the start of the file.
+fn set_key(text: &str, key: &str, value: &toml::Value) -> String {
+    let new = format!("{key} = {value}");
+    let mut found = false;
+    let top = text.lines().take_while(|l| !l.trim_start().starts_with('[')).count();
+    let mut lines: Vec<&str> = text.lines().collect();
+    for l in &mut lines[..top] {
+        if l.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
+            *l = &new;
+            found = true;
+        }
+    }
+    if !found {
+        lines.insert(0, &new);
+    }
+    lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn set_key_keeps_the_rest() {
+        let old = "# mine\npvp = true # comment\nwhitelist = false\n[other]\npvp = 1\n";
+        let new = super::set_key(old, "pvp", &false.into());
+        assert_eq!(new, "# mine\npvp = false\nwhitelist = false\n[other]\npvp = 1\n");
+        assert!(super::set_key(old, "motd", &"a \"b\"".into()).parse::<toml::Table>().is_ok_and(|t| t["motd"].as_str() == Some("a \"b\"")));
     }
 }

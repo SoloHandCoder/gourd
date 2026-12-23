@@ -7,6 +7,25 @@ use serde_json::{Value, json};
 pub struct Text(pub Value);
 
 impl Text {
+    /// Colour names in the order of the codes `&0` to `&f`.
+    pub const COLORS: [&str; 16] = [
+        "black",
+        "dark_blue",
+        "dark_green",
+        "dark_aqua",
+        "dark_red",
+        "dark_purple",
+        "gold",
+        "gray",
+        "dark_gray",
+        "blue",
+        "green",
+        "aqua",
+        "red",
+        "light_purple",
+        "yellow",
+        "white",
+    ];
     pub fn plain(s: impl Into<String>) -> Self {
         Text(json!({ "text": s.into() }))
     }
@@ -16,24 +35,6 @@ impl Text {
     }
     /// Text with `&a`/`§a` style colour codes, as commonly used in configs and plugins.
     pub fn legacy(s: &str) -> Self {
-        const COLORS: [&str; 16] = [
-            "black",
-            "dark_blue",
-            "dark_green",
-            "dark_aqua",
-            "dark_red",
-            "dark_purple",
-            "gold",
-            "gray",
-            "dark_gray",
-            "blue",
-            "green",
-            "aqua",
-            "red",
-            "light_purple",
-            "yellow",
-            "white",
-        ];
         let mut root = Text::plain("");
         let mut cur = Text::plain("");
         let mut run = String::new();
@@ -59,7 +60,7 @@ impl Text {
                 root = root.append(cur.clone());
             }
             match (color, style) {
-                (Some(i), _) => cur = Text::plain("").color(COLORS[i as usize]),
+                (Some(i), _) => cur = Text::plain("").color(Self::COLORS[i as usize]),
                 (_, Some(s)) => cur.0[s] = true.into(),
                 _ => cur = Text::plain(""),
             }

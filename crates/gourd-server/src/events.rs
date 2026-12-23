@@ -107,11 +107,12 @@ pub enum Event {
         button: i32,
         cancelled: bool,
     },
-    /// Click in a window opened with `containers::open_custom`.
+    /// A click in a menu opened with `containers::open_custom`. Slots after the menu's own are the player's.
     MenuClick {
         player: EntityId,
         menu: u64,
         slot: i32,
+        /// 0 left, 1 right, 2 middle.
         button: i32,
     },
     /// Such a window was closed, by the player or because another one opened.

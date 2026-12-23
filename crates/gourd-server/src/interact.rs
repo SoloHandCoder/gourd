@@ -1,5 +1,5 @@
 //! Player hands: digging, placing, using items.
-use crate::blocks::{center, offset};
+use crate::blocks::{center, offset, shape, usage};
 use crate::entity::EntityId;
 use crate::events::Event;
 use crate::player::GameMode;
@@ -33,9 +33,13 @@ impl Server {
                     return self.resend(id, pos);
                 }
                 let Some(p) = self.players.get(&id) else { return };
+                let dim = p.body.dim;
                 if p.creative() && action == 0 {
                     self.break_block(id, pos);
                 } else {
+                    if action == 0 {
+                        crate::redstone::punch(self, dim, pos);
+                    }
                     crate::survival::dig(self, id, pos, action == 2);
                 }
             }
@@ -83,8 +87,20 @@ impl Server {
             self.resend(id, pos);
             return false;
         }
+        if self.players[&id].creative() {
+            crate::containers::creative_break(self, dim, pos, state);
+        }
         crate::loot::block_broken(self, id, dim, pos, state);
-        self.set_block(dim, pos, 0);
+        // in creative mode the other half of a door or bed must not drop anything
+        let half = shape::other_half(state).map(|f| offset(pos, f)).filter(|q| shape::same_block(self.block(dim, *q), state));
+        if let Some(q) = half.filter(|_| self.players.get(&id).is_some_and(|p| p.creative())) {
+            let old = self.block(dim, q);
+            self.world_mut(dim).set_raw(q, shape::fluid_of(old));
+            self.set_block(dim, pos, shape::fluid_of(state));
+            crate::blocks::block_changed(self, dim, q, old, shape::fluid_of(old));
+        } else {
+            self.set_block(dim, pos, shape::fluid_of(state));
+        }
         self.level_event(dim, pos, 2001, state as i32, Some(id));
         true
     }
@@ -104,10 +120,11 @@ impl Server {
             return self.resend(id, target);
         }
         let p = &self.players[&id];
-        if !(p.sneaking && !p.inventory.held().is_empty()) && use_block(self, id, dim, pos, face, cursor) {
-            return;
-        }
-        if !self.place_block(id, hand, pos, face, cursor) {
+        let holds = (0..2).any(|h| !p.inventory.slots[p.inventory.hand_slot(h)].is_empty());
+        let done = !(p.sneaking && holds) && usage::use_on(self, id, hand, dim, pos, face, cursor)
+            || usage::item_on_block(self, id, hand, dim, pos, face)
+            || self.place_block(id, hand, pos, face, cursor);
+        if !done {
             self.resend(id, pos);
             self.resend(id, target);
         }
@@ -118,17 +135,13 @@ impl Server {
         let dim = p.body.dim;
         let slot = p.inventory.hand_slot(hand);
         let item = p.inventory.slots[slot].clone();
-        if item.is_empty() || p.gamemode == GameMode::Adventure {
+        // lily pads find their place on the water in `item_in_air`
+        let floats = matches!(item.id, gourd_data::item::LILY_PAD | gourd_data::item::FROGSPAWN);
+        if item.is_empty() || floats || p.gamemode == GameMode::Adventure {
             return false;
         }
         let Some(block) = gourd_data::block_for_item(item.id) else { return false };
-        let replaceable = |s: State| info(s).is(flag::REPLACEABLE) || info(s).is(flag::AIR);
-        let pos = if replaceable(self.block(dim, clicked)) { clicked } else { offset(clicked, face) };
-        let w = self.world(dim);
-        if !w.in_height(pos.1) || !w.loaded(pos) || !replaceable(w.get(pos)) {
-            return false;
-        }
-        let Some(state) = placement_state(self, id, block, pos, face, cursor) else { return false };
+        let Some((pos, state)) = usage::placement(self, id, block, clicked, face, cursor) else { return false };
         if self.blocked_by_entity(dim, pos, state) {
             return false;
         }
@@ -139,10 +152,14 @@ impl Server {
         if !p.creative() {
             let mut left = p.inventory.slots[slot].clone();
             left.take(1);
+            if item.id == gourd_data::item::POWDER_SNOW_BUCKET {
+                left = gourd_protocol::ItemStack::new(gourd_data::item::BUCKET, 1);
+            }
             self.set_slot(id, slot, left);
         }
-        self.set_block(dim, pos, state);
-        placed(self, id, dim, pos, state, &item);
+        usage::put(self, dim, pos, state);
+        usage::placed(self, id, dim, pos, state);
+        crate::containers::placed(self, dim, pos, &item);
         true
     }
 
@@ -161,10 +178,10 @@ impl Server {
 
     pub fn use_item(&mut self, id: EntityId, hand: i32, seq: i32) {
         self.acknowledge(id, seq);
-        if self.allowed(Event::UseItem { player: id, hand, cancelled: false }) {
-            crate::survival::use_item(self, id, hand);
-        } else {
+        if !self.allowed(Event::UseItem { player: id, hand, cancelled: false }) {
             self.send_inventory(id);
+        } else if !usage::item_in_air(self, id, hand) {
+            crate::survival::use_item(self, id, hand);
         }
     }
     pub fn interact_entity(&mut self, id: EntityId, target: EntityId, hand: i32) {
@@ -175,15 +192,3 @@ impl Server {
         }
     }
 }
-
-/// Which state a block gets when placed, `None` if it can't go there. TODO(blocks): every orientation rule
-fn placement_state(_s: &Server, _id: EntityId, block: &gourd_data::Block, _pos: BlockPos, face: usize, _cursor: [f32; 3]) -> Option<State> {
-    let axis = ["y", "y", "z", "z", "x", "x"][face];
-    Some(gourd_data::with(block.default, "axis", axis))
-}
-/// Right click on a block (doors, buttons, chests...). True if it did something. TODO(blocks, containers)
-fn use_block(s: &mut Server, id: EntityId, dim: gourd_world::Dim, pos: BlockPos, _face: usize, _cursor: [f32; 3]) -> bool {
-    crate::containers::open_block(s, id, dim, pos)
-}
-/// After a player placed a block (second half of doors, block entities from item data...). TODO(blocks)
-fn placed(_s: &mut Server, _id: EntityId, _dim: gourd_world::Dim, _pos: BlockPos, _state: State, _item: &gourd_protocol::ItemStack) {}
