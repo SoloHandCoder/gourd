@@ -1,0 +1,58 @@
+//! A loaded dimension.
+use crate::entity::{Entity, EntityId};
+use gourd_data::State;
+use gourd_world::{BlockPos, Chunk, ChunkPos, Dim};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+pub struct World {
+    pub dim: Dim,
+    pub chunks: HashMap<ChunkPos, Chunk>,
+    pub entities: HashMap<EntityId, Entity>,
+    /// Block changes to send at the end of the tick.
+    pub changed: HashSet<BlockPos>,
+    /// Chunks whose light changed and must be resent.
+    pub relit: HashSet<ChunkPos>,
+    /// Scheduled block ticks: due game time -> (position, block id).
+    pub ticks: BTreeMap<u64, Vec<(BlockPos, u16)>>,
+    /// Chunks being loaded or generated.
+    pub pending: HashSet<ChunkPos>,
+}
+
+impl World {
+    pub fn new(dim: Dim) -> Self {
+        Self {
+            dim,
+            chunks: HashMap::new(),
+            entities: HashMap::new(),
+            changed: HashSet::new(),
+            relit: HashSet::new(),
+            ticks: BTreeMap::new(),
+            pending: HashSet::new(),
+        }
+    }
+    pub fn chunk_at(&self, (x, _, z): BlockPos) -> Option<&Chunk> {
+        self.chunks.get(&(x >> 4, z >> 4))
+    }
+    pub fn chunk_at_mut(&mut self, (x, _, z): BlockPos) -> Option<&mut Chunk> {
+        self.chunks.get_mut(&(x >> 4, z >> 4))
+    }
+    /// Block state, air where nothing is loaded.
+    pub fn get(&self, p: BlockPos) -> State {
+        self.chunk_at(p).map_or(0, |c| c.get(p.0, p.1, p.2))
+    }
+    pub fn loaded(&self, p: BlockPos) -> bool {
+        self.chunk_at(p).is_some()
+    }
+    pub fn in_height(&self, y: i32) -> bool {
+        (self.dim.min_y()..self.dim.min_y() + self.dim.height()).contains(&y)
+    }
+    /// Changes a block and tells clients, without neighbour updates. Prefer `Server::set_block`.
+    pub fn set_raw(&mut self, p: BlockPos, state: State) -> State {
+        let Some(c) = self.chunk_at_mut(p) else { return 0 };
+        let old = c.set(p.0, p.1, p.2, state);
+        if old != state {
+            self.changed.insert(p);
+        }
+        old
+    }
+}

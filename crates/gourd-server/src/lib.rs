@@ -1,0 +1,31 @@
+//! The Gourd server. See docs/ARCHITECTURE.md for how the pieces fit together.
+pub mod auth;
+pub mod blocks;
+pub mod chat;
+pub mod chunks;
+pub mod combat;
+pub mod commands;
+pub mod config;
+pub mod containers;
+pub mod crafting;
+pub mod entity;
+pub mod events;
+pub mod fluids;
+pub mod interact;
+pub mod inventory;
+pub mod items;
+pub mod light;
+pub mod loot;
+pub mod mobs;
+pub mod net;
+pub mod physics;
+pub mod play;
+pub mod player;
+pub mod plugins;
+pub mod redstone;
+pub mod server;
+pub mod survival;
+pub mod world;
+
+pub use config::Config;
+pub use server::Server;

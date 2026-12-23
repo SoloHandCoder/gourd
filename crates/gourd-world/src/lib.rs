@@ -1,0 +1,81 @@
+//! Chunks and their wire format, plus the traits world generators and storage implement.
+pub mod chunk;
+pub use chunk::{BlockEntity, Chunk, Light, Section};
+
+/// Chunk coordinates.
+pub type ChunkPos = (i32, i32);
+/// Block coordinates.
+pub type BlockPos = (i32, i32, i32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Dim {
+    Overworld,
+    Nether,
+    End,
+}
+
+impl Dim {
+    pub const ALL: [Dim; 3] = [Dim::Overworld, Dim::Nether, Dim::End];
+    pub fn min_y(self) -> i32 {
+        if self == Dim::Overworld { -64 } else { 0 }
+    }
+    /// Number of 16-block sections.
+    pub fn sections(self) -> usize {
+        if self == Dim::Overworld { 24 } else { 16 }
+    }
+    pub fn height(self) -> i32 {
+        self.sections() as i32 * 16
+    }
+    pub fn has_sky(self) -> bool {
+        self == Dim::Overworld
+    }
+    pub fn name(self) -> &'static str {
+        ["overworld", "the_nether", "the_end"][self as usize]
+    }
+    pub fn from_name(s: &str) -> Option<Dim> {
+        Dim::ALL.into_iter().find(|d| d.name() == gourd_data::strip_ns(s))
+    }
+}
+
+/// Makes new chunks. Called from worker threads, must be deterministic for a seed.
+pub trait Generator: Send + Sync {
+    fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk;
+    /// Where new players appear in the overworld.
+    fn spawn(&self) -> BlockPos;
+}
+
+/// Loads and saves chunks. Called from worker threads.
+pub trait Storage: Send + Sync {
+    fn load(&self, dim: Dim, pos: ChunkPos) -> anyhow::Result<Option<Chunk>>;
+    fn save(&self, dim: Dim, chunk: &Chunk) -> anyhow::Result<()>;
+}
+
+/// Keeps nothing; for tests.
+pub struct NoStorage;
+impl Storage for NoStorage {
+    fn load(&self, _: Dim, _: ChunkPos) -> anyhow::Result<Option<Chunk>> {
+        Ok(None)
+    }
+    fn save(&self, _: Dim, _: &Chunk) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+/// Classic superflat: bedrock, two dirt, grass.
+pub struct Flat;
+impl Generator for Flat {
+    fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk {
+        use gourd_data::state;
+        let mut c = Chunk::new(dim, pos);
+        let y = dim.min_y();
+        for (i, s) in [state::BEDROCK, state::DIRT, state::DIRT, state::GRASS_BLOCK].into_iter().enumerate() {
+            for xz in 0..256 {
+                c.set(xz & 15, y + i as i32, xz >> 4, s);
+            }
+        }
+        c
+    }
+    fn spawn(&self) -> BlockPos {
+        (0, -60, 0)
+    }
+}

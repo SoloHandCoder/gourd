@@ -1,0 +1,10 @@
+[package]
+name = "gourd-world"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gourd-data.workspace = true
+gourd-protocol.workspace = true
+anyhow.workspace = true

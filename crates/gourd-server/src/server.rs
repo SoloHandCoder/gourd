@@ -1,0 +1,235 @@
+//! The game thread: owns all state and runs 20 ticks per second.
+use crate::config::Config;
+use crate::entity::EntityId;
+use crate::net::{ConnId, NetEvent, NetShared};
+use crate::player::{GameMode, Player};
+use crate::world::World;
+use gourd_protocol::{Packet, Text};
+use gourd_world::{BlockPos, Chunk, Dim, Flat, Generator, NoStorage, Storage};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+pub const TICK: Duration = Duration::from_millis(50);
+
+pub struct Server {
+    pub config: Config,
+    pub worlds: [World; 3],
+    pub players: HashMap<EntityId, Player>,
+    pub conns: HashMap<ConnId, EntityId>,
+    /// Ticks since the server started.
+    pub tick: u64,
+    /// Total world age and time of day, both in ticks.
+    pub game_time: u64,
+    pub day_time: u64,
+    pub spawn: BlockPos,
+    pub generator: Arc<dyn Generator>,
+    pub storage: Arc<dyn Storage>,
+    pub commands: crate::commands::Commands,
+    pub plugins: crate::plugins::Plugins,
+    pub net: Arc<NetShared>,
+    /// Set to stop after the current tick. Shared with signal handlers and tests.
+    pub stop: Arc<AtomicBool>,
+    pub addr: std::net::SocketAddr,
+    pub(crate) chunk_tx: mpsc::Sender<Chunk>,
+    pub(crate) chunk_rx: mpsc::Receiver<Chunk>,
+    net_rx: tokio::sync::mpsc::UnboundedReceiver<NetEvent>,
+    console: mpsc::Receiver<String>,
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl Server {
+    /// Binds the port and prepares the world.
+    pub fn start(config: Config) -> anyhow::Result<Server> {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        let listener = runtime.block_on(tokio::net::TcpListener::bind(&config.address))?;
+        let addr = listener.local_addr()?;
+        let (net_tx, net_rx) = tokio::sync::mpsc::unbounded_channel();
+        let net = Arc::new(NetShared::new(config.clone(), net_tx));
+        let (chunk_tx, chunk_rx) = mpsc::channel();
+        // TODO(worldgen, storage): pick by config.world_type / config.world_dir
+        let generator: Arc<dyn Generator> = Arc::new(Flat);
+        let storage: Arc<dyn Storage> = Arc::new(NoStorage);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (line_tx, console) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines().map_while(Result::ok) {
+                if line_tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let s = stop.clone();
+        runtime.spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                s.store(true, Ordering::Relaxed);
+            }
+        });
+        let mut server = Server {
+            worlds: Dim::ALL.map(World::new),
+            players: HashMap::new(),
+            conns: HashMap::new(),
+            tick: 0,
+            game_time: 0,
+            day_time: 1000,
+            spawn: generator.spawn(),
+            generator,
+            storage,
+            commands: Default::default(),
+            plugins: Default::default(),
+            net: net.clone(),
+            stop,
+            addr,
+            chunk_tx,
+            chunk_rx,
+            net_rx,
+            console,
+            _runtime: runtime,
+            config,
+        };
+        crate::commands::register(&mut server);
+        crate::plugins::load_all(&mut server);
+        let (x, _, z) = server.spawn;
+        server.load_chunk_now(Dim::Overworld, (x >> 4, z >> 4));
+        server._runtime.spawn(crate::net::listen(listener, net));
+        tracing::info!("Gourd for Minecraft {} listening on {addr}", gourd_data::VERSION);
+        Ok(server)
+    }
+
+    /// Runs until `/stop`, ctrl-c or [`Server::stop`].
+    pub fn run(mut self) {
+        let mut next = Instant::now();
+        while !self.stop.load(Ordering::Relaxed) {
+            self.tick();
+            next += TICK;
+            let now = Instant::now();
+            if next > now {
+                std::thread::sleep(next - now);
+            } else if now - next > Duration::from_secs(2) {
+                tracing::warn!("can't keep up, skipping {} ticks", (now - next).as_millis() / 50);
+                next = now;
+            }
+        }
+        self.shutdown();
+    }
+
+    pub fn tick(&mut self) {
+        while let Ok(e) = self.net_rx.try_recv() {
+            match e {
+                NetEvent::Join { conn, profile, info } => self.join(conn, profile, info),
+                NetEvent::Leave { conn } => {
+                    if let Some(id) = self.conns.get(&conn).copied() {
+                        self.leave(id);
+                    }
+                }
+                NetEvent::Packet { conn, data } => {
+                    if let Some(id) = self.conns.get(&conn).copied()
+                        && let Err(e) = self.handle_packet(id, &data)
+                    {
+                        self.kick(id, Text::plain(format!("Bad packet: {e}")));
+                    }
+                }
+            }
+        }
+        while let Ok(line) = self.console.try_recv() {
+            crate::commands::run(self, crate::commands::Source::Console, line.trim().trim_start_matches('/'));
+        }
+        self.tick += 1;
+        self.game_time += 1;
+        self.tick_time();
+        crate::blocks::tick(self);
+        crate::fluids::tick(self);
+        crate::redstone::tick(self);
+        crate::items::tick(self);
+        crate::mobs::tick(self);
+        crate::combat::tick(self);
+        crate::survival::tick(self);
+        crate::containers::tick(self);
+        crate::plugins::tick(self);
+        self.tick_players();
+        self.tick_chunks();
+        self.track_entities();
+    }
+
+    fn shutdown(&mut self) {
+        tracing::info!("Stopping");
+        crate::plugins::unload_all(self);
+        self.save_all();
+        for p in self.players.values() {
+            p.conn.send(crate::player::disconnect_packet(&Text::translate("multiplayer.disconnect.server_shutdown", [])));
+            p.conn.close();
+        }
+        // let the network threads flush
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    pub fn world(&self, dim: Dim) -> &World {
+        &self.worlds[dim as usize]
+    }
+    pub fn world_mut(&mut self, dim: Dim) -> &mut World {
+        &mut self.worlds[dim as usize]
+    }
+    pub fn player_by_name(&self, name: &str) -> Option<EntityId> {
+        self.players.values().find(|p| p.profile.name.eq_ignore_ascii_case(name)).map(|p| p.body.id)
+    }
+    pub fn default_gamemode(&self) -> GameMode {
+        GameMode::parse(&self.config.gamemode).unwrap_or(GameMode::Survival)
+    }
+    /// 0 peaceful, 1 easy, 2 normal, 3 hard
+    pub fn difficulty(&self) -> i32 {
+        ["peaceful", "easy", "normal", "hard"].iter().position(|d| *d == self.config.difficulty).unwrap_or(2) as i32
+    }
+
+    /// Sends a packet to every player.
+    pub fn broadcast(&self, p: Packet) {
+        let b = p.build();
+        self.players.values().for_each(|p| p.conn.send_bytes(b.clone()));
+    }
+    /// Sends to players in a dimension within `range` blocks of a point (sounds, particles, animations).
+    pub fn broadcast_near(&self, dim: Dim, pos: crate::entity::Vec3, range: f64, p: Packet, except: Option<EntityId>) {
+        let b = p.build();
+        for p in self.players.values() {
+            if p.body.dim == dim && Some(p.body.id) != except && crate::entity::distance(p.body.pos, pos) <= range {
+                p.conn.send_bytes(b.clone());
+            }
+        }
+    }
+    /// Plays a sound (`gourd_data::sound` id) at a point. Category as in vanilla: 4 blocks, 5 hostile, 6 neutral, 7 players.
+    pub fn sound(&self, dim: Dim, pos: crate::entity::Vec3, sound: u16, category: i32, volume: f32, pitch: f32, except: Option<EntityId>) {
+        let [x, y, z] = pos.map(|c| (c * 8.0) as i32);
+        let p = Packet::new(gourd_data::packet::play_s2c::SOUND)
+            .varint(sound as i32 + 1)
+            .varint(category)
+            .i32(x)
+            .i32(y)
+            .i32(z)
+            .f32(volume)
+            .f32(pitch)
+            .i64(rand::random());
+        self.broadcast_near(dim, pos, 16.0 * volume.max(1.0) as f64, p, except);
+    }
+    /// World event such as block break particles (2001 with the block state id).
+    pub fn level_event(&self, dim: Dim, pos: BlockPos, event: i32, data: i32, except: Option<EntityId>) {
+        let p = Packet::new(gourd_data::packet::play_s2c::LEVEL_EVENT).i32(event).pos(pos).i32(data).bool(false);
+        self.broadcast_near(dim, [pos.0 as f64, pos.1 as f64, pos.2 as f64], 64.0, p, except);
+    }
+
+    fn tick_time(&mut self) {
+        self.day_time += 1;
+        if self.tick % 20 == 0 {
+            self.broadcast(self.time_packet());
+        }
+    }
+    pub fn time_packet(&self) -> Packet {
+        // clocks: 0 overworld, 1 the_end
+        let clock = gourd_data::id_of("world_clock", "overworld").unwrap_or(0);
+        Packet::new(gourd_data::packet::play_s2c::SET_TIME)
+            .i64(self.game_time as i64)
+            .varint(1)
+            .varint(clock as i32)
+            .varlong(self.day_time as i64)
+            .f32(0.0)
+            .f32(1.0)
+    }
+}

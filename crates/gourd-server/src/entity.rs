@@ -1,0 +1,374 @@
+//! What players, mobs, items and projectiles have in common, and showing them to clients.
+use crate::server::Server;
+use bytes::Bytes;
+use gourd_data::packet::play_s2c as s2c;
+use gourd_data::{Entity as EntityType, entity_type};
+use gourd_protocol::{ItemStack, Packet, Reader};
+use gourd_world::{BlockPos, ChunkPos, Dim};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::atomic::{AtomicI32, Ordering};
+use uuid::Uuid;
+
+pub type EntityId = i32;
+pub type Vec3 = [f64; 3];
+
+/// Entity metadata: index -> (serializer, value). Use the `gourd_data::metadata` constants.
+#[derive(Clone, Debug, Default)]
+pub struct Metadata {
+    values: BTreeMap<u8, (u8, Vec<u8>)>,
+    dirty: BTreeSet<u8>,
+}
+impl Metadata {
+    /// `meta.set(metadata::ENTITY_DATA_POSE, |p| p.varint(5))`
+    pub fn set(&mut self, (index, serializer): (u8, u8), value: impl FnOnce(Packet) -> Packet) {
+        let v = (serializer, value(Packet::raw()).buf);
+        if self.values.get(&index) != Some(&v) {
+            self.values.insert(index, v);
+            self.dirty.insert(index);
+        }
+    }
+    pub fn get(&self, (index, _): (u8, u8)) -> Option<Reader<'_>> {
+        self.values.get(&index).map(|v| Reader::new(&v.1))
+    }
+    /// Sets or clears one bit of a byte field such as the shared flags.
+    pub fn set_bit(&mut self, field: (u8, u8), bit: u8, on: bool) {
+        let old = self.get(field).and_then(|mut r| r.u8().ok()).unwrap_or(0);
+        self.set(field, |p| p.u8(if on { old | 1 << bit } else { old & !(1 << bit) }));
+    }
+    fn packet<'a>(&'a self, id: EntityId, keys: impl Iterator<Item = &'a u8>) -> Packet {
+        let mut p = Packet::new(s2c::SET_ENTITY_DATA).varint(id);
+        for k in keys {
+            let (s, v) = &self.values[k];
+            p = p.u8(*k).varint(*s as i32).bytes(v);
+        }
+        p.u8(255)
+    }
+}
+
+/// State every entity has.
+#[derive(Clone, Debug)]
+pub struct Body {
+    pub id: EntityId,
+    pub uuid: Uuid,
+    /// `gourd_data::entity` id.
+    pub kind: u16,
+    pub dim: Dim,
+    /// Feet position.
+    pub pos: Vec3,
+    /// Blocks per tick.
+    pub vel: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub head_yaw: f32,
+    pub on_ground: bool,
+    pub fall_distance: f64,
+    /// Ticks this entity has existed.
+    pub age: u32,
+    pub meta: Metadata,
+    /// Extra spawn packet value: block state of falling blocks, owner of projectiles...
+    pub data: i32,
+    /// Main hand, off hand, feet, legs, chest, head.
+    pub equipment: [ItemStack; 6],
+    /// Set to make clients take over `vel` (knockback, explosions); also sent to the player itself.
+    pub push: bool,
+    pub vehicle: Option<EntityId>,
+    pub passengers: Vec<EntityId>,
+    /// Players that currently see this entity.
+    pub seen_by: HashSet<EntityId>,
+    sent: Sent,
+}
+#[derive(Clone, Debug, Default)]
+struct Sent {
+    pos: Vec3,
+    vel: Vec3,
+    yaw: u8,
+    pitch: u8,
+    head: u8,
+    ground: bool,
+    equipment: [ItemStack; 6],
+    passengers: Vec<EntityId>,
+}
+
+fn angle(d: f32) -> u8 {
+    (d * 256.0 / 360.0).floor() as i32 as u8
+}
+/// Fixed point position used for relative moves.
+fn fixed(p: Vec3) -> [i64; 3] {
+    p.map(|c| (c * 4096.0).round() as i64)
+}
+
+impl Body {
+    pub fn new(kind: u16, dim: Dim, pos: Vec3) -> Self {
+        static NEXT: AtomicI32 = AtomicI32::new(1);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            uuid: Uuid::new_v4(),
+            kind,
+            dim,
+            pos,
+            vel: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            head_yaw: 0.0,
+            on_ground: false,
+            fall_distance: 0.0,
+            age: 0,
+            meta: Metadata::default(),
+            data: 0,
+            equipment: Default::default(),
+            push: false,
+            vehicle: None,
+            passengers: vec![],
+            seen_by: HashSet::new(),
+            sent: Sent { pos, ..Default::default() },
+        }
+    }
+    pub fn ty(&self) -> &'static EntityType {
+        entity_type(self.kind)
+    }
+    pub fn block_pos(&self) -> BlockPos {
+        block_pos(self.pos)
+    }
+    pub fn chunk(&self) -> ChunkPos {
+        let (x, _, z) = self.block_pos();
+        (x >> 4, z >> 4)
+    }
+    pub fn eye(&self) -> Vec3 {
+        [self.pos[0], self.pos[1] + self.ty().eye, self.pos[2]]
+    }
+    /// Unit vector of the look direction.
+    pub fn look(&self) -> Vec3 {
+        let (y, p) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
+        [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()]
+    }
+
+    fn spawn_packets(&self) -> Vec<Bytes> {
+        let s = &self.sent;
+        let mut out = vec![
+            Packet::new(s2c::ADD_ENTITY)
+                .varint(self.id)
+                .uuid(self.uuid)
+                .varint(self.kind as i32)
+                .f64(s.pos[0])
+                .f64(s.pos[1])
+                .f64(s.pos[2])
+                .lp_vec3(self.vel)
+                .u8(s.pitch)
+                .u8(s.yaw)
+                .u8(s.head)
+                .varint(self.data)
+                .build(),
+        ];
+        if !self.meta.values.is_empty() {
+            out.push(self.meta.packet(self.id, self.meta.values.keys()).build());
+        }
+        let worn: Vec<usize> = (0..6).filter(|&i| !s.equipment[i].is_empty()).collect();
+        if !worn.is_empty() {
+            out.push(self.equipment_packet(&worn));
+        }
+        if !s.passengers.is_empty() {
+            out.push(self.passengers_packet());
+        }
+        out
+    }
+    fn equipment_packet(&self, slots: &[usize]) -> Bytes {
+        let mut p = Packet::new(s2c::SET_EQUIPMENT).varint(self.id);
+        for (i, &s) in slots.iter().enumerate() {
+            let more = if i + 1 < slots.len() { 128 } else { 0 };
+            p = p.u8(s as u8 | more).item(&self.equipment[s]);
+        }
+        p.build()
+    }
+    fn passengers_packet(&self) -> Bytes {
+        Packet::new(s2c::SET_PASSENGERS).varint(self.id).list(self.passengers.iter(), |p, i| p.varint(*i)).build()
+    }
+
+    /// Packets describing what changed since the last call: (for watchers, also for the player itself).
+    fn changes(&mut self) -> (Vec<Bytes>, Vec<Bytes>) {
+        let (mut out, mut own) = (vec![], vec![]);
+        let id = self.id;
+        if self.sent.passengers != self.passengers {
+            self.sent.passengers = self.passengers.clone();
+            own.push(self.passengers_packet());
+        }
+        let (yaw, pitch, head) = (angle(self.yaw), angle(self.pitch), angle(self.head_yaw));
+        let turned = yaw != self.sent.yaw || pitch != self.sent.pitch;
+        let (now, old) = (fixed(self.pos), fixed(self.sent.pos));
+        let d = [now[0] - old[0], now[1] - old[1], now[2] - old[2]];
+        let moved = d != [0; 3] && self.vehicle.is_none();
+        if moved && d.iter().any(|d| i16::try_from(*d).is_err()) || self.on_ground != self.sent.ground && self.vehicle.is_none() {
+            let [x, y, z] = self.pos;
+            out.push(
+                Packet::new(s2c::ENTITY_POSITION_SYNC)
+                    .varint(id)
+                    .varint(0)
+                    .f64(x)
+                    .f64(y)
+                    .f64(z)
+                    .f32(self.yaw)
+                    .f32(self.pitch)
+                    .f32(self.head_yaw)
+                    .bool(self.on_ground)
+                    .build(),
+            );
+            self.sent.pos = self.pos;
+        } else if moved {
+            let pid = if turned { s2c::MOVE_ENTITY_POS_ROT } else { s2c::MOVE_ENTITY_POS };
+            let mut p = Packet::new(pid).varint(id).varint(self.on_ground as i32).i16(d[0] as i16).i16(d[1] as i16).i16(d[2] as i16);
+            if turned {
+                p = p.u8(yaw).u8(pitch);
+            }
+            out.push(p.build());
+            // track what the client computed, so rounding never adds up
+            self.sent.pos = now.map(|c| c as f64 / 4096.0);
+        } else if turned {
+            out.push(Packet::new(s2c::MOVE_ENTITY_ROT).varint(id).bool(self.on_ground).u8(yaw).u8(pitch).build());
+        }
+        if self.vehicle.is_some() {
+            self.sent.pos = self.pos;
+        }
+        (self.sent.yaw, self.sent.pitch, self.sent.ground) = (yaw, pitch, self.on_ground);
+        if head != self.sent.head {
+            self.sent.head = head;
+            out.push(Packet::new(s2c::ROTATE_HEAD).varint(id).u8(head).build());
+        }
+        let dv: f64 = (0..3).map(|i| (self.vel[i] - self.sent.vel[i]).powi(2)).sum();
+        let motion = |v| Packet::new(s2c::SET_ENTITY_MOTION).varint(id).lp_vec3(v).build();
+        if self.push {
+            self.push = false;
+            self.sent.vel = self.vel;
+            own.push(motion(self.vel));
+        } else if self.kind != gourd_data::entity::PLAYER && (dv > 1e-3 || dv > 0.0 && self.vel == [0.0; 3]) {
+            self.sent.vel = self.vel;
+            out.push(motion(self.vel));
+        }
+        if !self.meta.dirty.is_empty() {
+            own.push(self.meta.packet(id, self.meta.dirty.iter()).build());
+            self.meta.dirty.clear();
+        }
+        let changed: Vec<usize> = (0..6).filter(|&i| self.equipment[i] != self.sent.equipment[i]).collect();
+        if !changed.is_empty() {
+            out.push(self.equipment_packet(&changed));
+            self.sent.equipment = self.equipment.clone();
+        }
+        (out, own)
+    }
+}
+
+pub fn block_pos(p: Vec3) -> BlockPos {
+    (p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32)
+}
+pub fn distance(a: Vec3, b: Vec3) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// A non-player entity.
+#[derive(Clone, Debug)]
+pub struct Entity {
+    pub body: Body,
+    pub kind: Kind,
+    /// Removed at the end of the tick.
+    pub removed: bool,
+}
+
+/// What makes an entity type special. Extend freely.
+#[derive(Clone, Debug)]
+pub enum Kind {
+    Item(crate::items::ItemEntity),
+    Mob(Box<crate::mobs::Mob>),
+    Other,
+}
+
+impl Server {
+    /// Adds an entity to its dimension and returns its id.
+    pub fn spawn(&mut self, body: Body, kind: Kind) -> EntityId {
+        let id = body.id;
+        self.world_mut(body.dim).entities.insert(id, Entity { body, kind, removed: false });
+        id
+    }
+    /// The body of any entity, player or not.
+    pub fn body(&self, id: EntityId) -> Option<&Body> {
+        self.players.get(&id).map(|p| &p.body).or_else(|| self.worlds.iter().find_map(|w| w.entities.get(&id)).map(|e| &e.body))
+    }
+    pub fn body_mut(&mut self, id: EntityId) -> Option<&mut Body> {
+        if let Some(p) = self.players.get_mut(&id) {
+            return Some(&mut p.body);
+        }
+        self.worlds.iter_mut().find_map(|w| w.entities.get_mut(&id)).map(|e| &mut e.body)
+    }
+    /// Sends a packet to everyone who sees an entity.
+    pub fn send_watchers(&self, id: EntityId, p: Packet, include_self: bool) {
+        let b = p.build();
+        if let Some(body) = self.body(id) {
+            for w in body.seen_by.iter().filter_map(|w| self.players.get(w)) {
+                w.conn.send_bytes(b.clone());
+            }
+        }
+        if include_self && let Some(p) = self.players.get(&id) {
+            p.conn.send_bytes(b);
+        }
+    }
+
+    /// Updates who sees what and sends movement, metadata and equipment changes. Runs at the end of each tick.
+    pub fn track_entities(&mut self) {
+        for w in &mut self.worlds {
+            let gone: Vec<EntityId> = w.entities.iter().filter(|(_, e)| e.removed).map(|(i, _)| *i).collect();
+            for id in gone {
+                let e = w.entities.remove(&id).unwrap();
+                let p = Packet::new(s2c::REMOVE_ENTITIES).varint(1).varint(id).build();
+                e.body.seen_by.iter().filter_map(|v| self.players.get(v)).for_each(|v| v.conn.send_bytes(p.clone()));
+            }
+        }
+        struct Viewer {
+            id: EntityId,
+            dim: Dim,
+            pos: Vec3,
+            range: f64,
+            conn: crate::net::Conn,
+        }
+        let viewers: Vec<Viewer> = self
+            .players
+            .values()
+            .map(|p| Viewer { id: p.body.id, dim: p.body.dim, pos: p.body.pos, range: p.view_distance as f64 * 16.0, conn: p.conn.clone() })
+            .collect();
+        let players = &mut self.players;
+        let update = |b: &mut Body, hidden: bool| {
+            let range = b.ty().range as f64 * 16.0;
+            for v in &viewers {
+                let (dx, dz) = (v.pos[0] - b.pos[0], v.pos[2] - b.pos[2]);
+                let r = range.min(v.range);
+                let sees = !hidden && v.id != b.id && v.dim == b.dim && dx * dx + dz * dz <= r * r;
+                if !sees && b.seen_by.remove(&v.id) {
+                    v.conn.send(Packet::new(s2c::REMOVE_ENTITIES).varint(1).varint(b.id));
+                }
+            }
+            b.seen_by.retain(|id| viewers.iter().any(|v| v.id == *id));
+            let (out, own) = b.changes();
+            for v in &viewers {
+                if b.seen_by.contains(&v.id) {
+                    out.iter().chain(&own).for_each(|p| v.conn.send_bytes(p.clone()));
+                } else if v.id == b.id {
+                    own.iter().for_each(|p| v.conn.send_bytes(p.clone()));
+                }
+            }
+            for v in &viewers {
+                let (dx, dz) = (v.pos[0] - b.pos[0], v.pos[2] - b.pos[2]);
+                let r = range.min(v.range);
+                let sees = !hidden && v.id != b.id && v.dim == b.dim && dx * dx + dz * dz <= r * r;
+                if sees && b.seen_by.insert(v.id) {
+                    b.spawn_packets().into_iter().for_each(|p| v.conn.send_bytes(p));
+                }
+            }
+        };
+        for p in players.values_mut() {
+            let hidden = p.dead;
+            update(&mut p.body, hidden);
+        }
+        for w in &mut self.worlds {
+            for e in w.entities.values_mut() {
+                e.body.age += 1;
+                update(&mut e.body, false);
+            }
+        }
+    }
+}

@@ -1,0 +1,96 @@
+//! Player inventories. Slot numbers are the ones of the vanilla inventory window:
+//! 0 crafting result, 1-4 crafting grid, 5-8 armour (head to feet), 9-35 main, 36-44 hotbar, 45 off hand.
+use crate::entity::EntityId;
+use crate::server::Server;
+use gourd_data::packet::play_s2c as s2c;
+use gourd_protocol::{ItemStack, Packet};
+
+pub const HOTBAR: usize = 36;
+pub const OFFHAND: usize = 45;
+
+#[derive(Clone, Debug)]
+pub struct Inventory {
+    pub slots: Vec<ItemStack>,
+    /// Hotbar index, 0-8.
+    pub selected: usize,
+    /// Item on the mouse cursor.
+    pub cursor: ItemStack,
+}
+impl Default for Inventory {
+    fn default() -> Self {
+        Self { slots: vec![ItemStack::EMPTY; 46], selected: 0, cursor: ItemStack::EMPTY }
+    }
+}
+impl Inventory {
+    /// Slot index of a hand (0 main, 1 off).
+    pub fn hand_slot(&self, hand: i32) -> usize {
+        if hand == 1 { OFFHAND } else { HOTBAR + self.selected }
+    }
+    pub fn held(&self) -> &ItemStack {
+        &self.slots[HOTBAR + self.selected]
+    }
+    /// Adds as much as fits (existing stacks, then hotbar, then main). Returns what is left.
+    pub fn add(&mut self, mut item: ItemStack) -> ItemStack {
+        let order = || (HOTBAR..HOTBAR + 9).chain(9..HOTBAR);
+        for i in std::iter::once(HOTBAR + self.selected).chain([OFFHAND]).chain(order()) {
+            let s = &mut self.slots[i];
+            if !item.is_empty() && !s.is_empty() && s.stacks_with(&item) {
+                let n = (s.max_stack() - s.count).clamp(0, item.count);
+                s.count += n;
+                item.count -= n;
+            }
+        }
+        for i in order() {
+            if !item.is_empty() && self.slots[i].is_empty() {
+                let n = item.max_stack();
+                self.slots[i] = item.take(n);
+            }
+        }
+        if item.is_empty() { ItemStack::EMPTY } else { item }
+    }
+}
+
+impl Server {
+    /// Sends the whole inventory window.
+    pub fn send_inventory(&mut self, id: EntityId) {
+        let Some(p) = self.players.get(&id) else { return };
+        let k =
+            Packet::new(s2c::CONTAINER_SET_CONTENT).varint(0).varint(0).list(p.inventory.slots.iter(), |k, i| k.item(i)).item(&p.inventory.cursor);
+        p.send(k);
+        self.held_item_changed(id);
+    }
+    /// Changes one inventory slot and tells the client.
+    pub fn set_slot(&mut self, id: EntityId, slot: usize, item: ItemStack) {
+        let Some(p) = self.players.get_mut(&id) else { return };
+        p.inventory.slots[slot] = if item.is_empty() { ItemStack::EMPTY } else { item };
+        p.send(Packet::new(s2c::CONTAINER_SET_SLOT).varint(0).varint(0).i16(slot as i16).item(&p.inventory.slots[slot]));
+        self.held_item_changed(id);
+    }
+    /// Gives an item, dropping what does not fit.
+    pub fn give(&mut self, id: EntityId, item: ItemStack) {
+        let Some(p) = self.players.get_mut(&id) else { return };
+        let rest = p.inventory.add(item);
+        self.send_inventory(id);
+        if !rest.is_empty() {
+            self.drop_from_player(id, rest);
+        }
+    }
+    /// Copies hands and armour to what other players see.
+    pub fn held_item_changed(&mut self, id: EntityId) {
+        let Some(p) = self.players.get_mut(&id) else { return };
+        let s = &p.inventory.slots;
+        p.body.equipment = [p.inventory.held(), &s[OFFHAND], &s[8], &s[7], &s[6], &s[5]].map(Clone::clone);
+    }
+    pub fn creative_slot(&mut self, id: EntityId, slot: i16, item: ItemStack) {
+        let Some(p) = self.players.get_mut(&id) else { return };
+        if !p.creative() || item.count > item.max_stack() {
+            return;
+        }
+        if slot == -1 {
+            self.drop_from_player(id, item);
+        } else if (1..=45).contains(&slot) {
+            p.inventory.slots[slot as usize] = item;
+            self.held_item_changed(id);
+        }
+    }
+}

@@ -1,0 +1,163 @@
+//! Dispatches packets of players in the world.
+use crate::entity::EntityId;
+use crate::events::Event;
+use crate::player::GameMode;
+use crate::server::Server;
+use anyhow::{Result, ensure};
+use gourd_data::packet::play_c2s as c2s;
+use gourd_data::{metadata, packet::play_s2c as s2c};
+use gourd_protocol::{ItemStack, Packet, Reader};
+
+impl Server {
+    pub fn handle_packet(&mut self, id: EntityId, data: &[u8]) -> Result<()> {
+        let mut r = Reader::new(data);
+        let packet = r.varint()?;
+        let Some(p) = self.players.get_mut(&id) else { return Ok(()) };
+        match packet {
+            c2s::ACCEPT_TELEPORTATION => {
+                if p.teleport == Some(r.varint()?) {
+                    p.teleport = None;
+                }
+            }
+            c2s::MOVE_PLAYER_POS | c2s::MOVE_PLAYER_POS_ROT | c2s::MOVE_PLAYER_ROT | c2s::MOVE_PLAYER_STATUS_ONLY => {
+                let pos = matches!(packet, c2s::MOVE_PLAYER_POS | c2s::MOVE_PLAYER_POS_ROT);
+                let pos = if pos { Some([r.f64()?, r.f64()?, r.f64()?]) } else { None };
+                let rot = matches!(packet, c2s::MOVE_PLAYER_ROT | c2s::MOVE_PLAYER_POS_ROT);
+                let rot = if rot { Some((r.f32()?, r.f32()?)) } else { None };
+                self.player_moved(id, pos, rot, r.u8()? & 1 != 0)?;
+            }
+            c2s::KEEP_ALIVE => {
+                let k = r.i64()?;
+                self.keep_alive_reply(id, k);
+            }
+            c2s::CHUNK_BATCH_RECEIVED => {
+                let rate = r.f32()?;
+                p.batches_in_flight = (p.batches_in_flight - 1).max(0);
+                p.chunk_rate = if rate.is_finite() { rate.clamp(0.1, 64.0) } else { 1.0 };
+            }
+            c2s::CLIENT_INFORMATION => {
+                p.info = crate::net::ClientInfo::read(&mut r)?;
+                p.view_distance = p.info.view_distance.clamp(2, self.config.view_distance);
+                let skin = p.info.skin_parts;
+                p.body.meta.set(metadata::AVATAR_DATA_PLAYER_MODE_CUSTOMISATION, |m| m.u8(skin));
+            }
+            c2s::PLAYER_ABILITIES => {
+                let fly = r.u8()? & 2 != 0;
+                p.flying = fly && matches!(p.gamemode, GameMode::Creative | GameMode::Spectator);
+            }
+            c2s::PLAYER_INPUT => {
+                let i = r.u8()?;
+                p.sneaking = i & 32 != 0;
+                let (sneak, fly) = (p.sneaking, p.flying);
+                p.body.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 1, sneak);
+                p.body.meta.set(metadata::ENTITY_DATA_POSE, |m| m.varint(if sneak && !fly { 5 } else { 0 }));
+            }
+            c2s::PLAYER_COMMAND => {
+                r.varint()?;
+                self.player_command(id, r.varint()?, r.varint()?);
+            }
+            c2s::PUNCH => self.send_watchers(id, Packet::new(s2c::SWING_ANIMATION).varint(id).varint(0).varint(1).varint(6), false),
+            c2s::CHAT => {
+                let m = r.string(256)?.to_owned();
+                self.chat(id, m);
+            }
+            c2s::CHAT_COMMAND | c2s::CHAT_COMMAND_SIGNED => {
+                let c = r.string(32767)?.to_owned();
+                self.player_ran_command(id, c);
+            }
+            c2s::COMMAND_SUGGESTION => {
+                let (n, text) = (r.varint()?, r.string(32500)?.to_owned());
+                crate::commands::suggest(self, id, n, &text);
+            }
+            c2s::SET_CARRIED_ITEM => {
+                let s = r.u16()?;
+                ensure!(s < 9, "bad hotbar slot");
+                p.inventory.selected = s as usize;
+                self.held_item_changed(id);
+            }
+            c2s::SET_CREATIVE_MODE_SLOT => {
+                let (slot, item) = (r.i16()?, ItemStack::read_delimited(&mut r)?);
+                self.creative_slot(id, slot, item);
+            }
+            c2s::PLAYER_ACTION => {
+                let (action, pos, face, seq) = (r.varint()?, r.pos()?, r.u8()?, r.varint()?);
+                self.player_action(id, action, pos, face as usize % 6, seq);
+            }
+            c2s::USE_ITEM_ON => {
+                let hand = r.varint()?;
+                let pos = r.pos()?;
+                let face = r.varint()?.rem_euclid(6) as usize;
+                let cursor = [r.f32()?, r.f32()?, r.f32()?];
+                let (_inside, _border, seq) = (r.bool()?, r.bool()?, r.varint()?);
+                self.use_item_on(id, hand, pos, face, cursor, seq);
+            }
+            c2s::USE_ITEM => {
+                let (hand, seq) = (r.varint()?, r.varint()?);
+                self.use_item(id, hand, seq);
+            }
+            c2s::INTERACT => {
+                let (target, hand) = (r.varint()?, r.varint()?);
+                self.interact_entity(id, target, hand);
+            }
+            c2s::ATTACK => {
+                let target = r.varint()?;
+                crate::combat::player_attack(self, id, target);
+            }
+            c2s::CLIENT_COMMAND => {
+                if r.varint()? == 0 {
+                    crate::survival::respawn(self, id);
+                }
+            }
+            c2s::CONTAINER_CLICK | c2s::CONTAINER_CLOSE | c2s::CONTAINER_BUTTON_CLICK | c2s::PLACE_RECIPE | c2s::RENAME_ITEM => {
+                crate::containers::packet(self, id, packet, &mut r)?;
+            }
+            _ => {} // everything else is optional or purely informational
+        }
+        Ok(())
+    }
+
+    fn player_moved(&mut self, id: EntityId, pos: Option<[f64; 3]>, rot: Option<(f32, f32)>, on_ground: bool) -> Result<()> {
+        let Some(p) = self.players.get(&id) else { return Ok(()) };
+        if p.teleport.is_some() || p.dead {
+            return Ok(());
+        }
+        let from = p.body.pos;
+        let to = pos.unwrap_or(from);
+        let (yaw, pitch) = rot.unwrap_or((p.body.yaw, p.body.pitch));
+        ensure!(to.iter().all(|c| c.is_finite() && c.abs() < 3.2E7) && yaw.is_finite() && pitch.is_finite(), "invalid movement");
+        if crate::entity::distance(from, to) > 100.0 {
+            tracing::warn!("{} moved too fast", p.profile.name);
+            self.teleport(id, from, yaw, pitch);
+            return Ok(());
+        }
+        if to != from {
+            let mut e = Event::Move { player: id, from, to, cancelled: false };
+            self.fire(&mut e);
+            if let Event::Move { cancelled: true, .. } = e {
+                self.teleport(id, from, yaw, pitch);
+                return Ok(());
+            }
+        }
+        let Some(p) = self.players.get_mut(&id) else { return Ok(()) };
+        // a plugin may have teleported the player from the event
+        if p.teleport.is_some() {
+            return Ok(());
+        }
+        (p.body.pos, p.body.yaw, p.body.pitch, p.body.head_yaw) = (to, yaw, pitch.clamp(-90.0, 90.0), yaw);
+        p.body.on_ground = on_ground;
+        crate::survival::moved(self, id, from, to, on_ground);
+        Ok(())
+    }
+
+    fn player_command(&mut self, id: EntityId, action: i32, _data: i32) {
+        let Some(p) = self.players.get_mut(&id) else { return };
+        // 0 leave bed, 1 start sprinting, 2 stop sprinting, 3/4 riding jump, 5 vehicle inventory, 6 elytra
+        match action {
+            1 | 2 => {
+                p.sprinting = action == 1;
+                p.body.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 3, action == 1);
+            }
+            _ => crate::survival::player_command(self, id, action),
+        }
+    }
+}
