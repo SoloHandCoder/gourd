@@ -2,6 +2,7 @@
 use crate::biome;
 use crate::providers::Heights;
 use crate::rng::Rng;
+use crate::template::Bounds;
 use crate::terrain::{Base, blocks_motion, motion_blocking};
 use gourd_data::{State, block_in_tag, flag, info, state};
 use gourd_protocol::Nbt;
@@ -79,7 +80,7 @@ impl Height {
 /// Heights that follow every change: surface, floor, motion blocking, the same without leaves.
 type Live = [[i16; 256]; 4];
 
-fn counts(kind: usize, s: State) -> bool {
+pub fn counts(kind: usize, s: State) -> bool {
     match kind {
         0 => s != state::AIR && !info(s).is(flag::AIR),
         1 => blocks_motion(s),
@@ -129,7 +130,10 @@ impl<'a> Region<'a> {
             end: min + sections as i32 * 16,
             cells: bases.iter().flat_map(|b| b.states.iter().cloned()).collect(),
             sections,
-            live: Box::new(std::array::from_fn(|i| [bases[i].surface, bases[i].floor, bases[i].motion, bases[i].motion])),
+            live: Box::new(std::array::from_fn(|i| {
+                let b = &bases[i];
+                b.extras.heights.as_ref().map_or([b.surface, b.floor, b.motion, b.motion], |h| **h)
+            })),
             bases,
             entities: HashMap::new(),
             mobs: vec![],
@@ -155,6 +159,11 @@ impl<'a> Region<'a> {
     /// Can this place be changed?
     pub fn inside(&self, p: BlockPos) -> bool {
         self.cell(p).is_some()
+    }
+    /// The middle chunk and a border around it.
+    pub fn reach(&self, n: i32) -> Bounds {
+        let (x, z) = (self.center.0 * 16, self.center.1 * 16);
+        Bounds { min: [x - n, self.min, z - n], max: [x + 15 + n, self.end - 1, z + 15 + n] }
     }
     /// Air outside.
     #[inline]

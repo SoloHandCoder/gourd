@@ -126,7 +126,14 @@ impl Decorations {
         let mut kinds: Vec<u16> = bases.iter().flat_map(|b| b.kinds.iter().copied()).collect();
         kinds.sort_unstable();
         kinds.dedup();
+        let built = &bases[4].extras.features;
         for (step, features) in self.steps.iter().enumerate() {
+            for (_, index, features) in built.iter().filter(|b| b.0 == step) {
+                r.set_feature_seed(seed, *index, step);
+                for (f, p) in features {
+                    f.place(&mut w, &mut r, *p);
+                }
+            }
             let mut wanted = vec![false; features.len()];
             for b in &kinds {
                 if let Some(s) = self.biomes.get(b).and_then(|b| b.get(step)) {
@@ -176,6 +183,13 @@ pub fn finish(t: &Terrain, base: &Base, own: &Diff, others: [&Diff; 8]) -> Chunk
     for at in touched {
         repair(&mut c, place(at));
     }
+    for (p, be) in &base.extras.entities {
+        let i = |c: &Cells| c.get(((p.1 & 15) << 8 | (p.2 & 15) << 4 | p.0 & 15) as usize);
+        let section = ((p.1 - min) >> 4) as usize;
+        if i(&c.sections[section].states) == i(&base.states[section]) {
+            c.block_entities.insert(*p, be.clone());
+        }
+    }
     for d in std::iter::once(own).chain(others) {
         for ((x, y, z), be) in &d.entities {
             // a neighbour may have built over it
@@ -184,7 +198,7 @@ pub fn finish(t: &Terrain, base: &Base, own: &Diff, others: [&Diff; 8]) -> Chunk
             }
         }
     }
-    c.entities = own.mobs.clone();
+    c.entities = base.extras.mobs.iter().chain(&own.mobs).cloned().collect();
     let flows = std::iter::once(own).chain(others).flat_map(|d| &d.flows);
     c.flows = base.flows.iter().chain(flows).copied().filter(|(x, y, z)| info(c.get(*x, *y, *z)).fluid_source()).collect();
     if t.dim == gourd_world::Dim::Overworld {

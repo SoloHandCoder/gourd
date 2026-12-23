@@ -10,7 +10,11 @@ mod data;
 mod decorate;
 mod density;
 mod features;
+mod fortress;
+mod jigsaw;
+mod kit;
 mod material;
+mod mineshaft;
 mod noise;
 mod placement;
 mod providers;
@@ -18,9 +22,13 @@ mod region;
 mod rng;
 mod sculk;
 mod shapes;
+mod stronghold;
+mod structure;
+mod template;
 mod terrain;
 mod tree;
 
+use data::WG;
 use decorate::{AROUND, Decorations};
 use density::Scratch;
 use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator};
@@ -28,6 +36,7 @@ use region::Diff;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use structure::{Beard, Structures};
 use terrain::{Base, Terrain};
 
 /// A seed as typed by a user: a number, or any text. `None` when empty, meaning a random one.
@@ -47,6 +56,7 @@ pub struct NormalGenerator {
 struct World {
     terrain: Terrain,
     decorations: OnceLock<Decorations>,
+    structures: OnceLock<Structures>,
     bases: Cache<Base>,
     diffs: Cache<[Diff; 9]>,
 }
@@ -83,7 +93,16 @@ impl<T> Cache<T> {
 
 impl World {
     fn base(&self, pos: ChunkPos) -> Arc<Base> {
-        self.bases.get(pos, || self.terrain.base(pos))
+        self.bases.get(pos, || {
+            let structures = self.structures();
+            let around = structures.around(&self.terrain, pos);
+            let mut b = self.terrain.base(pos, Beard::new(&around, pos).as_ref());
+            structures.build(&self.terrain, &around, &mut b);
+            b
+        })
+    }
+    fn structures(&self) -> &Structures {
+        self.structures.get_or_init(|| Structures::new(&self.terrain))
     }
     fn decorations(&self) -> &Decorations {
         self.decorations.get_or_init(|| Decorations::new(&self.terrain))
@@ -103,8 +122,13 @@ impl World {
 
 impl NormalGenerator {
     pub fn new(seed: i64) -> Self {
-        let dims =
-            Dim::ALL.map(|d| World { terrain: Terrain::new(d, seed), decorations: OnceLock::new(), bases: Cache::new(400), diffs: Cache::new(600) });
+        let dims = Dim::ALL.map(|d| World {
+            terrain: Terrain::new(d, seed),
+            decorations: OnceLock::new(),
+            structures: OnceLock::new(),
+            bases: Cache::new(400),
+            diffs: Cache::new(600),
+        });
         Self { dims }
     }
 
@@ -125,6 +149,16 @@ impl NormalGenerator {
 impl Generator for NormalGenerator {
     fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk {
         self.dims[dim as usize].chunk(pos)
+    }
+    fn locate(&self, dim: Dim, what: &str, from: BlockPos, radius: i32) -> Option<BlockPos> {
+        let w = &self.dims[dim as usize];
+        let what = gourd_data::strip_ns(what);
+        let tag = what.strip_prefix('#').map(|t| &WG["structure_tag"][gourd_data::strip_ns(t)]);
+        let wanted = |name: &str| match tag {
+            Some(t) => t.as_array().is_some_and(|t| t.iter().any(|n| n == name)),
+            None => name == what,
+        };
+        w.structures().locate(&w.terrain, &wanted, from, radius)
     }
     fn spawn(&self) -> BlockPos {
         // inland and away from rivers, as near to the middle of the world as possible
@@ -166,7 +200,7 @@ mod tests {
     fn features_are_known() {
         let g = NormalGenerator::new(1);
         let missing: Vec<_> = g.dims.iter().flat_map(|w| w.decorations().missing(&w.terrain)).collect();
-        assert_eq!(missing, ["rooted_sulfur_spring", "fossil_upper", "fossil_lower", "desert_well"]);
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     #[test]
