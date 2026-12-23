@@ -42,6 +42,13 @@ pub trait Generator: Send + Sync {
     fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk;
     /// Where new players appear in the overworld.
     fn spawn(&self) -> BlockPos;
+    /// The nearest structure with this name, or of this `#tag`, that generation puts within `radius` chunks of `from`
+    /// (spacings of the structure's grid rather than chunks for those placed on one, like the original game: 100 is
+    /// usual). The height of the result means nothing. May take a while: call it from a worker thread where possible.
+    fn locate(&self, dim: Dim, what: &str, from: BlockPos, radius: i32) -> Option<BlockPos> {
+        let _ = (dim, what, from, radius);
+        None
+    }
 }
 
 /// Loads and saves chunks. Called from worker threads.
