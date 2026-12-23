@@ -44,6 +44,8 @@ pub struct Player {
     pub flying: bool,
     /// Allowed to fly in any game mode, set by plugins.
     pub fly_allowed: bool,
+    /// `leave` is at work; stops plugins from starting it again.
+    pub leaving: bool,
     /// Factors, 1 is normal.
     pub fly_speed: f32,
     pub walk_speed: f32,
@@ -151,6 +153,7 @@ impl Server {
             op_level: self.level_of(profile.uuid),
             flying: false,
             fly_allowed: false,
+            leaving: false,
             fly_speed: 1.0,
             walk_speed: 1.0,
             sneaking: false,
@@ -249,15 +252,16 @@ impl Server {
 
     /// Removes a player whose connection ended.
     pub fn leave(&mut self, id: EntityId) {
-        if !self.players.contains_key(&id) {
-            return;
+        match self.players.get_mut(&id) {
+            Some(p) if !p.leaving => p.leaving = true,
+            _ => return,
         }
         crate::containers::close(self, id);
         let name = self.players[&id].profile.name.clone();
         let mut e = Event::Quit { player: id, message: Some(Text::translate("multiplayer.player.left", [name.clone().into()]).color("yellow")) };
         self.fire(&mut e);
         self.save_player(id);
-        let p = self.players.remove(&id).unwrap();
+        let Some(p) = self.players.remove(&id) else { return };
         self.conns.remove(&p.conn.id);
         self.update_status();
         for w in p.body.seen_by.iter().filter_map(|w| self.players.get(w)) {
@@ -271,7 +275,7 @@ impl Server {
     }
 
     pub fn kick(&mut self, id: EntityId, reason: Text) {
-        if let Some(p) = self.players.get(&id) {
+        if let Some(p) = self.players.get(&id).filter(|p| !p.leaving) {
             tracing::info!("{} was kicked: {}", p.profile.name, reason.to_plain());
             p.send(disconnect_packet(&reason));
             p.conn.close();

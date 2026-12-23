@@ -162,6 +162,7 @@ fn events_and_commands() {
     say(&mut a, "ok from alias");
     a.command("t fail");
     say(&mut a, "wrong");
+    a.command("unop"); // some test servers make everyone an operator
     a.command("vip");
     say(&mut a, "permission");
     a.command("t grant");
@@ -277,6 +278,60 @@ fn events_of_events() {
     say(&mut a, "sum 3");
 }
 
+/// A plugin may kick the player of any event while the server is in the middle of it.
+#[test]
+fn kicked_in_any_event() {
+    let Some(f) = Folder::new("kick", &["probe"]) else { return };
+    let s = f.start();
+    let mut a = Bot::join(s.addr, "Alice").unwrap();
+    type Act = fn(&mut Bot);
+    let acts: [(&str, Act); 14] = [
+        ("chat", |b| b.chat("hi")),
+        ("command", |b| b.command("t ok")),
+        ("move", |b| b.move_to([1.5, -60.0, 1.5], true)),
+        ("break", |b| b.dig(0, (1, -61, 1), 1)),
+        ("place", |b| b.click_block((2, -61, 2), 1)),
+        ("click", |b| b.click_block((2, -61, 2), 1)),
+        ("hit", |b| b.dig(0, (1, -61, 1), 1)),
+        ("use", |b| b.use_item()),
+        ("swing", |b| b.send(Packet::new(c2s::PUNCH))),
+        ("drop", |b| b.dig(3, (0, 0, 0), 0)),
+        ("window", |b| b.send(Packet::new(c2s::CONTAINER_CLICK).varint(0).varint(0).i16(36).u8(0).varint(0).varint(0).bool(false))),
+        ("sneak", |b| b.send(Packet::new(c2s::PLAYER_INPUT).u8(32))),
+        ("fly", |b| b.send(Packet::new(c2s::PLAYER_ABILITIES).u8(2))),
+        ("hotbar", |b| b.send(Packet::new(c2s::SET_CARRIED_ITEM).u16(3))),
+    ];
+    for (event, act) in acts {
+        let mut b = Bot::join(s.addr, "Bob").unwrap();
+        b.creative_set(36, ItemStack::new(item::STONE, 5));
+        b.command(&format!("t trap {event}"));
+        say(&mut b, "trap set");
+        act(&mut b);
+        let e = b.idle(3000).expect_err(event).to_string();
+        assert!(e.contains("trapped"), "{event}: {e}");
+        say(&mut a, "bye Bob");
+    }
+    // while leaving and while joining
+    let b = Bot::join(s.addr, "Bob").unwrap();
+    a.command("t trap quit");
+    say(&mut a, "trap set");
+    drop(b);
+    say(&mut a, "bye Bob");
+    a.command("t trap join");
+    say(&mut a, "trap set");
+    let _ = Bot::join(s.addr, "Bob").map(|mut b| b.idle(500));
+    say(&mut a, "bye Bob");
+    // taking the item that is being dropped doesn't double it
+    let mut b = Bot::join(s.addr, "Bob").unwrap();
+    b.creative_set(36, ItemStack::new(item::STONE, 5));
+    a.command("t trap take");
+    say(&mut a, "trap set");
+    a.log.clear();
+    b.dig(4, (0, 0, 0), 0);
+    a.idle(300).unwrap();
+    assert!(!a.log.iter().any(|p| p.0 == s2c::ADD_ENTITY && Reader::new(&p.1).varint().unwrap() != b.entity_id));
+}
+
 #[test]
 fn mistakes_stop_only_the_plugin() {
     let Some(f) = Folder::new("crash", &["probe", "other"]) else { return };
@@ -367,6 +422,7 @@ fn examples_run() {
     say(&mut a, "First corner: 0 -61 0");
     a.click_block((2, -61, 2), 1);
     say(&mut a, "Second corner: 2 -61 2");
+    a.command("unop");
     a.command("region create home");
     say(&mut a, "permission");
     a.command("opme");

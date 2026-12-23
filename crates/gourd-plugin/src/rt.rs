@@ -133,8 +133,11 @@ pub(crate) fn log(level: u8, text: &str) {
 }
 
 /// Called by the code `#[plugin]` makes, for every call of the server.
-pub fn entry(plugin: &'static Plugin, ptr: *mut u8, len: usize) -> u64 {
-    // SAFETY: the server got `ptr` from `gourd_alloc(len)` just before this call.
+///
+/// # Safety
+/// `ptr` must come from [`alloc`] with this `len` and not be used again.
+pub unsafe fn entry(plugin: &'static Plugin, ptr: *mut u8, len: usize) -> u64 {
+    // SAFETY: promised by the caller.
     let input = unsafe { take(ptr, len) };
     let out = decode_part::<Call>(&input).map(|(c, rest)| handle(plugin, c, rest)).unwrap_or_default();
     // kept until the next call so the server can read it

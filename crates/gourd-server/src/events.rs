@@ -183,9 +183,20 @@ impl Server {
     pub fn fire(&mut self, e: &mut Event) {
         crate::plugins::fire(self, e);
     }
-    /// Fires an event that can be cancelled and tells whether it may happen.
+    /// Fires an event that can be cancelled and tells whether it may happen. Also false if its player was kicked meanwhile.
     pub fn allowed(&mut self, mut e: Event) -> bool {
         self.fire(&mut e);
-        !e.is_cancelled()
+        use Event::*;
+        let here = match &e {
+            HitBlock { player, .. }
+            | UseItem { player, .. }
+            | InteractEntity { player, .. }
+            | DropItem { player, .. }
+            | PickupItem { player, .. }
+            | InventoryClick { player, .. }
+            | ToggleFlight { player, .. } => self.players.contains_key(player),
+            _ => true,
+        };
+        here && !e.is_cancelled()
     }
 }

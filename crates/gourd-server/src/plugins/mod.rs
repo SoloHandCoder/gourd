@@ -373,6 +373,7 @@ pub fn fire(s: &mut Server, e: &mut Event) {
             return notify(s, (*menu >> 32) as PluginId, encode(&call));
         }
         Event::MenuClose { player, menu } => {
+            ui::menu_closed(s, *player, *menu);
             let Some(p) = api::entity_ref(s, *player) else { return };
             return notify(s, (*menu >> 32) as PluginId, encode(&Call::MenuClosed { player: p, id: *menu as u32 }));
         }
@@ -669,7 +670,7 @@ pub fn unload_all(s: &mut Server) {
 }
 
 pub fn tick(s: &mut Server) {
-    if s.config.plugin_auto_reload && s.tick % 20 == 0 && !s.config.plugin_dir.is_empty() {
+    if s.config.plugin_auto_reload && s.tick.is_multiple_of(20) && !s.config.plugin_dir.is_empty() {
         watch(s);
     }
     run_actions(s);
@@ -688,7 +689,7 @@ pub fn tick(s: &mut Server) {
     waiting.into_iter().for_each(|id| drain(s, id));
     fire(s, &mut Event::Tick);
     ui::tick(s);
-    if now % 600 == 0 {
+    if now.is_multiple_of(600) {
         for p in &mut s.plugins.list {
             if let Err(e) = p.store.flush() {
                 tracing::error!("[{}] {e:#}", p.info.name);
