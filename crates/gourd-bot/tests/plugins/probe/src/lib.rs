@@ -1,0 +1,262 @@
+use gourd_plugin::*;
+
+config! {
+    struct Config {
+        /// Said by /t config.
+        greeting: String = "default greeting",
+        limit: u32 = 3,
+    }
+}
+
+fn check(what: &str, ok: bool) -> Result {
+    if ok { Ok(()) } else { Err(format!("FAILED {what}").into()) }
+}
+macro_rules! same {
+    ($a:expr, $b:expr) => {
+        let (a, b) = ($a, $b);
+        if a != b {
+            return Err(format!("FAILED line {}: {a:?} is not {b:?}", line!()).into());
+        }
+    };
+}
+
+#[plugin(name = "Probe")]
+fn main(server: &mut Setup) {
+    let config = Config::load();
+    let depth = shared(0);
+
+    // ---- events ----
+    server.on_join(|e| {
+        e.message = Some(format!("&bhi {}", e.player));
+        e.player.message("&#ff8800private &lhello");
+    });
+    server.on_quit(|e| {
+        e.message = None;
+        broadcast(format!("bye {}", e.player.name()));
+    });
+    server.on_chat(|e| {
+        match e.message.as_str() {
+            "secret" => e.cancel(),
+            "kickme" => e.player.kick("&cas you wish"),
+            "loud" => e.format = Some("&c{player} SHOUTS {message}".into()),
+            _ => e.message = e.message.replace("bad", "good"),
+        }
+        Ok(())
+    });
+    server.on_command(|e| {
+        if e.command == "alias" {
+            e.command = "t ok from alias".into();
+        }
+    });
+    server.on_block_place(|e| {
+        if e.block == "tnt" {
+            e.cancel();
+        }
+        broadcast(format!("placed {} at {}", e.block.name(), e.block.pos));
+    });
+    server.on_block_break(|e| broadcast(format!("broke {}", e.block.name())));
+    server.on_sneak(|e| broadcast(format!("sneak {}", e.sneaking)));
+    server.on_damage(move |e| {
+        depth.edit(|d| *d += 1);
+        broadcast(format!("damage {} depth {}", e.amount, depth.get()));
+        e.amount *= 2.0;
+        depth.edit(|d| *d -= 1);
+    });
+    server.on_message("pong", |n: i32| {
+        broadcast(format!("pong {n}"));
+        emit("ping", &(n + 1));
+    });
+    server.service("probe", |n: i64| n);
+
+    // ---- commands ----
+    server.command("t ok [note:text]", |ctx| ctx.reply(format!("ok {}", ctx.text("note"))));
+    server.command("t sum <a:int> <b:int>", |ctx| {
+        let sum = ctx.arg::<i32>("a")? + ctx.arg::<i32>("b")?;
+        ctx.reply(format!("sum {sum}"));
+        Ok(())
+    });
+    server.command("t config", move |ctx| ctx.reply(format!("{} {}", config.greeting, config.limit)));
+    server.command("t fail", |_| Err::<(), _>("this is &lwrong".into()));
+    server.command("vip", |ctx| ctx.reply("very important")).permission("probe.vip");
+    server.command("t admin", |ctx| ctx.reply("admin only")).op();
+    server.command("t special", |ctx| ctx.reply("special only")).permission("probe.special");
+    server.command("t grant", |ctx| Ok(ctx.player()?.grant("probe.vip")));
+
+    server.command("t world", |ctx| {
+        let (p, w) = (ctx.player()?, overworld());
+        same!(p.world(), w);
+        w.set_block((5, -50, 5), "oak_stairs[facing=west,half=top]");
+        let b = w.block((5, -50, 5));
+        check("name", b == "oak_stairs" && b == "#stairs" && !b.is_air())?;
+        same!(b.property("facing"), Some("west"));
+        same!(w.fill((8, -50, 8), (10, -48, 10), "stone"), 27);
+        same!(w.replace((8, -50, 8), (10, -50, 10), "stone", "gold_block"), 9);
+        same!(w.surface(9, 9), -47);
+        let hit = w.raycast((9.5, -40.0, 9.5), (0.0, -1.0, 0.0), 20.0, false).ok_or("no hit")?;
+        same!(hit.block.ok_or("no block")?.pos, BlockPos::new(9, -48, 9));
+        same!(hit.pos.y, -47.0);
+        same!(w.biome((0, 0, 0)), "plains".to_string());
+        // far away, not loaded yet
+        w.set_block((5000, 0, 5000), "dirt");
+        check("far", w.block((5000, 0, 5000)) == "dirt")?;
+        set_time_of_day(6000);
+        same!(time_of_day() / 10, 600);
+        w.sound(p, "entity.cat.ambient");
+        w.particles(p, particles("dust").color(0xff0000).count(5));
+        w.particles(p, particles("block").of("stone"));
+        w.lightning((20, -60, 20));
+        w.firework(p, "star", &[0xff0000]);
+        let dropped = w.drop_item((3.0, -50.0, 3.0), ("diamond", 4)).ok_or("no item")?;
+        same!(dropped.dropped_item().map(|i| i.amount()), Some(4));
+        dropped.remove();
+        check("removed", !dropped.exists())?;
+        let h = w.hologram((1.0, -58.0, 1.0), "&aline one\nline two").ok_or("no hologram")?;
+        h.set_text("&bchanged");
+        check("hologram", h.exists() && h.is("text_display"))?;
+        ctx.reply("world ok");
+        Ok(())
+    });
+
+    server.command("t items", |ctx| {
+        let p = ctx.player()?;
+        p.clear_inventory();
+        let sword = item("diamond_sword").name("&bFrost").lore(["&7one", "two"]).enchant("sharpness", 5).glow().tag("frost");
+        p.give(&sword);
+        let got = p.held_item();
+        check("sword", got == "diamond_sword" && got == "#swords" && got.has_tag("frost") && got.enchantment("sharpness") == 5)?;
+        same!(got.custom_name(), Some("&bFrost"));
+        same!(got.lore_lines().to_vec(), vec!["&7one".to_string(), "two".into()]);
+        p.give(("dirt", 100));
+        same!(p.count("dirt"), 100);
+        check("take", p.take("dirt", 70) && !p.take("dirt", 31))?;
+        same!(p.count("dirt"), 30);
+        p.set_item(Slot::Helmet, "iron_helmet");
+        check("helmet", p.item(Slot::Helmet) == "iron_helmet")?;
+        same!(p.items().len(), 3);
+        same!(find_item("dimond_sword").unwrap_err().message().contains("diamond_sword"), true);
+        // only logged
+        p.give("not_an_item_at_all");
+        p.set_item(Slot::Hotbar(12), "dirt");
+        ctx.reply("items ok");
+        Ok(())
+    });
+
+    server.command("t player", |ctx| {
+        let p = ctx.player()?;
+        same!(p.gamemode(), GameMode::Creative);
+        same!(find_player("alice"), Some(p));
+        same!(players().contains(&p), true);
+        p.teleport((3.5, -50.0, 3.5));
+        same!(p.position(), Pos::new(3.5, -50.0, 3.5));
+        p.teleport((f64::NAN, 0.0, 0.0)); // only logged
+        same!(p.position(), Pos::new(3.5, -50.0, 3.5));
+        p.set_walk_speed(2.0);
+        p.allow_flight(true);
+        check("fly", p.can_fly())?;
+        p.save("stats", &(1, "two"));
+        same!(p.load::<(i32, String)>("stats"), Some((1, "two".to_string())));
+        same!(p.load::<bool>("stats"), None); // wrong type
+        check("cooldown", p.cooldown("x", seconds(10)) && !p.cooldown("x", seconds(10)))?;
+        ctx.reply("player ok");
+        Ok(())
+    });
+
+    server.command("t ui", |ctx| {
+        let p = ctx.player()?;
+        p.title("&6Title", "sub");
+        p.action_bar("bar text");
+        p.sidebar("&bBoard", ["first", "second", "third"]);
+        p.sidebar("&bBoard", ["first", "SECOND"]);
+        p.tab_list("&atop", "bottom");
+        p.set_tab_name("&cBoss");
+        boss_bar("&5Dragon").color("purple").progress(0.5).segments(10).show_all();
+        p.message(text("&nclick me").command("/t ok clicked").hover("&7tip"));
+        p.message(plain("&cnot red"));
+        Ok(())
+    });
+
+    server.command("t menu", |ctx| {
+        let p = ctx.player()?;
+        menu("&8Pick", 1)
+            .button(4, "diamond", |c| {
+                c.player.message("picked diamond");
+                // a new menu from within the handler of the old one
+                let again = menu("Second", 1).button(0, "dirt", |c| c.player.message("picked dirt"));
+                again.open(c.player);
+            })
+            .open(p);
+        ctx.reply("menu open");
+        Ok(())
+    });
+
+    server.command("t timers", |ctx| {
+        let p = ctx.player()?;
+        after(ticks(2), move || p.message("after"));
+        countdown(2, move |n| p.message(format!("count {n}")));
+        let n = shared(0);
+        every(ticks(1), move || {
+            n.edit(|n| *n += 1);
+            if n.get() == 3 {
+                stop_this_timer();
+                p.message("three");
+            }
+            check("stopped", n.get() <= 3)
+        });
+        every(ticks(1), || broadcast("never")).cancel();
+        Ok(())
+    });
+
+    server.command("t services", |ctx| {
+        same!(call_service::<i64>("double", &21)?, 42);
+        same!(call_service::<i64>("dubble", &21).unwrap_err().message().contains("double"), true);
+        check("circle", call_service::<String>("circle", &())?.contains("busy"))?;
+        same!(call_service::<i64>("crash", &()).unwrap_err().message().contains("crashed"), true);
+        ctx.reply("services ok");
+        Ok(())
+    });
+    server.command("t ping", |_| emit("ping", &0));
+    // `hurt` belongs to the test and fires a damage event for the player
+    server.command("t own", |ctx| {
+        ctx.player()?.run_command("hurt");
+        broadcast("own done");
+        Ok(())
+    });
+    server.command("t kick", |ctx| {
+        let p = ctx.player()?;
+        p.kick("bye");
+        broadcast(format!("kicked {} online {}", p.name(), p.is_online()));
+        p.message("into the void");
+        Ok(())
+    });
+    server.command("t reload", |ctx| {
+        run_command("plugin reload Probe");
+        ctx.reply("reload asked");
+    });
+
+    // ---- mistakes ----
+    server.command("t panic", |_| -> Result {
+        let nothing: Option<i32> = None;
+        let _ = nothing.expect("there was nothing");
+        Ok(())
+    });
+    server.command("t loop", |_| -> Result {
+        let mut n = 0u64;
+        while std::hint::black_box(n) < u64::MAX {
+            n = n.wrapping_add(2) & !1;
+        }
+        Ok(())
+    });
+    server.command("t memory", |_| -> Result {
+        let mut all = vec![];
+        loop {
+            all.push(std::hint::black_box(vec![1u8; 1 << 20]));
+        }
+    });
+    server.command("t deep", |_| {
+        fn deeper(n: u64) -> u64 {
+            if std::hint::black_box(n) == u64::MAX { 0 } else { deeper(n + 1) + std::hint::black_box(1) }
+        }
+        broadcast(deeper(0));
+    });
+    server.on_stop(|| broadcast("probe stops"));
+}

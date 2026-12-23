@@ -411,7 +411,13 @@ pub fn allow_click(s: &mut Server, player: EntityId, mut r: Reader) -> Result<bo
 
 // ---- commands ----
 
-fn register_command(s: &mut Server, plugin: PluginId, id: u32, spec: CommandSpec) {
+fn register_command(s: &mut Server, plugin: PluginId, id: u32, spec: CommandSpec) -> Result<(), String> {
+    if spec.name == "plugin" || spec.name == "plugins" {
+        return Err(format!("/{} belongs to the server", spec.name));
+    }
+    if let Some(p) = s.plugins.list.iter().find(|p| p.commands.contains(&spec.name)) {
+        return Err(format!("the command /{} is already taken by {}", spec.name, p.info.name));
+    }
     fn kind(k: types::ArgKind) -> ArgKind {
         match k {
             types::ArgKind::Word => ArgKind::Word,
@@ -448,6 +454,7 @@ fn register_command(s: &mut Server, plugin: PluginId, id: u32, spec: CommandSpec
     if let Some(p) = s.plugins.slot(plugin) {
         p.commands.push(name);
     }
+    Ok(())
 }
 fn show_error(s: &mut Server, src: Source, out: &[u8]) {
     if let Ok(Err(e)) = decode::<Result<(), String>>(out) {

@@ -222,7 +222,7 @@ pub(crate) fn register(commands: Vec<Command>) {
     let mut roots: Vec<(CommandSpec, Vec<Variant>)> = vec![];
     for c in commands {
         let (name, literals, args) = parse(&c.pattern).unwrap_or_else(|e| panic!("command \"{}\": {}", c.pattern, e.message()));
-        let v = Variant { pattern: c.pattern, literals, args, handler: c.handler };
+        let v = Variant { pattern: c.pattern, literals, args, level: c.level, permission: c.permission.clone(), handler: c.handler };
         match roots.iter_mut().find(|r| r.0.name == name) {
             Some((spec, list)) => {
                 // the server checks the least strict rule, `run` the exact one
@@ -290,6 +290,12 @@ pub(crate) fn run(cmd: &mut Registered, player: Option<Player>, mut args: Vec<St
         let usage: Vec<_> = cmd.variants.iter().map(|v| format!("/{}", v.pattern)).collect();
         return Err(format!("Usage: {}", usage.join(" or ")).into());
     };
+    // subcommands can have stricter rules than the server checked for the whole command
+    if let Some(p) = player
+        && (v.level > 0 && p.op_level() < v.level || v.permission.as_ref().is_some_and(|needed| !p.has_permission(needed)))
+    {
+        return Err("You don't have permission to do that".into());
+    }
     let mut rest = args.split_off(v.literals.len());
     let usage = || Error::from(format!("Usage: /{}", v.pattern));
     let mut values = vec![];
@@ -323,7 +329,7 @@ mod tests {
         let (_, literals, args) = parse(p).unwrap();
         let name = p.to_owned();
         let handler = move |c: &mut Ctx| -> Result { Err(format!("{name}: {:?}", c.values).into()) };
-        Variant { pattern: p.into(), literals, args, handler: boxed(handler) }
+        Variant { pattern: p.into(), literals, args, level: 0, permission: None, handler: boxed(handler) }
     }
     fn call(cmd: &mut Registered, args: &[&str]) -> String {
         run(cmd, None, args.iter().map(|a| a.to_string()).collect()).unwrap_err().message().to_owned()

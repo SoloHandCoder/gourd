@@ -88,8 +88,7 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             ok(())
         }
         Request::RegisterCommand(id, spec) => {
-            super::register_command(s, plugin, id, spec);
-            ok(())
+            super::register_command(s, plugin, id, spec).and_then(ok)
         }
         Request::RegisterService(name) => {
             if let Some(p) = s.plugins.slot(plugin) {

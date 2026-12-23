@@ -31,6 +31,8 @@ pub(crate) struct Variant {
     pub pattern: String,
     pub literals: Vec<String>,
     pub args: Vec<ArgSpec>,
+    pub level: i32,
+    pub permission: Option<String>,
     pub handler: CommandHandler,
 }
 pub(crate) struct Registered {
