@@ -354,7 +354,7 @@ pub fn melt(s: &mut Server, dim: Dim, p: BlockPos) {
 
 /// Picks random blocks in the chunks around players and lets them grow, spread, melt...
 fn random_ticks(s: &mut Server, dim: Dim) {
-    let range = s.config.simulation_distance as i32;
+    let range = s.config.simulation_distance;
     let mut near: Vec<ChunkPos> = vec![];
     for p in s.players.values().filter(|p| p.body.dim == dim) {
         let (cx, cz) = p.body.chunk();

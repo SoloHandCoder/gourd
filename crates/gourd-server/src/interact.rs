@@ -118,7 +118,9 @@ impl Server {
         let dim = p.body.dim;
         let slot = p.inventory.hand_slot(hand);
         let item = p.inventory.slots[slot].clone();
-        if item.is_empty() || p.gamemode == GameMode::Adventure {
+        // lily pads find their place on the water in `item_in_air`
+        let floats = matches!(item.id, gourd_data::item::LILY_PAD | gourd_data::item::FROGSPAWN);
+        if item.is_empty() || floats || p.gamemode == GameMode::Adventure {
             return false;
         }
         let Some(block) = gourd_data::block_for_item(item.id) else { return false };

@@ -311,7 +311,7 @@ impl<'a> Placing<'a> {
         match b.class {
             "ObserverBlock" => s,
             "NoteBlock" => s,
-            "SkullBlock" | "WitherSkullBlock" | "PlayerHeadBlock" => return self.floor_or_wall(b, false).unwrap_or(s),
+            "SkullBlock" | "WitherSkullBlock" | "PlayerHeadBlock" => self.floor_or_wall(b, false).unwrap_or(s),
             "HopperBlock" => set_facing(set_bool(s, "enabled", !powered), if self.face < 2 { DOWN } else { opposite(self.face) }),
             "AnvilBlock" => set_facing(s, clockwise(ahead)),
             "DecoratedPotBlock" | "CalibratedSculkSensorBlock" => set_facing(s, ahead),

@@ -118,7 +118,7 @@ impl<'a> Canvas<'a> {
             edge = next;
         }
         let wet = |(p, s): (BlockPos, State)| (p, set_bool(s, "waterlogged", water_source(w.get(p))));
-        wood.into_iter().chain(leaves.into_iter()).map(wet).collect()
+        wood.into_iter().chain(leaves).map(wet).collect()
     }
 }
 
