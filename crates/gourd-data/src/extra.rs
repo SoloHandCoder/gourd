@@ -1,4 +1,4 @@
-//! Block sounds, fire behaviour, doors and tool transformations, from `data/block_extra.json`.
+//! Block sounds, block entities, fire behaviour, doors and tool transformations, from `data/block_extra.json`.
 use crate::{State, block_by_name, blocks, id_of, info, tag};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -22,6 +22,7 @@ struct Extra {
     fire: (u8, u8),
     open: Option<(u16, u16)>,
     locked: bool,
+    entity: Option<u16>,
 }
 
 /// What a tool (or honeycomb) does to blocks it is used on.
@@ -65,6 +66,7 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
             fire: (b["fire"][0].as_u64().unwrap_or(0) as u8, b["fire"][1].as_u64().unwrap_or(0) as u8),
             open: sound(&b["open"][0]).zip(sound(&b["open"][1])),
             locked: b["locked"] == true,
+            entity: b["entity"].as_str().and_then(|n| id_of("block_entity_type", n)),
         }
     };
     let transform = |t: &Value| {
@@ -105,6 +107,10 @@ pub fn sounds(state: State) -> &'static SoundSet {
 /// (how easily it catches fire, how easily it burns away), both 0 for most blocks.
 pub fn fire_odds(state: State) -> (u8, u8) {
     extra(state).fire
+}
+/// The type of the block entity that belongs to a block.
+pub fn block_entity_of(state: State) -> Option<u16> {
+    extra(state).entity
 }
 /// (close, open) sounds of doors, trapdoors and fence gates.
 pub fn open_sounds(state: State) -> Option<(u16, u16)> {

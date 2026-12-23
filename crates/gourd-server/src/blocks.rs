@@ -81,10 +81,15 @@ impl Server {
     pub fn set_block(&mut self, dim: Dim, p: BlockPos, state: State) -> State {
         let old = self.world_mut(dim).set_raw(p, state);
         if old != state {
-            if gourd_data::info(old).block != gourd_data::info(state).block
+            let kind = gourd_data::block_entity_of(state);
+            if !same_block(old, state)
                 && let Some(c) = self.world_mut(dim).chunk_at_mut(p)
             {
-                c.block_entities.remove(&p);
+                match kind {
+                    // clients draw chests, beds, heads... only where there is one
+                    Some(k) => _ = c.block_entities.insert(p, gourd_world::BlockEntity::new(k, 0)),
+                    None => _ = c.block_entities.remove(&p),
+                }
             }
             block_changed(self, dim, p, old, state);
         }

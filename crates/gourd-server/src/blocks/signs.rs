@@ -26,16 +26,18 @@ fn entity(s: &mut Server, dim: Dim, p: BlockPos) -> Option<&mut BlockEntity> {
     if !is_sign(st) {
         return None;
     }
-    let hanging = gourd_data::block_of(st).name.ends_with("_hanging_sign");
     let w = s.world_mut(dim);
     // every caller changes something visible
     w.changed.insert(p);
     let c = w.chunk_at_mut(p)?;
     c.dirty = true;
-    Some(c.block_entities.entry(p).or_insert_with(|| BlockEntity {
-        nbt: compound! { "front_text" => blank(), "back_text" => blank(), "is_waxed" => false },
-        ..BlockEntity::new(if hanging { block_entity::HANGING_SIGN } else { block_entity::SIGN }, 0)
-    }))
+    let e = c.block_entities.entry(p).or_insert_with(|| BlockEntity::new(gourd_data::block_entity_of(st).unwrap_or(block_entity::SIGN), 0));
+    if e.nbt.get("front_text").is_none() {
+        e.nbt.set("front_text", blank());
+        e.nbt.set("back_text", blank());
+        e.nbt.set("is_waxed", false);
+    }
+    Some(e)
 }
 /// Does the player stand on the side with the front text?
 fn faces_front(s: &Server, id: EntityId, p: BlockPos, st: State) -> bool {

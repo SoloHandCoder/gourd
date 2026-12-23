@@ -46,6 +46,8 @@ public class ExtractBlocks {
         WoodType t = find(b, WoodType.class);
         o.add("open", sounds(t.fenceGateClose(), t.fenceGateOpen()));
       }
+      for (var t : BuiltInRegistries.BLOCK_ENTITY_TYPE)
+        if (t.isValid(b.defaultBlockState())) o.addProperty("entity", BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(t).getPath());
       out.add(BuiltInRegistries.BLOCK.getKey(b).getPath(), o);
     }
     Files.writeString(Path.of(args[0]).resolve("block_extra.json"), out.toString());

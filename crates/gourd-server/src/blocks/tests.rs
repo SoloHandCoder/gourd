@@ -102,6 +102,19 @@ fn support_and_pairs() {
 }
 
 #[test]
+fn block_entities() {
+    let mut s = world();
+    let p = (0, 64, 0);
+    let kind = |s: &Server| s.world(D).chunk_at(p).unwrap().block_entities.get(&p).map(|e| e.kind);
+    put(&mut s, p, "waxed_copper_chest");
+    assert_eq!(kind(&s), Some(gourd_data::block_entity::CHEST));
+    put(&mut s, p, "waxed_copper_chest[facing=east]");
+    assert_eq!(kind(&s), Some(gourd_data::block_entity::CHEST));
+    put(&mut s, p, "stone");
+    assert_eq!(kind(&s), None);
+}
+
+#[test]
 fn connections() {
     let mut s = world();
     for x in 0..3 {
