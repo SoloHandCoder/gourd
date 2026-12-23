@@ -11,6 +11,7 @@ license = "MIT"
 gourd-data = { path = "crates/gourd-data" }
 gourd-protocol = { path = "crates/gourd-protocol" }
 gourd-world = { path = "crates/gourd-world" }
+gourd-worldgen = { path = "crates/gourd-worldgen" }
 anyhow = "1"
 bytes = "1"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
@@ -27,6 +28,9 @@ uuid = { version = "1", features = ["v3", "v4"] }
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
+
+[profile.dev.package.gourd-worldgen]
+opt-level = 3
 
 [profile.dev.package."*"]
 opt-level = 2
