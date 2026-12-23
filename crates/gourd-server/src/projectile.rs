@@ -1,6 +1,7 @@
 //! Things that fly: arrows, tridents, thrown items, potions, fireballs, fireworks and fishing bobbers.
 use crate::effects::{self, Effect};
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos, distance};
+use crate::events::Event;
 use crate::physics::{body_box, raycast_solid};
 use crate::server::Server;
 use crate::stats::{Hit, enchant, enchant_bonus};
@@ -271,6 +272,12 @@ fn tick_one(s: &mut Server, dim: Dim, id: EntityId) {
         b.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 0, false);
     }
     store(s, dim, id, p.clone());
+    if let Some(pos) = target.map(|_| s.body(id).map_or(from, |b| b.pos)).or(block.map(|b| b.2)) {
+        s.fire(&mut Event::ProjectileHit { projectile: id, shooter: p.owner, pos, target: target.map(|t| t.1) });
+        if s.world(dim).entities.get(&id).is_none_or(|e| e.removed) {
+            return; // by a plugin
+        }
+    }
     let alive = if let Some((_, t)) = target {
         hit_entity(s, dim, id, &mut p, t)
     } else if let Some((at, face, point)) = block {

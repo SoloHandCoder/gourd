@@ -1,0 +1,26 @@
+use gourd_plugin::*;
+
+config! {
+    struct Config {
+        /// Shown to players who join. {player} is their name.
+        welcome: String = "&eWelcome, &b{player}&e!",
+    }
+}
+
+#[plugin(name = "{{title}}")]
+fn main(server: &mut Setup) {
+    let config = Config::load();
+
+    server.on_join(move |e| {
+        e.player.message(config.welcome.replace("{player}", &e.player.name()));
+    });
+
+    server.command("hello [name:text]", |ctx| {
+        let name = match ctx.arg("name")? {
+            Some(name) => name,
+            None => ctx.sender(),
+        };
+        ctx.reply(format!("&aHello, {name}!"));
+        Ok(())
+    }).description("Says hello");
+}

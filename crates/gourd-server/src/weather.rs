@@ -65,6 +65,7 @@ pub fn tick(s: &mut Server) {
     let pick = |on: bool, on_time: std::ops::Range<u32>| rand::random_range(if on { on_time } else { 12000..180000 });
     for (on, time, length) in [(&mut w.rain, &mut w.rain_time, 12000..24000), (&mut w.thunder, &mut w.thunder_time, 3600..15600)] {
         match *time {
+            _ if !s.rules.advance_weather => {}
             0 => *time = pick(*on, length),
             1 => (*on, *time) = (!*on, 0),
             _ => *time -= 1,

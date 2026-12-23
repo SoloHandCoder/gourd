@@ -29,6 +29,10 @@ pub struct World {
     pub pending: HashSet<ChunkPos>,
     pub redstone: crate::redstone::Data,
     pub border: crate::border::Border,
+    /// Saved entities of types that don't exist in this version, kept for the next save.
+    pub unknown_entities: HashMap<ChunkPos, Vec<gourd_protocol::Nbt>>,
+    /// Chunks whose last save contained entities.
+    pub(crate) stored_entities: std::collections::HashSet<ChunkPos>,
 }
 
 impl World {
@@ -49,6 +53,8 @@ impl World {
             pending: HashSet::new(),
             redstone: Default::default(),
             border: Default::default(),
+            unknown_entities: HashMap::new(),
+            stored_entities: Default::default(),
         }
     }
     pub fn chunk_at(&self, (x, _, z): BlockPos) -> Option<&Chunk> {

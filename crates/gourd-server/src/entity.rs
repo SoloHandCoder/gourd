@@ -30,6 +30,10 @@ impl Metadata {
     pub fn get(&self, (index, _): (u8, u8)) -> Option<Reader<'_>> {
         self.values.get(&index).map(|v| Reader::new(&v.1))
     }
+    /// All fields that were ever set.
+    pub fn fields(&self) -> impl Iterator<Item = (u8, u8)> {
+        self.values.iter().map(|(i, v)| (*i, v.0))
+    }
     /// Sets or clears one bit of a byte field such as the shared flags.
     pub fn set_bit(&mut self, field: (u8, u8), bit: u8, on: bool) {
         let old = self.get(field).and_then(|mut r| r.u8().ok()).unwrap_or(0);
@@ -69,6 +73,14 @@ pub struct Body {
     pub data: i32,
     /// Main hand, off hand, feet, legs, chest, head.
     pub equipment: [ItemStack; 6],
+    /// Animal armour and saddle, equipment slots 6 and 7.
+    pub gear: [ItemStack; 2],
+    /// Size compared to the entity type: babies, slimes.
+    pub scale: f64,
+    /// Base attributes that differ from the entity type's, such as the health of a horse.
+    pub attributes: BTreeMap<&'static str, f64>,
+    /// Data it was loaded with, to give back what we don't use when saving.
+    pub nbt: gourd_protocol::Nbt,
     /// Set to make clients take over `vel` (knockback, explosions); also sent to the player itself.
     pub push: bool,
     /// Effects, fire, breath...
@@ -88,7 +100,9 @@ struct Sent {
     head: u8,
     ground: bool,
     equipment: [ItemStack; 6],
+    gear: [ItemStack; 2],
     passengers: Vec<EntityId>,
+    riding: bool,
 }
 
 fn angle(d: f32) -> u8 {
@@ -118,6 +132,10 @@ impl Body {
             meta: Metadata::default(),
             data: 0,
             equipment: Default::default(),
+            gear: Default::default(),
+            scale: 1.0,
+            attributes: BTreeMap::new(),
+            nbt: gourd_protocol::Nbt::Compound(vec![]),
             push: false,
             living: Default::default(),
             vehicle: None,
@@ -129,6 +147,10 @@ impl Body {
     pub fn ty(&self) -> &'static EntityType {
         entity_type(self.kind)
     }
+    /// Base value of an attribute.
+    pub fn attribute(&self, name: &str) -> f64 {
+        self.attributes.get(name).or_else(|| self.ty().attributes.get(name)).copied().unwrap_or(0.0)
+    }
     pub fn block_pos(&self) -> BlockPos {
         block_pos(self.pos)
     }
@@ -137,7 +159,7 @@ impl Body {
         (x >> 4, z >> 4)
     }
     pub fn eye(&self) -> Vec3 {
-        [self.pos[0], self.pos[1] + self.ty().eye, self.pos[2]]
+        [self.pos[0], self.pos[1] + self.ty().eye * self.scale, self.pos[2]]
     }
     /// Unit vector of the look direction.
     pub fn look(&self) -> Vec3 {
@@ -165,7 +187,7 @@ impl Body {
         if !self.meta.values.is_empty() {
             out.push(self.meta.packet(self.id, self.meta.values.keys()).build());
         }
-        let worn: Vec<usize> = (0..6).filter(|&i| !s.equipment[i].is_empty()).collect();
+        let worn: Vec<usize> = (0..8).filter(|&i| !self.worn(i).is_empty()).collect();
         if !worn.is_empty() {
             out.push(self.equipment_packet(&worn));
         }
@@ -174,11 +196,15 @@ impl Body {
         }
         out
     }
+    /// Item in an equipment slot, 0-7.
+    fn worn(&self, slot: usize) -> &ItemStack {
+        self.equipment.get(slot).unwrap_or_else(|| &self.gear[slot - 6])
+    }
     fn equipment_packet(&self, slots: &[usize]) -> Bytes {
         let mut p = Packet::new(s2c::SET_EQUIPMENT).varint(self.id);
         for (i, &s) in slots.iter().enumerate() {
             let more = if i + 1 < slots.len() { 128 } else { 0 };
-            p = p.u8(s as u8 | more).item(&self.equipment[s]);
+            p = p.u8(s as u8 | more).item(self.worn(s));
         }
         p.build()
     }
@@ -186,6 +212,10 @@ impl Body {
         Packet::new(s2c::SET_PASSENGERS).varint(self.id).list(self.passengers.iter(), |p, i| p.varint(*i)).build()
     }
 
+    /// Has changes that can't wait for the update interval.
+    fn urgent(&self) -> bool {
+        self.push || !self.meta.dirty.is_empty() || self.sent.passengers != self.passengers || self.sent.riding != self.vehicle.is_some()
+    }
     /// Packets describing what changed since the last call: (for watchers, also for the player itself).
     fn changes(&mut self) -> (Vec<Bytes>, Vec<Bytes>) {
         let (mut out, mut own) = (vec![], vec![]);
@@ -194,12 +224,15 @@ impl Body {
             self.sent.passengers = self.passengers.clone();
             own.push(self.passengers_packet());
         }
+        // clients placed a passenger themselves, so tell them exactly where it got off
+        let left = self.sent.riding && self.vehicle.is_none();
+        self.sent.riding = self.vehicle.is_some();
         let (yaw, pitch, head) = (angle(self.yaw), angle(self.pitch), angle(self.head_yaw));
         let turned = yaw != self.sent.yaw || pitch != self.sent.pitch;
         let (now, old) = (fixed(self.pos), fixed(self.sent.pos));
         let d = [now[0] - old[0], now[1] - old[1], now[2] - old[2]];
         let moved = d != [0; 3] && self.vehicle.is_none();
-        if moved && d.iter().any(|d| i16::try_from(*d).is_err()) || self.on_ground != self.sent.ground && self.vehicle.is_none() {
+        if left || moved && d.iter().any(|d| i16::try_from(*d).is_err()) || self.on_ground != self.sent.ground && self.vehicle.is_none() {
             let [x, y, z] = self.pos;
             out.push(
                 Packet::new(s2c::ENTITY_POSITION_SYNC)
@@ -249,10 +282,12 @@ impl Body {
             own.push(self.meta.packet(id, self.meta.dirty.iter()).build());
             self.meta.dirty.clear();
         }
-        let changed: Vec<usize> = (0..6).filter(|&i| self.equipment[i] != self.sent.equipment[i]).collect();
-        if !changed.is_empty() {
+        if self.equipment != self.sent.equipment || self.gear != self.sent.gear {
+            let old = self.sent.equipment.iter().chain(&self.sent.gear);
+            let changed: Vec<usize> = old.enumerate().filter(|(i, o)| self.worn(*i) != *o).map(|(i, _)| i).collect();
             out.push(self.equipment_packet(&changed));
             self.sent.equipment = self.equipment.clone();
+            self.sent.gear = self.gear.clone();
         }
         (out, own)
     }
@@ -291,14 +326,24 @@ pub enum Kind {
         value: i32,
         count: i32,
     },
+    /// Boats and minecarts.
+    Vehicle(crate::mobs::Vehicle),
+    /// Evoker fangs and who cast them.
+    Fangs(EntityId),
     Other,
 }
 
 impl Server {
     /// Adds an entity to its dimension and returns its id.
     pub fn spawn(&mut self, body: Body, kind: Kind) -> EntityId {
-        let id = body.id;
-        self.world_mut(body.dim).entities.insert(id, Entity { body, kind, removed: false });
+        let (id, dim, mob) = (body.id, body.dim, matches!(kind, Kind::Mob(_)));
+        self.world_mut(dim).entities.insert(id, Entity { body, kind, removed: false });
+        if mob
+            && !self.allowed(crate::events::Event::MobSpawn { entity: id, cancelled: false })
+            && let Some(e) = self.world_mut(dim).entities.get_mut(&id)
+        {
+            e.removed = true; // callers still find it until the end of the tick
+        }
         id
     }
     /// The body of any entity, player or not.
@@ -347,7 +392,9 @@ impl Server {
             .map(|p| Viewer { id: p.body.id, dim: p.body.dim, pos: p.body.pos, range: p.view_distance as f64 * 16.0, conn: p.conn.clone() })
             .collect();
         let players = &mut self.players;
-        let update = |b: &mut Body, hidden: bool| {
+        // passengers that appeared for someone: their vehicle must be announced again
+        let mut boarded: Vec<(EntityId, crate::net::Conn)> = vec![];
+        let mut update = |b: &mut Body, hidden: bool, quiet: bool| {
             let range = b.ty().range as f64 * 16.0;
             for v in &viewers {
                 let (dx, dz) = (v.pos[0] - b.pos[0], v.pos[2] - b.pos[2]);
@@ -358,7 +405,7 @@ impl Server {
                 }
             }
             b.seen_by.retain(|id| viewers.iter().any(|v| v.id == *id));
-            let (out, own) = b.changes();
+            let (out, own) = if quiet && !b.urgent() { Default::default() } else { b.changes() };
             for v in &viewers {
                 if b.seen_by.contains(&v.id) {
                     out.iter().chain(&own).for_each(|p| v.conn.send_bytes(p.clone()));
@@ -372,18 +419,26 @@ impl Server {
                 let sees = !hidden && v.id != b.id && v.dim == b.dim && dx * dx + dz * dz <= r * r;
                 if sees && b.seen_by.insert(v.id) {
                     b.spawn_packets().into_iter().for_each(|p| v.conn.send_bytes(p));
+                    boarded.extend(b.vehicle.map(|id| (id, v.conn.clone())));
                 }
             }
         };
         for p in players.values_mut() {
             // the body stays for the falling over animation
             let hidden = p.dead && p.vitals.death_time > 20;
-            update(&mut p.body, hidden);
+            update(&mut p.body, hidden, false);
         }
         for w in &mut self.worlds {
             for e in w.entities.values_mut() {
                 e.body.age += 1;
-                update(&mut e.body, false);
+                // mobs move every tick but clients only need a position every few
+                let quiet = matches!(e.kind, Kind::Mob(_)) && (e.body.age as i32 + e.body.id) % e.body.ty().interval.max(1) != 0;
+                update(&mut e.body, false, quiet);
+            }
+        }
+        for (vehicle, conn) in boarded {
+            if let Some(b) = self.body(vehicle) {
+                conn.send_bytes(b.passengers_packet());
             }
         }
     }

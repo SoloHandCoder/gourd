@@ -1,0 +1,12 @@
+[package]
+name = "regions"
+description = "Protect areas from other players"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gourd-plugin.workspace = true

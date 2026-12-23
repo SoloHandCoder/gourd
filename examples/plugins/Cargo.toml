@@ -1,0 +1,19 @@
+# Example plugins. Build all of them with `cargo build --release` in this folder.
+[workspace]
+resolver = "2"
+members = ["hello", "homes", "kits", "magic-items", "regions", "spleef", "welcome"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+# In your own plugin: gourd-plugin = { git = "https://github.com/SoloHandCoder/gourd" }
+gourd-plugin = { path = "../../crates/gourd-plugin" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
