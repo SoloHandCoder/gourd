@@ -204,3 +204,17 @@ fn buckets() {
     b.check("sand", 3, 5, "sand");
     assert_ne!(b.seen[&(3, -60, 5)], state::AIR);
 }
+
+#[test]
+fn pick_block() {
+    let s = TestServer::start(|_| {});
+    let mut b = Builder::new(&s);
+    b.check("birch_planks", 2, 2, "birch_planks");
+    b.click("air", (0, -61, 4), 1, MID);
+    b.expect((0, -60, 4), "air");
+    b.bot.send(Packet::new(c2s::PICK_ITEM_FROM_BLOCK).pos((2, -60, 2)).bool(false));
+    b.bot.wait(s2c::SET_HELD_SLOT).unwrap();
+    b.bot.click_block((0, -61, 4), 1);
+    b.sync();
+    b.expect((0, -60, 4), "birch_planks");
+}
