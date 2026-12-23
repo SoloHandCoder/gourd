@@ -125,6 +125,9 @@ impl Brain<'_> {
             }
             return motion::tick(self);
         }
+        if self.b.marked(crate::entity::mark::NO_AI) {
+            return super::sync_state(self.b, self.m);
+        }
         self.age();
         // a rider at the reins, or sitting in a boat itself
         let ridden = self.b.passengers.first().is_some_and(|p| self.s.get(*p).is_some_and(is_player));

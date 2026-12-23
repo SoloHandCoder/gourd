@@ -303,13 +303,14 @@ impl<'a> Placing<'a> {
         let s = match b.class {
             // these start switched off and notice power on their own
             "ObserverBlock" => set_bool(set_facing(s, looking), "powered", false),
+            "CommandBlock" => set_facing(s, opposite(looking)),
             "NoteBlock" | "WeatheringLightningRodBlock" | "LightningRodBlock" | "LecternBlock" => set_bool(s, "powered", false),
             "RedstoneLampBlock" => set_bool(s, "lit", powered),
             "CopperBulbBlock" | "WeatheringCopperBulbBlock" => set_bool(set_bool(s, "powered", powered), "lit", powered),
             _ => s,
         };
         match b.class {
-            "ObserverBlock" => s,
+            "ObserverBlock" | "CommandBlock" => s,
             "NoteBlock" => s,
             "SkullBlock" | "WitherSkullBlock" | "PlayerHeadBlock" => self.floor_or_wall(b, false).unwrap_or(s),
             "HopperBlock" => set_facing(set_bool(s, "enabled", !powered), if self.face < 2 { DOWN } else { opposite(self.face) }),

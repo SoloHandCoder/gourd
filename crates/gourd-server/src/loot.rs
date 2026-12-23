@@ -1,10 +1,12 @@
 //! Loot tables: what blocks, mobs and chests give.
+use crate::components::ItemExt;
 use crate::entity::EntityId;
 use crate::mining::can_harvest;
+use crate::predicate::number;
 use crate::server::Server;
 use crate::stats::{enchant, enchantments, level_value, max_damage, set_enchantments};
 use gourd_data::{ENCHANTMENTS, LOOT_TABLES, RECIPES, State, block_in_tag, block_of, component, enchantment, id_of, in_tag, item, prop, strip_ns};
-use gourd_protocol::{ItemStack, Packet};
+use gourd_protocol::{ItemStack, Nbt, Packet};
 use gourd_world::{BlockPos, Dim};
 use rand::Rng;
 use serde_json::Value;
@@ -54,6 +56,22 @@ pub struct Context<'a> {
     pub killer: Option<u16>,
     pub size: i32,
     pub baby: bool,
+    /// Where it happens, if data packs may ask about that.
+    pub place: Option<Place<'a>>,
+}
+/// The world around a roll or a condition.
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    pub s: &'a Server,
+    pub this: Option<&'a crate::entity::Body>,
+    pub killer: Option<&'a crate::entity::Body>,
+    pub dim: Dim,
+    pub pos: crate::entity::Vec3,
+}
+impl std::fmt::Debug for Place<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{:?} {:?}", self.dim, self.pos)
+    }
 }
 impl Context<'_> {
     fn level(&self, name: &Value) -> i32 {
@@ -64,8 +82,12 @@ impl Context<'_> {
 
 /// Rolls a loot table (`blocks/stone`, `entities/zombie`, `chests/simple_dungeon`).
 pub fn roll(table: &str, ctx: Context) -> Vec<ItemStack> {
+    roll_inline(&Value::String(table.into()), ctx)
+}
+/// The same for a table that may also be written out.
+pub fn roll_inline(table: &Value, ctx: Context) -> Vec<ItemStack> {
     let mut out = vec![];
-    roll_table(&LOOT_TABLES[strip_ns(table)], &ctx, &mut out, 0);
+    roll_table(named(table, "loot_tables", &ctx), &ctx, &mut out, 0);
     // stacks bigger than allowed are split
     let mut split = vec![];
     for mut i in out {
@@ -75,6 +97,19 @@ pub fn roll(table: &str, ctx: Context) -> Vec<ItemStack> {
         }
     }
     split
+}
+/// A table or modifier by its name, those of data packs first.
+fn named<'a>(v: &'a Value, list: &str, ctx: &Context<'a>) -> &'a Value {
+    let Some(name) = v.as_str() else { return v };
+    match ctx.place.and_then(|p| p.s.functions.json(list, name)) {
+        Some(own) => own,
+        None if list == "loot_tables" => &LOOT_TABLES[strip_ns(name)],
+        None => &Value::Null,
+    }
+}
+/// Whether there is a table with this name.
+pub fn exists(s: &Server, table: &str) -> bool {
+    s.functions.json("loot_tables", table).is_some() || LOOT_TABLES.get(strip_ns(table)).is_some()
 }
 /// Drops a block's loot without a player (explosions, water, lost support).
 pub fn drop_block(s: &mut Server, dim: Dim, pos: BlockPos, state: State) {
@@ -92,31 +127,6 @@ fn drop_with(s: &mut Server, dim: Dim, pos: BlockPos, state: State, ctx: Context
     }
 }
 
-fn number(v: &Value) -> f64 {
-    let mut rng = rand::rng();
-    match v {
-        Value::Number(n) => n.as_f64().unwrap_or(0.0),
-        Value::Object(o) => match strip_ns(v["type"].as_str().unwrap_or("uniform")) {
-            "uniform" => match (o.get("min"), o.get("max")) {
-                (Some(Value::Number(a)), Some(Value::Number(b))) if a.is_i64() && b.is_i64() => {
-                    let (a, b) = (a.as_i64().unwrap_or(0), b.as_i64().unwrap_or(0));
-                    rng.random_range(a..=b.max(a)) as f64
-                }
-                _ => {
-                    let (a, b) = (number(&v["min"]), number(&v["max"]));
-                    a + rng.random::<f64>() * (b - a)
-                }
-            },
-            "binomial" => {
-                let p = number(&v["p"]);
-                (0..number(&v["n"]) as i32).filter(|_| rng.random::<f64>() < p).count() as f64
-            }
-            "constant" => number(&v["value"]),
-            _ => 0.0,
-        },
-        _ => 0.0,
-    }
-}
 /// Conditions and modifiers are written as one object or a list.
 fn each(v: &Value) -> impl Iterator<Item = &Value> {
     let (one, many) = match v {
@@ -130,7 +140,7 @@ fn kind(v: &Value) -> &str {
     strip_ns(v["type"].as_str().unwrap_or(""))
 }
 
-fn roll_table(table: &Value, ctx: &Context, out: &mut Vec<ItemStack>, depth: u8) {
+fn roll_table<'a>(table: &'a Value, ctx: &Context<'a>, out: &mut Vec<ItemStack>, depth: u8) {
     if depth > 8 {
         return;
     }
@@ -140,7 +150,7 @@ fn roll_table(table: &Value, ctx: &Context, out: &mut Vec<ItemStack>, depth: u8)
             continue;
         }
         let first = out.len();
-        let rolls = number(&pool["rolls"]) + (number(&pool["bonus_rolls"]) * ctx.luck as f64).floor();
+        let rolls = number(&pool["rolls"], ctx) + (number(&pool["bonus_rolls"], ctx) * ctx.luck as f64).floor();
         for _ in 0..rolls.round() as i32 {
             let mut choices = vec![];
             for e in pool["entries"].as_array().into_iter().flatten() {
@@ -191,7 +201,7 @@ fn expand<'a>(e: &'a Value, ctx: &Context, out: &mut Vec<(i32, &'a Value, Option
         }
     }
 }
-fn give(e: &Value, only: Option<u16>, ctx: &Context, out: &mut Vec<ItemStack>, depth: u8) {
+fn give<'a>(e: &'a Value, only: Option<u16>, ctx: &Context<'a>, out: &mut Vec<ItemStack>, depth: u8) {
     let start = out.len();
     match kind(e) {
         "item" => {
@@ -203,10 +213,7 @@ fn give(e: &Value, only: Option<u16>, ctx: &Context, out: &mut Vec<ItemStack>, d
             Some(i) => out.push(ItemStack::new(i, 1)),
             None => out.extend(gourd_data::tag("item", e["items"].as_str().unwrap_or("")).iter().map(|i| ItemStack::new(*i, 1))),
         },
-        "loot_table" => match &e["value"] {
-            Value::String(name) => roll_table(&LOOT_TABLES[strip_ns(name)], ctx, out, depth + 1),
-            inline => roll_table(inline, ctx, out, depth + 1),
-        },
+        "loot_table" => roll_table(named(&e["value"], "loot_tables", ctx), ctx, out, depth + 1),
         _ => {} // empty, and contents that belong to the block entity
     }
     modify(&e["modifier"], ctx, out, start);
@@ -224,13 +231,19 @@ fn listed(registry: &str, list: &Value, id: u16) -> bool {
 fn holds(conditions: &Value, ctx: &Context) -> bool {
     each(conditions).all(|c| condition(c, ctx))
 }
-fn condition(c: &Value, ctx: &Context) -> bool {
+pub(crate) fn condition(c: &Value, ctx: &Context) -> bool {
     if let Some(name) = c.as_str() {
+        if let Some(p) = ctx.place.and_then(|p| p.s.functions.json("predicates", name)) {
+            return crate::predicate::test(p, ctx);
+        }
         return match strip_ns(name) {
             "tool/can_silk_touch" => ctx.tool.is_some_and(|t| enchant(t, enchantment::SILK_TOUCH) > 0),
             "tool/can_shear" => ctx.tool.is_some_and(|t| t.id == item::SHEARS),
             _ => false,
         };
+    }
+    if let Some(known) = ctx.place.and_then(|p| crate::predicate::condition(c, ctx, &p)) {
+        return known;
     }
     let chance = |p: f64| rand::random::<f64>() < p;
     match kind(c) {
@@ -249,12 +262,8 @@ fn condition(c: &Value, ctx: &Context) -> bool {
         "any_of" => each(&c["terms"]).any(|t| condition(t, ctx)),
         "all_of" => each(&c["terms"]).all(|t| condition(t, ctx)),
         "inverted" => !holds(&c["term"], ctx),
-        "match_tool" => ctx.tool.is_some_and(|t| {
-            let p = &c["predicate"];
-            listed("item", &p["items"], t.id)
-                && p["predicates"]["minecraft:enchantments"].as_array().into_iter().flatten().all(|e| has_enchantment(t, e))
-        }),
-        "random_chance" => chance(number(&c["chance"])),
+        "match_tool" => ctx.tool.is_some_and(|t| crate::predicate::item(&c["predicate"], t)),
+        "random_chance" => chance(number(&c["chance"], ctx)),
         "random_chance_with_enchanted_bonus" => match ctx.level(&c["enchantment"]) {
             0 => chance(c["unenchanted_chance"].as_f64().unwrap_or(0.0)),
             l => chance(level_value(&c["enchanted_chance"], l)),
@@ -266,7 +275,7 @@ fn condition(c: &Value, ctx: &Context) -> bool {
         _ => false,
     }
 }
-fn matches_property(state: State, name: &str, want: &Value) -> bool {
+pub(crate) fn matches_property(state: State, name: &str, want: &Value) -> bool {
     let Some(have) = prop(state, name) else { return false };
     match want {
         Value::String(s) => s == have,
@@ -305,9 +314,16 @@ fn entity_matches(p: &Value, this: bool, ctx: &Context) -> bool {
     })
 }
 
+/// Applies item modifiers, given by name or written out, to one item.
+pub fn modified(modifier: &Value, ctx: Context, item: ItemStack) -> ItemStack {
+    let mut out = vec![item];
+    modify(modifier, &ctx, &mut out, 0);
+    out.pop().unwrap_or(ItemStack::EMPTY)
+}
 /// Applies modifiers to the items from `start` on.
-fn modify(modifiers: &Value, ctx: &Context, out: &mut Vec<ItemStack>, start: usize) {
-    for m in each(modifiers).filter(|m| holds(&m["condition"], ctx)) {
+fn modify<'a>(modifiers: &'a Value, ctx: &Context<'a>, out: &mut Vec<ItemStack>, start: usize) {
+    let modifiers = named(modifiers, "modifiers", ctx);
+    for m in each(modifiers).map(|m| named(m, "modifiers", ctx)).filter(|m| holds(&m["condition"], ctx)) {
         for i in &mut out[start..] {
             change(m, ctx, i);
         }
@@ -318,10 +334,10 @@ fn modify(modifiers: &Value, ctx: &Context, out: &mut Vec<ItemStack>, start: usi
         n <= start || !i.is_empty()
     });
 }
-fn change(m: &Value, ctx: &Context, i: &mut ItemStack) {
+fn change<'a>(m: &'a Value, ctx: &Context<'a>, i: &mut ItemStack) {
     let mut rng = rand::rng();
     match kind(m) {
-        "set_count" => i.count = number(&m["count"]).round() as i32 + if m["add"] == true { i.count } else { 0 },
+        "set_count" => i.count = number(&m["count"], ctx).round() as i32 + if m["add"] == true { i.count } else { 0 },
         "explosion_decay" => {
             if let Some(p) = ctx.explosion {
                 i.count = (0..i.count).filter(|_| rng.random::<f32>() <= 1.0 / p).count() as i32;
@@ -343,7 +359,7 @@ fn change(m: &Value, ctx: &Context, i: &mut ItemStack) {
         "enchanted_count_increase" => {
             let level = ctx.level(&m["enchantment"]);
             if level > 0 {
-                i.count += (level as f64 * number(&m["count"])).round() as i32;
+                i.count += (level as f64 * number(&m["count"], ctx)).round() as i32;
                 if let Some(limit) = m["limit"].as_i64().filter(|l| *l > 0) {
                     i.count = i.count.min(limit as i32);
                 }
@@ -359,7 +375,7 @@ fn change(m: &Value, ctx: &Context, i: &mut ItemStack) {
             }
         }
         "set_damage" => {
-            let left = number(&m["damage"]).clamp(0.0, 1.0);
+            let left = number(&m["damage"], ctx).clamp(0.0, 1.0);
             i.set_damage(((1.0 - left) * max_damage(i) as f64) as i32);
         }
         "set_potion" => {
@@ -367,18 +383,18 @@ fn change(m: &Value, ctx: &Context, i: &mut ItemStack) {
                 i.set_component(component::POTION_CONTENTS, potion(p));
             }
         }
-        "set_ominous_bottle_amplifier" => i.set_component(component::OMINOUS_BOTTLE_AMPLIFIER, Packet::raw().varint(number(&m["amplifier"]) as i32)),
+        "set_ominous_bottle_amplifier" => i.set_component(component::OMINOUS_BOTTLE_AMPLIFIER, Packet::raw().varint(number(&m["amplifier"], ctx) as i32)),
         "set_stew_effect" => {
             let list: Vec<&Value> = m["effects"].as_array().into_iter().flatten().collect();
             if !list.is_empty() {
                 let e = list[rng.random_range(0..list.len())];
                 let id = e["type"].as_str().and_then(|n| id_of("mob_effect", n)).unwrap_or(0);
-                let ticks = number(&e["duration"]) as i32 * 20;
+                let ticks = number(&e["duration"], ctx) as i32 * 20;
                 i.set_component(component::SUSPICIOUS_STEW_EFFECTS, Packet::raw().varint(1).varint(id as i32).varint(ticks));
             }
         }
         "set_enchantments" => {
-            let of = |(k, v): (&String, &Value)| Some((id_of("enchantment", k)?, number(v) as i32));
+            let of = |(k, v): (&String, &Value)| Some((id_of("enchantment", k)?, number(v, ctx) as i32));
             put_enchantments(i, m["enchantments"].as_object().into_iter().flatten().filter_map(of).collect());
         }
         "enchant_randomly" => {
@@ -393,12 +409,66 @@ fn change(m: &Value, ctx: &Context, i: &mut ItemStack) {
             }
         }
         "enchant_with_levels" => {
-            let list = select_enchantments(i, number(&m["levels"]) as i32, &options(&m["options"]));
+            let list = select_enchantments(i, number(&m["levels"], ctx) as i32, &options(&m["options"]));
             put_enchantments(i, list);
         }
         // maps to structures are not drawn yet, a blank map would be misleading
         "exploration_map" => i.count = 0,
         "discard" => i.count = 0,
+        "sequence" => each(&m["modifiers"]).filter(|m| holds(&m["condition"], ctx)).for_each(|m| change(m, ctx, i)),
+        "filtered" => {
+            let next = if crate::predicate::item(&m["item_filter"], i) { &m["on_pass"] } else { &m["on_fail"] };
+            each(next).filter(|m| holds(&m["condition"], ctx)).for_each(|m| change(m, ctx, i));
+        }
+        "set_item" => i.id = m["item"].as_str().and_then(|n| id_of("item", n)).unwrap_or(i.id),
+        "set_components" => {
+            for (k, v) in m["components"].as_object().into_iter().flatten() {
+                match (k.strip_prefix('!'), id_of("data_component_type", k.trim_start_matches('!'))) {
+                    (Some(_), Some(id)) => {
+                        i.clear_component(id);
+                        i.components.removed.push(id);
+                    }
+                    (None, Some(id)) => i.set_data(id, Nbt::from_json(v)),
+                    _ => {}
+                }
+            }
+        }
+        "set_custom_data" => {
+            let tag = match &m["tag"] {
+                Value::String(line) => crate::commands::args::Cursor { line, at: 0 }.compound().ok(),
+                v => Some(Nbt::from_json(v)),
+            };
+            if let Some(tag) = tag {
+                let mut data = i.data(component::CUSTOM_DATA).unwrap_or(Nbt::Compound(vec![]));
+                crate::commands::nbt::merge(&mut data, &tag);
+                i.set_data(component::CUSTOM_DATA, data);
+            }
+        }
+        "set_name" => {
+            if let Ok(t) = crate::commands::args::text_component(&m["name"]) {
+                let own = m["target"] == "item_name";
+                i.set_data(if own { component::ITEM_NAME } else { component::CUSTOM_NAME }, t.to_nbt());
+            }
+        }
+        "set_lore" => {
+            let new = m["lore"].as_array().into_iter().flatten().filter_map(|t| crate::commands::args::text_component(t).ok()).map(|t| t.to_nbt());
+            let old = i.data(component::LORE).map_or(vec![], |l| l.as_list().to_vec());
+            let all: Vec<Nbt> = match m["mode"].as_str() {
+                Some("append") => old.into_iter().chain(new).collect(),
+                Some("insert") => {
+                    let at = (m["offset"].as_u64().unwrap_or(0) as usize).min(old.len());
+                    old[..at].iter().cloned().chain(new).chain(old[at..].iter().cloned()).collect()
+                }
+                _ => new.collect(),
+            };
+            i.set_data(component::LORE, all.into());
+        }
+        "copy_name" => {
+            let from = ctx.place.and_then(|p| if m["source"] == "this" { p.this } else { p.killer }.map(|b| crate::survival::display_name(p.s, b.id)));
+            if let Some(name) = from {
+                i.set_data(component::CUSTOM_NAME, name.to_nbt());
+            }
+        }
         _ => {}
     }
 }

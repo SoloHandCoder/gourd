@@ -146,7 +146,9 @@ impl Server {
         let read = |r: Result<Option<Nbt>>| r.inspect_err(|e| tracing::error!("could not read saved data: {e:#}")).ok().flatten();
         self.scoreboard = crate::scoreboard::Scoreboard::load(read(read_data(&*storage, "scoreboard")));
         self.bossbars = crate::bossbar::BossBars::load(read(read_data(&*storage, "custom_boss_events")));
+        self.functions.load_events(read(read_data(&*storage, "scheduled_events")));
         for w in &mut self.worlds {
+            w.forced = crate::chunks::read_forced(read(read_dim_data(&*storage, w.dim, "chunk_tickets")));
             w.border = crate::border::Border::load(read(read_dim_data(&*storage, w.dim, "world_border")));
         }
     }
@@ -154,7 +156,13 @@ impl Server {
         let storage = &*self.storage;
         write_data(storage, "scoreboard", self.scoreboard.save())?;
         write_data(storage, "custom_boss_events", self.bossbars.save())?;
-        self.worlds.iter().try_for_each(|w| write_dim_data(storage, w.dim, "world_border", w.border.save()))
+        write_data(storage, "scheduled_events", self.functions.save_events())?;
+        self.storages.save()?;
+        for w in &self.worlds {
+            write_dim_data(storage, w.dim, "world_border", w.border.save())?;
+            write_dim_data(storage, w.dim, "chunk_tickets", crate::chunks::write_forced(&w.forced))?;
+        }
+        Ok(())
     }
     pub fn save_level(&mut self) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);

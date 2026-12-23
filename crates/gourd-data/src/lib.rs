@@ -32,6 +32,11 @@ json!(
     "loot_tables.json"
 );
 json!(
+    /// Names of things only the server knows, by kind: `structure` (with `#tags`), `template_pool`, `feature`.
+    NAMES,
+    "names.json"
+);
+json!(
     /// English texts by translation key, for what the server prints itself.
     LANG,
     "lang.json"

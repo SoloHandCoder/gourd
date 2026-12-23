@@ -129,13 +129,13 @@ pub fn send_all(s: &Server, id: EntityId) {
 }
 
 /// Particles, invisibility and glow.
-fn show(b: &mut Body) {
+pub(crate) fn show(b: &mut Body) {
     let list: Vec<u16> = b.living.effects.iter().map(|e| e.id).collect();
     b.meta.set(metadata::LIVING_ENTITY_DATA_EFFECT_PARTICLES, |p| {
         p.list(list.iter(), |p, e| p.varint(particle::ENTITY_EFFECT as i32).i32(color(*e) | 0xFF << 24))
     });
     b.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 5, list.contains(&effect::INVISIBILITY));
-    b.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 6, list.contains(&effect::GLOWING));
+    b.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 6, list.contains(&effect::GLOWING) || b.marked(crate::entity::mark::GLOWING));
 }
 
 /// Counts down and applies the periodic effects of one entity.

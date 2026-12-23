@@ -418,6 +418,13 @@ fn encode_template(s: &ItemStack, p: Packet) -> Packet {
     c.removed.iter().fold(p, |p, id| p.varint(*id as i32))
 }
 
+impl Packet {
+    /// An item that can't be empty, as in particles.
+    pub fn item_template(self, s: &ItemStack) -> Self {
+        encode_template(s, self)
+    }
+}
+
 /// Key for components that have no known disk form: name -> wire bytes. Vanilla ignores it.
 const RAW_KEY: &str = "gourd:components";
 

@@ -97,6 +97,11 @@ impl BlockEntity {
     pub fn new(kind: u16, slots: usize) -> Self {
         Self { kind, items: vec![ItemStack::EMPTY; slots], nbt: Nbt::Compound(vec![]) }
     }
+    /// What every client may know: not what command blocks do.
+    pub fn client_nbt(&self) -> &Nbt {
+        static NOTHING: Nbt = Nbt::Compound(vec![]);
+        if self.kind == gourd_data::block_entity::COMMAND_BLOCK { &NOTHING } else { &self.nbt }
+    }
     /// Reads vanilla's form, where items are part of the NBT. `None` for unknown kinds.
     pub fn from_nbt(mut nbt: Nbt) -> Option<(BlockPos, Self)> {
         let pos = [nbt.i64("x")?, nbt.i64("y")?, nbt.i64("z")?].map(|c| c as i32);
@@ -325,7 +330,7 @@ impl Chunk {
         }
         p = p.byte_array(&data.buf);
         p = p.list(self.block_entities.iter(), |p, ((x, y, z), be)| {
-            p.u8(((x & 15) << 4 | (z & 15)) as u8).i16(*y as i16).varint(be.kind as i32).nbt(&be.nbt)
+            p.u8(((x & 15) << 4 | (z & 15)) as u8).i16(*y as i16).varint(be.kind as i32).nbt(be.client_nbt())
         });
         self.write_light(p, [u32::MAX; 2])
     }

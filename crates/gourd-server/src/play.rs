@@ -85,6 +85,8 @@ impl Server {
                 let (n, text) = (r.varint()?, r.string(32500)?.to_owned());
                 crate::commands::suggest(self, id, n, &text);
             }
+            c2s::SET_COMMAND_BLOCK => crate::command_block::edit(self, id, &mut r)?,
+            c2s::SET_COMMAND_MINECART => crate::command_block::edit_cart(self, id, &mut r)?,
             c2s::SIGN_UPDATE => {
                 let pos = r.pos()?;
                 let lines = [r.string(384)?, r.string(384)?, r.string(384)?, r.string(384)?];

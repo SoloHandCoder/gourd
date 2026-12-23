@@ -89,6 +89,10 @@ impl Server {
         if info(state).is(flag::AIR) {
             return false;
         }
+        if crate::command_block::protected(state) && !crate::command_block::allowed(&self.players[&id]) {
+            self.resend(id, pos);
+            return false;
+        }
         let mut e = Event::BlockBreak { player: id, pos, state, cancelled: false };
         self.fire(&mut e);
         if matches!(e, Event::BlockBreak { cancelled: true, .. }) || !self.players.contains_key(&id) {
@@ -152,7 +156,7 @@ impl Server {
         }
         let Some(block) = gourd_data::block_for_item(item.id) else { return false };
         let Some((pos, state)) = usage::placement(self, id, block, clicked, face, cursor) else { return false };
-        if self.blocked_by_entity(dim, pos, state) {
+        if crate::command_block::protected(state) && !crate::command_block::allowed(p) || self.blocked_by_entity(dim, pos, state) {
             return false;
         }
         let mut e = Event::BlockPlace { player: id, pos, state, cancelled: false };

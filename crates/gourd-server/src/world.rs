@@ -25,6 +25,8 @@ pub struct World {
     pub updates: crate::blocks::Updates,
     /// Who is writing on which sign.
     pub sign_editors: HashMap<BlockPos, EntityId>,
+    /// Chunks that stay loaded, see `/forceload`.
+    pub forced: std::collections::BTreeSet<ChunkPos>,
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
     pub redstone: crate::redstone::Data,
@@ -50,6 +52,7 @@ impl World {
             fluid_ticks: Default::default(),
             updates: Default::default(),
             sign_editors: HashMap::new(),
+            forced: Default::default(),
             pending: HashSet::new(),
             redstone: Default::default(),
             border: Default::default(),

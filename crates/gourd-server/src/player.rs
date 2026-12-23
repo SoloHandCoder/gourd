@@ -208,6 +208,7 @@ impl Server {
         p.send(Packet::new(s2c::SET_HELD_SLOT).varint(p.inventory.selected as i32));
         crate::scoreboard::flush(self);
         self.scoreboard.full().into_iter().for_each(|k| p.send(k));
+        self.ticking.packets().into_iter().for_each(|k| p.send(k));
         self.players.insert(id, p);
         self.access.known.insert(name.to_lowercase(), Some((&self.players[&id].profile).into()));
         self.update_status();

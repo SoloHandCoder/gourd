@@ -81,6 +81,8 @@ pub struct Body {
     pub attributes: BTreeMap<&'static str, f64>,
     /// Data it was loaded with, to give back what we don't use when saving.
     pub nbt: gourd_protocol::Nbt,
+    /// Things like `NoAI` from `nbt`, see [`mark`].
+    pub marks: u8,
     /// Set to make clients take over `vel` (knockback, explosions); also sent to the player itself.
     pub push: bool,
     /// Effects, fire, breath...
@@ -113,7 +115,28 @@ fn fixed(p: Vec3) -> [i64; 3] {
     p.map(|c| (c * 4096.0).round() as i64)
 }
 
+/// Bits of [`Body::marks`].
+pub mod mark {
+    pub const GLOWING: u8 = 1;
+    pub const SILENT: u8 = 2;
+    pub const NO_GRAVITY: u8 = 4;
+    pub const INVULNERABLE: u8 = 8;
+    pub const NO_AI: u8 = 16;
+    pub const NAME_VISIBLE: u8 = 32;
+    pub const ALL: [(&str, u8); 6] = [
+        ("Glowing", GLOWING),
+        ("Silent", SILENT),
+        ("NoGravity", NO_GRAVITY),
+        ("Invulnerable", INVULNERABLE),
+        ("NoAI", NO_AI),
+        ("CustomNameVisible", NAME_VISIBLE),
+    ];
+}
+
 impl Body {
+    pub fn marked(&self, bit: u8) -> bool {
+        self.marks & bit != 0
+    }
     pub fn new(kind: u16, dim: Dim, pos: Vec3) -> Self {
         static NEXT: AtomicI32 = AtomicI32::new(1);
         Self {
@@ -136,6 +159,7 @@ impl Body {
             scale: 1.0,
             attributes: BTreeMap::new(),
             nbt: gourd_protocol::Nbt::Compound(vec![]),
+            marks: 0,
             push: false,
             living: Default::default(),
             vehicle: None,
@@ -150,6 +174,25 @@ impl Body {
     /// Base value of an attribute.
     pub fn attribute(&self, name: &str) -> f64 {
         self.attributes.get(name).or_else(|| self.ty().attributes.get(name)).copied().unwrap_or(0.0)
+    }
+    /// Words given by `/tag`.
+    pub fn tags(&self) -> impl Iterator<Item = &str> {
+        self.nbt.get("Tags").map_or(&[][..], |t| t.as_list()).iter().filter_map(|t| t.as_str())
+    }
+    /// False if it has the tag already, or 1024 others.
+    pub fn add_tag(&mut self, tag: &str) -> bool {
+        if self.tags().any(|t| t == tag) || self.tags().count() >= 1024 {
+            return false;
+        }
+        let tags: Vec<gourd_protocol::Nbt> = self.tags().chain([tag]).map(Into::into).collect();
+        self.nbt.set("Tags", tags);
+        true
+    }
+    pub fn remove_tag(&mut self, tag: &str) -> bool {
+        let left: Vec<gourd_protocol::Nbt> = self.tags().filter(|t| *t != tag).map(Into::into).collect();
+        let found = left.len() < self.tags().count();
+        self.nbt.set("Tags", left);
+        found
     }
     pub fn block_pos(&self) -> BlockPos {
         block_pos(self.pos)
@@ -186,6 +229,10 @@ impl Body {
         ];
         if !self.meta.values.is_empty() {
             out.push(self.meta.packet(self.id, self.meta.values.keys()).build());
+        }
+        let own: Vec<u16> = self.attributes.keys().filter_map(|k| gourd_data::id_of("attribute", k)).chain(self.living.modifiers.iter().map(|m| m.attribute)).collect();
+        if !own.is_empty() {
+            out.push(crate::stats::packet(self, &own).build());
         }
         let worn: Vec<usize> = (0..8).filter(|&i| !self.worn(i).is_empty()).collect();
         if !worn.is_empty() {
@@ -307,6 +354,19 @@ pub struct Entity {
     pub kind: Kind,
     /// Removed at the end of the tick.
     pub removed: bool,
+}
+impl Entity {
+    /// Still there, and not a mob that is falling over.
+    pub fn alive(&self) -> bool {
+        !self.removed && self.mob().is_none_or(crate::mobs::Mob::alive)
+    }
+    /// The name somebody gave it.
+    pub fn custom_name(&self) -> Option<gourd_protocol::Text> {
+        match self.mob() {
+            Some(m) => m.name.clone(),
+            None => self.body.nbt.get("CustomName").map(gourd_protocol::Text::from_nbt),
+        }
+    }
 }
 
 /// What makes an entity type special. Extend freely.

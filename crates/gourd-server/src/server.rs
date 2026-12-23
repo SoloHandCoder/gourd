@@ -42,6 +42,18 @@ pub struct Server {
     pub rules: crate::rules::Rules,
     pub scoreboard: crate::scoreboard::Scoreboard,
     pub bossbars: crate::bossbar::BossBars,
+    /// Functions, predicates, loot tables... of data packs.
+    pub functions: crate::commands::functions::Library,
+    /// Where `/data` keeps things that belong to nothing in the world.
+    pub storages: crate::commands::Storages,
+    /// What command blocks said while they ran.
+    pub(crate) block_output: std::cell::RefCell<Vec<(crate::commands::Source, Text)>>,
+    /// Commands of command blocks, already parsed.
+    pub(crate) parsed: crate::commands::Parsed,
+    pub(crate) stopwatches: std::collections::BTreeMap<String, Instant>,
+    pub ticking: crate::tickrate::TickRate,
+    /// Whether the world is saved from time to time.
+    pub autosave: bool,
     pub timing: Timing,
     pub plugins: crate::plugins::Plugins,
     pub net: Arc<NetShared>,
@@ -114,6 +126,7 @@ impl Server {
             level: level.saved,
             save_queue: vec![],
             generator: level.generator,
+            storages: crate::commands::Storages::new(level.storage.clone()),
             storage: level.storage,
             weather: level.weather,
             spawners: vec![],
@@ -123,6 +136,12 @@ impl Server {
             rules: crate::rules::Rules { pvp: config.pvp, ..crate::rules::Rules::load(&config) },
             scoreboard: Default::default(),
             bossbars: Default::default(),
+            functions: Default::default(),
+            block_output: Default::default(),
+            parsed: Default::default(),
+            stopwatches: Default::default(),
+            ticking: Default::default(),
+            autosave: true,
             timing: Timing::default(),
             plugins: Default::default(),
             net: net.clone(),
@@ -139,6 +158,7 @@ impl Server {
         server.save_level();
         crate::commands::register(&mut server);
         crate::plugins::load_all(&mut server);
+        crate::commands::functions::reload(&mut server);
         let (x, _, z) = server.spawn;
         server.load_chunk_now(Dim::Overworld, (x >> 4, z >> 4));
         if !server.config.rcon_password.is_empty() {
@@ -157,7 +177,13 @@ impl Server {
         while !self.stop.load(Ordering::Relaxed) {
             let start = Instant::now();
             self.tick();
-            next += TICK;
+            self.count_sprint();
+            if self.ticking.sprinting() {
+                self.timing.record(start, start.elapsed());
+                next = Instant::now();
+                continue;
+            }
+            next += self.ticking.length();
             let now = Instant::now();
             self.timing.record(start, now - start);
             if next > now {
@@ -203,19 +229,23 @@ impl Server {
             crate::commands::run(self, crate::commands::Source::Console, line.trim().trim_start_matches('/'));
         }
         self.tick += 1;
-        self.game_time += 1;
-        self.tick_time();
-        crate::weather::tick(self);
-        crate::blocks::tick(self);
-        crate::fluids::tick(self);
-        crate::redstone::tick(self);
-        crate::items::tick(self);
-        crate::mobs::tick(self);
-        crate::combat::tick(self);
+        crate::commands::functions::tick(self);
+        if self.ticking.begin() {
+            self.game_time += 1;
+            self.tick_time();
+            crate::weather::tick(self);
+            crate::blocks::tick(self);
+            crate::fluids::tick(self);
+            crate::redstone::tick(self);
+            crate::command_block::tick(self);
+            crate::items::tick(self);
+            crate::mobs::tick(self);
+            crate::combat::tick(self);
+            crate::border::tick(self);
+        }
         crate::survival::tick(self);
         crate::containers::tick(self);
         crate::plugins::tick(self);
-        crate::border::tick(self);
         crate::bossbar::tick(self);
         crate::scoreboard::tick(self);
         self.tick_players();

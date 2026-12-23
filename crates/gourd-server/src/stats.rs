@@ -3,7 +3,7 @@ use crate::entity::{Body, EntityId};
 use crate::inventory::OFFHAND;
 use crate::server::Server;
 use gourd_data::{ITEM_COMPONENTS, component, enchantment, id_of, in_tag, registry, strip_ns};
-use gourd_protocol::{ItemStack, Packet, Reader};
+use gourd_protocol::{ItemStack, Nbt, Packet, Reader, compound};
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -24,10 +24,12 @@ pub struct Living {
     pub frozen: i32,
     /// Who hurt this entity last and at which `Body::age`, for kill credit.
     pub last_attacker: Option<(EntityId, u32)>,
+    /// Modifiers given by commands.
+    pub modifiers: Vec<Modifier>,
 }
 impl Default for Living {
     fn default() -> Self {
-        Self { effects: vec![], absorption: 0.0, hurt_time: 0, last_hurt: 0.0, fire: 0, air: 300, frozen: 0, last_attacker: None }
+        Self { effects: vec![], absorption: 0.0, hurt_time: 0, last_hurt: 0.0, fire: 0, air: 300, frozen: 0, last_attacker: None, modifiers: vec![] }
     }
 }
 
@@ -189,7 +191,60 @@ pub fn modifiers(b: &Body) -> Vec<Modifier> {
         }
     }
     out.extend(b.living.effects.iter().filter_map(|e| e.modifier()));
+    out.extend(b.living.modifiers.iter().cloned());
     out
+}
+/// Tells clients about some attributes, for others than the player itself.
+pub fn packet(b: &Body, which: &[u16]) -> Packet {
+    let all = modifiers(b);
+    let mut which: Vec<u16> = which.to_vec();
+    which.sort();
+    which.dedup();
+    Packet::new(gourd_data::packet::play_s2c::UPDATE_ATTRIBUTES).varint(b.id).list(which.iter(), |k, a| {
+        let own: Vec<&Modifier> = all.iter().filter(|m| m.attribute == *a).collect();
+        k.varint(*a as i32).f64(base(b, *a)).list(own.iter(), |k, m| k.string(&m.id).f64(m.amount).varint(m.op as i32))
+    })
+}
+/// Names of the operations of modifiers, by number.
+pub const OPERATIONS: [&str; 3] = ["add_value", "add_multiplied_base", "add_multiplied_total"];
+/// The `attributes` list of vanilla: bases that were changed and lasting modifiers. Keeps what else is in `n`.
+pub fn save_attributes(b: &Body, n: &mut Nbt) {
+    let mut list: Vec<Nbt> = n.get("attributes").map_or(vec![], |l| l.as_list().to_vec());
+    list.iter_mut().for_each(|a| a.remove("modifiers"));
+    let entry = |list: &mut Vec<Nbt>, name: &str| {
+        list.iter().position(|a| a.str("id").is_some_and(|id| strip_ns(id) == name)).unwrap_or_else(|| {
+            list.push(compound! { "id" => format!("minecraft:{name}"), "base" => b.attribute(name) });
+            list.len() - 1
+        })
+    };
+    for (k, v) in &b.attributes {
+        let i = entry(&mut list, k);
+        list[i].set("base", *v);
+    }
+    for m in &b.living.modifiers {
+        let i = entry(&mut list, gourd_data::name_of("attribute", m.attribute));
+        let mut all = list[i].get("modifiers").map_or(vec![], |l| l.as_list().to_vec());
+        all.push(compound! { "id" => m.id.as_str(), "amount" => m.amount, "operation" => OPERATIONS[m.op.min(2) as usize] });
+        list[i].set("modifiers", all);
+    }
+    if list.is_empty() { n.remove("attributes") } else { n.set("attributes", list) }
+}
+pub fn load_attributes(b: &mut Body, n: &Nbt) {
+    b.living.modifiers.clear();
+    for a in n.get("attributes").map_or(&[][..], Nbt::as_list) {
+        let Some((k, _)) = a.str("id").and_then(|k| b.ty().attributes.get_key_value(strip_ns(k))) else { continue };
+        if let Some(v) = a.f64("base").filter(|v| b.ty().attributes[k] != *v) {
+            b.attributes.insert(k, v);
+        }
+        let Some(attribute) = id_of("attribute", k) else { continue };
+        for m in a.get("modifiers").map_or(&[][..], Nbt::as_list) {
+            let (Some(id), Some(amount), Some(op)) = (m.str("id"), m.f64("amount"), m.str("operation").map(op)) else { continue };
+            // those of items and the like are worked out again
+            if !ITEM_MODIFIERS.iter().flatten().any(|(_, m)| m.id == id) && !id.contains("effect.") {
+                b.living.modifiers.push(Modifier { attribute, id: id.to_owned(), amount, op });
+            }
+        }
+    }
 }
 /// Current value of an attribute (`gourd_data::attribute` id) with all modifiers.
 pub fn attribute(b: &Body, attribute: u16) -> f64 {

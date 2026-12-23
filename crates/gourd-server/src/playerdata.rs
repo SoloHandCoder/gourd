@@ -86,6 +86,9 @@ fn read(p: &mut Player, n: &Nbt) {
         (p.body.yaw, p.body.pitch) = (yaw as f32, (pitch as f32).clamp(-90.0, 90.0));
         p.body.head_yaw = p.body.yaw;
     }
+    if let Some(t) = n.get("Tags") {
+        p.body.nbt.set("Tags", t.clone());
+    }
     p.body.on_ground = n.i64("OnGround") == Some(1);
     p.body.fall_distance = n.f64("fall_distance").unwrap_or(0.0);
     if let Some(m) = n.i64("playerGameType").and_then(|m| GameMode::from_id(m as i32)) {
@@ -98,6 +101,7 @@ fn read(p: &mut Player, n: &Nbt) {
     p.enchant_seed = n.i64("XpSeed").map_or(p.enchant_seed, |s| s as i32);
     read_vitals(&mut p.vitals, n);
     read_living(&mut p.body.living, n);
+    crate::stats::load_attributes(&mut p.body, n);
 }
 fn write(p: &Player, n: &mut Nbt) {
     let (b, fresh) = (&p.body, Living::default());
@@ -109,6 +113,10 @@ fn write(p: &Player, n: &mut Nbt) {
     n.set("OnGround", b.on_ground);
     n.set("fall_distance", b.fall_distance);
     let u = p.profile.uuid.as_u128();
+    match b.nbt.get("Tags") {
+        Some(t) if !t.as_list().is_empty() => n.set("Tags", t.clone()),
+        _ => n.remove("Tags"),
+    }
     n.set("UUID", [96, 64, 32, 0].map(|s| (u >> s) as i32).to_vec());
     n.set("playerGameType", p.gamemode as i32);
     let (creative, spectator) = (p.creative(), p.gamemode == GameMode::Spectator);
@@ -124,9 +132,19 @@ fn write(p: &Player, n: &mut Nbt) {
     n.set("XpSeed", p.enchant_seed);
     write_vitals(&p.vitals, n);
     write_living(if p.dead { &fresh } else { &b.living }, n);
+    crate::stats::save_attributes(b, n);
 }
 
-fn read_living(l: &mut Living, n: &Nbt) {
+/// Everything about a player that is online, as vanilla's data commands show it.
+pub fn describe(p: &Player) -> Nbt {
+    let mut n = p.saved.clone();
+    write(p, &mut n);
+    if !p.inventory.held().is_empty() {
+        n.set("SelectedItem", p.inventory.held().to_nbt());
+    }
+    n
+}
+pub(crate) fn read_living(l: &mut Living, n: &Nbt) {
     let i = |k: &str| n.i64(k).map(|v| v as i32);
     l.fire = i("Fire").unwrap_or(0).max(0);
     l.air = i("Air").unwrap_or(l.air).clamp(-20, 300);
@@ -138,7 +156,7 @@ fn read_living(l: &mut Living, n: &Nbt) {
     };
     l.effects = n.get("active_effects").map_or(&[][..], Nbt::as_list).iter().filter_map(read).collect();
 }
-fn write_living(l: &Living, n: &mut Nbt) {
+pub(crate) fn write_living(l: &Living, n: &mut Nbt) {
     n.set("Fire", l.fire as i16);
     n.set("Air", l.air as i16);
     n.set("TicksFrozen", l.frozen);

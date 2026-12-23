@@ -5,7 +5,7 @@
 use super::looks::{variant_registry, voice_registry};
 use super::trade::{Offer, Villager};
 use super::{Mob, Vehicle, interact, looks, vehicle};
-use crate::entity::{Body, Entity, EntityId, Kind};
+use crate::entity::{Body, Entity, EntityId, Kind, mark};
 use crate::items::ItemEntity;
 use crate::server::Server;
 use crate::world::World;
@@ -63,9 +63,11 @@ fn save(e: &Entity) -> Option<Nbt> {
         Kind::Item(_) | Kind::Xp { .. } | Kind::Vehicle(_) => true,
         _ => b.nbt.get("id").is_some(),
     };
-    if e.removed || !lasting {
-        return None;
-    }
+    (!e.removed && lasting).then(|| describe(e))
+}
+/// NBT of any entity, passengers left out.
+pub fn describe(e: &Entity) -> Nbt {
+    let b = &e.body;
     let mut n = b.nbt.clone();
     let list = |v: [f64; 3]| Nbt::List(v.map(Nbt::Double).to_vec());
     n.set("id", format!("minecraft:{}", b.ty().name));
@@ -87,15 +89,212 @@ fn save(e: &Entity) -> Option<Nbt> {
             n.set("Age", b.age.min(6000) as i16);
         }
         Kind::Mob(m) => save_mob(b, m, &mut n),
+        Kind::Tnt { fuse, .. } => n.set("fuse", *fuse as i16),
         _ => {}
     }
-    Some(n)
+    n
+}
+/// Shows what vanilla lets data packs decide about any entity.
+fn show(b: &mut Body) {
+    b.marks = mark::ALL.iter().filter(|(key, _)| flag(&b.nbt, key)).fold(0, |m, (_, bit)| m | bit);
+    let on = |bit| b.marks & bit != 0;
+    let (glowing, silent, floats, still, named) = (on(mark::GLOWING), on(mark::SILENT), on(mark::NO_GRAVITY), on(mark::NO_AI), on(mark::NAME_VISIBLE));
+    let glowing = glowing || crate::effects::has(b, gourd_data::effect::GLOWING);
+    b.meta.set_bit(md::ENTITY_DATA_SHARED_FLAGS_ID, 6, glowing);
+    for (field, on) in [(md::ENTITY_DATA_SILENT, silent), (md::ENTITY_DATA_NO_GRAVITY, floats), (md::ENTITY_DATA_CUSTOM_NAME_VISIBLE, named)] {
+        if on || b.meta.get(field).is_some() {
+            b.meta.set(field, |p| p.bool(on));
+        }
+    }
+    if b.ty().supers.contains(&"Mob") {
+        b.meta.set_bit(md::MOB_DATA_MOB_FLAGS_ID, 0, still);
+    }
+    if let Some(name) = b.nbt.get("CustomName").map(interact::text) {
+        b.meta.set(md::ENTITY_DATA_CUSTOM_NAME, |p| p.option(Some(name), |p, n| p.text(&n)));
+    }
+    if b.kind == e::COMMAND_BLOCK_MINECART {
+        let (line, output) = (b.nbt.str("Command").unwrap_or("").to_owned(), b.nbt.get("LastOutput").map_or_else(|| "".into(), interact::text));
+        b.meta.set(md::MINECART_COMMAND_BLOCK_DATA_ID_COMMAND_NAME, |p| p.string(&line));
+        b.meta.set(md::MINECART_COMMAND_BLOCK_DATA_ID_LAST_OUTPUT, |p| p.text(&output));
+    }
+    show_display(b);
+}
+/// Block, item and text displays, and the boxes that can be clicked: they are nothing but what their data says.
+fn show_display(b: &mut Body) {
+    let (n, k) = (&b.nbt, &mut b.meta);
+    let float = |key: &str| n.f64(key).map(|v| v as f32);
+    let int = |key: &str| n.i64(key).map(|v| v as i32);
+    match b.kind {
+        e::INTERACTION => {
+            k.set(md::INTERACTION_DATA_WIDTH_ID, |p| p.f32(float("width").unwrap_or(1.0)));
+            k.set(md::INTERACTION_DATA_HEIGHT_ID, |p| p.f32(float("height").unwrap_or(1.0)));
+            return k.set(md::INTERACTION_DATA_RESPONSE_ID, |p| p.bool(flag(n, "response")));
+        }
+        e::BLOCK_DISPLAY => {
+            let state = n.get("block_state").and_then(crate::commands::args::state).unwrap_or(0);
+            k.set(md::BLOCK_DISPLAY_DATA_BLOCK_STATE_ID, |p| p.varint(state as i32));
+        }
+        e::ITEM_DISPLAY => {
+            let item = n.get("item").map_or(ItemStack::EMPTY, ItemStack::from_nbt);
+            k.set(md::ITEM_DISPLAY_DATA_ITEM_STACK_ID, |p| p.item(&item));
+            const SHOWN: [&str; 10] = [
+                "none", "thirdperson_lefthand", "thirdperson_righthand", "firstperson_lefthand", "firstperson_righthand", "head", "gui", "ground", "fixed", "on_shelf",
+            ];
+            let how = SHOWN.iter().position(|s| Some(*s) == n.str("item_display")).unwrap_or(0);
+            k.set(md::ITEM_DISPLAY_DATA_ITEM_DISPLAY_ID, |p| p.u8(how as u8));
+        }
+        e::TEXT_DISPLAY => {
+            let text = n.get("text").map(interact::text).unwrap_or_else(|| gourd_protocol::Text::plain(""));
+            k.set(md::TEXT_DISPLAY_DATA_TEXT_ID, |p| p.text(&text));
+            k.set(md::TEXT_DISPLAY_DATA_LINE_WIDTH_ID, |p| p.varint(int("line_width").unwrap_or(200)));
+            k.set(md::TEXT_DISPLAY_DATA_BACKGROUND_COLOR_ID, |p| p.varint(int("background").unwrap_or(0x40000000)));
+            k.set(md::TEXT_DISPLAY_DATA_TEXT_OPACITY_ID, |p| p.u8(int("text_opacity").unwrap_or(-1) as u8));
+            let align = match n.str("alignment") {
+                Some("left") => 8,
+                Some("right") => 16,
+                _ => 0,
+            };
+            let bits = flag(n, "shadow") as u8 | (flag(n, "see_through") as u8) << 1 | (flag(n, "default_background") as u8) << 2 | align;
+            k.set(md::TEXT_DISPLAY_DATA_STYLE_FLAGS_ID, |p| p.u8(bits));
+        }
+        _ => return,
+    }
+    let vector = |v: Option<&Nbt>| v.map_or(vec![], |v| v.as_list().iter().filter_map(Nbt::as_f64).map(|v| v as f32).collect::<Vec<f32>>());
+    let put = |p: gourd_protocol::Packet, v: &[f32]| v.iter().fold(p, |p, v| p.f32(*v));
+    if let Some(t) = n.get("transformation") {
+        if let Some((shift, turn, scale)) = matrix(&vector(Some(t))) {
+            k.set(md::DISPLAY_DATA_TRANSLATION_ID, |p| put(p, &shift));
+            k.set(md::DISPLAY_DATA_SCALE_ID, |p| put(p, &scale));
+            k.set(md::DISPLAY_DATA_LEFT_ROTATION_ID, |p| put(p, &turn));
+        } else {
+            for (key, field, size) in [("translation", md::DISPLAY_DATA_TRANSLATION_ID, 3), ("scale", md::DISPLAY_DATA_SCALE_ID, 3)] {
+                if let Some(v) = Some(vector(t.get(key))).filter(|v| v.len() == size) {
+                    k.set(field, |p| put(p, &v));
+                }
+            }
+            for (key, field) in [("left_rotation", md::DISPLAY_DATA_LEFT_ROTATION_ID), ("right_rotation", md::DISPLAY_DATA_RIGHT_ROTATION_ID)] {
+                let v = match t.get(key) {
+                    // an angle around an axis
+                    Some(a) if a.get("angle").is_some() => {
+                        let (sin, cos) = (a.f64("angle").unwrap_or(0.0) as f32 / 2.0).sin_cos();
+                        vector(a.get("axis")).into_iter().map(|v| v * sin).chain([cos]).collect()
+                    }
+                    v => vector(v),
+                };
+                if v.len() == 4 {
+                    k.set(field, |p| put(p, &v));
+                }
+            }
+        }
+    }
+    let billboard = ["fixed", "vertical", "horizontal", "center"].iter().position(|s| Some(*s) == n.str("billboard")).unwrap_or(0);
+    k.set(md::DISPLAY_DATA_BILLBOARD_RENDER_CONSTRAINTS_ID, |p| p.u8(billboard as u8));
+    let light = n.get("brightness").map(|l| (l.i64("block").unwrap_or(0) as i32) << 4 | (l.i64("sky").unwrap_or(0) as i32) << 20);
+    k.set(md::DISPLAY_DATA_BRIGHTNESS_OVERRIDE_ID, |p| p.varint(light.unwrap_or(-1)));
+    for (key, field, default) in [
+        ("view_range", md::DISPLAY_DATA_VIEW_RANGE_ID, 1.0),
+        ("shadow_radius", md::DISPLAY_DATA_SHADOW_RADIUS_ID, 0.0),
+        ("shadow_strength", md::DISPLAY_DATA_SHADOW_STRENGTH_ID, 1.0),
+        ("width", md::DISPLAY_DATA_WIDTH_ID, 0.0),
+        ("height", md::DISPLAY_DATA_HEIGHT_ID, 0.0),
+    ] {
+        k.set(field, |p| p.f32(float(key).unwrap_or(default)));
+    }
+    for (key, field, default) in [
+        ("glow_color_override", md::DISPLAY_DATA_GLOW_COLOR_OVERRIDE_ID, -1),
+        ("interpolation_duration", md::DISPLAY_DATA_TRANSFORMATION_INTERPOLATION_DURATION_ID, 0),
+        ("start_interpolation", md::DISPLAY_DATA_TRANSFORMATION_INTERPOLATION_START_DELTA_TICKS_ID, 0),
+        ("teleport_duration", md::DISPLAY_DATA_POS_ROT_INTERPOLATION_DURATION_ID, 0),
+    ] {
+        k.set(field, |p| p.varint(int(key).unwrap_or(default)));
+    }
+}
+/// Translation, rotation and scale of a matrix written row by row, if it does nothing else.
+fn matrix(m: &[f32]) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+    if m.len() != 16 {
+        return None;
+    }
+    let column = |c: usize| [m[c], m[4 + c], m[8 + c]];
+    let mut scale: Vec<f32> = (0..3).map(|c| column(c).iter().map(|v| v * v).sum::<f32>().sqrt()).collect();
+    let r = |row: usize, c: usize| if scale[c] == 0.0 { (row == c) as i32 as f32 } else { m[4 * row + c] / scale[c] };
+    let turned = r(0, 0) * (r(1, 1) * r(2, 2) - r(1, 2) * r(2, 1)) - r(0, 1) * (r(1, 0) * r(2, 2) - r(1, 2) * r(2, 0))
+        + r(0, 2) * (r(1, 0) * r(2, 1) - r(1, 1) * r(2, 0));
+    // a mirror image is a rotation with everything the other way round
+    let sign = if turned < 0.0 { -1.0 } else { 1.0 };
+    let r: Vec<f32> = (0..9).map(|i| r(i / 3, i % 3) * sign).collect();
+    let part = |a: f32, b: f32| (a.max(0.0).sqrt() / 2.0).copysign(b);
+    let turn = vec![
+        part(1.0 + r[0] - r[4] - r[8], r[7] - r[5]),
+        part(1.0 - r[0] + r[4] - r[8], r[2] - r[6]),
+        part(1.0 - r[0] - r[4] + r[8], r[3] - r[1]),
+        (1.0 + r[0] + r[4] + r[8]).max(0.0).sqrt() / 2.0,
+    ];
+    scale.iter_mut().for_each(|s| *s *= sign);
+    Some((column(3).to_vec(), turn, scale))
+}
+/// Makes an entity match its new data. Identity and riders stay. False if there is no such entity.
+pub fn change(s: &mut Server, id: EntityId, new: &Nbt) -> bool {
+    let Some(entity) = s.entity_mut(id) else { return false };
+    let old = describe(entity);
+    let changed = |key: &str| old.get(key) != new.get(key);
+    let b = &mut entity.body;
+    let numbers = |k: &str| new.get(k).map_or(vec![], |l| l.as_list().iter().filter_map(Nbt::as_f64).filter(|v| v.is_finite()).collect::<Vec<_>>());
+    let mut n = new.clone();
+    for key in ["UUID", "id"] {
+        n.set(key, old.get(key).cloned().unwrap_or(Nbt::Byte(0)));
+    }
+    b.nbt = n;
+    if changed("Pos")
+        && let Ok(pos) = <[f64; 3]>::try_from(numbers("Pos"))
+    {
+        b.pos = [pos[0].clamp(-3.0e7, 3.0e7), pos[1].clamp(-2.0e7, 2.0e7), pos[2].clamp(-3.0e7, 3.0e7)];
+    }
+    if changed("Motion") {
+        // vanilla ignores what is faster than this
+        b.vel = <[f64; 3]>::try_from(numbers("Motion")).unwrap_or([0.0; 3]).map(|v| if v.abs() > 10.0 { 0.0 } else { v });
+        b.push = true;
+    }
+    if changed("Rotation")
+        && let [yaw, pitch] = numbers("Rotation")[..]
+    {
+        (b.yaw, b.head_yaw, b.pitch) = (yaw as f32, yaw as f32, pitch as f32);
+    }
+    b.on_ground = flag(new, "OnGround");
+    b.fall_distance = new.f64("fall_distance").unwrap_or(b.fall_distance);
+    match &mut entity.kind {
+        Kind::Item(i) => {
+            i.item = new.get("Item").map_or(ItemStack::EMPTY, ItemStack::from_nbt);
+            i.delay = new.i64("PickupDelay").unwrap_or(0).max(0) as u32;
+            b.age = new.i64("Age").unwrap_or(0).clamp(0, 6000) as u32;
+            b.meta.set(md::ITEM_ENTITY_DATA_ITEM, |p| p.item(&i.item));
+            entity.removed |= i.item.is_empty();
+        }
+        Kind::Xp { value, count } => {
+            (*value, *count) = (new.i64("Value").unwrap_or(1) as i32, new.i64("Count").unwrap_or(1).max(1) as i32);
+            b.meta.set(md::EXPERIENCE_ORB_DATA_VALUE, |p| p.varint(*value));
+        }
+        Kind::Tnt { fuse, .. } => *fuse = new.i64("fuse").unwrap_or(80) as i32,
+        Kind::Mob(m) => {
+            load_mob(b, m, new);
+            m.changed = true;
+        }
+        _ => {}
+    }
+    show(b);
+    if let Some(e) = s.entity(id).filter(|e| matches!(&e.kind, Kind::Mob(m) if m.health <= 0.0 && m.dying == 0)) {
+        let (id, max) = (e.body.id, e.mob().map_or(1.0, |m| m.max));
+        crate::survival::set_health(s, id, max.min(0.1));
+        crate::survival::kill(s, id);
+    }
+    true
 }
 fn save_mob(b: &Body, m: &Mob, n: &mut Nbt) {
     n.set("Health", m.health);
     n.set("PersistenceRequired", m.persistent);
-    if let Some(name) = &m.name {
-        n.set("CustomName", name.to_nbt());
+    crate::playerdata::write_living(&b.living, n);
+    match &m.name {
+        Some(name) => n.set("CustomName", name.to_nbt()),
+        None => remove(n, "CustomName"),
     }
     let worn = b.equipment.iter().chain(&b.gear).zip(SLOTS).filter(|i| !i.0.is_empty());
     let worn: Vec<_> = worn.map(|(i, slot)| (slot.to_owned(), i.to_nbt())).collect();
@@ -119,17 +318,7 @@ fn save_mob(b: &Body, m: &Mob, n: &mut Nbt) {
             n.set("Owner", from_uuid(o));
         }
     }
-    if is("AbstractHorse") {
-        // every horse is different; keep what else is known about each attribute
-        let mut list = n.get("attributes").map_or(vec![], |l| l.as_list().to_vec());
-        for (k, v) in &b.attributes {
-            match list.iter_mut().find(|a| a.str("id").is_some_and(|id| strip_ns(id) == *k)) {
-                Some(a) => a.set("base", *v),
-                None => list.push(compound! { "id" => format!("minecraft:{k}"), "base" => *v }),
-            }
-        }
-        n.set("attributes", list);
-    }
+    crate::stats::save_attributes(b, n);
     if let Some((list, _)) = variant_registry(b.kind) {
         n.set("variant", format!("minecraft:{}", name_of(list, m.look.variant as u16)));
     }
@@ -173,6 +362,10 @@ fn save_mob(b: &Body, m: &Mob, n: &mut Nbt) {
 }
 
 fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
+    if n.get("active_effects").is_some() || !b.living.effects.is_empty() || n.get("Fire").is_some() {
+        crate::playerdata::read_living(&mut b.living, n);
+        crate::effects::show(b);
+    }
     m.persistent = flag(n, "PersistenceRequired");
     m.name = n.get("CustomName").map(interact::text);
     if let Some(gear) = n.get("equipment") {
@@ -194,12 +387,7 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
     m.egg = int("EggLayTime").unwrap_or(m.egg);
     m.powered = flag(n, "powered");
     m.ignited = flag(n, "ignited");
-    for a in n.get("attributes").map_or(&[][..], Nbt::as_list) {
-        let known = a.str("id").map(strip_ns).and_then(|k| b.ty().attributes.get_key_value(k));
-        if let (Some((k, _)), Some(v)) = (known, a.f64("base")) {
-            b.attributes.insert(k, v);
-        }
-    }
+    crate::stats::load_attributes(b, n);
     let entry = |list: &str, key: &str| n.str(key).and_then(|v| id_of(list, v)).map(|v| v as i32);
     if let Some(v) = variant_registry(b.kind).and_then(|(list, _)| entry(list, "variant")) {
         m.look.variant = v;
@@ -288,6 +476,7 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
             None => Kind::Other,
         },
     };
+    show(&mut b);
     let id = s.spawn(b, kind);
     // passengers are entities of their own from now on, except those we can't make
     let (mut riders, mut unknown) = (vec![], vec![]);

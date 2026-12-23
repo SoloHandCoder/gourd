@@ -3,6 +3,7 @@
 pub const VERSION: &str = "26.4.1";
 pub const PROTOCOL: i32 = 779;
 pub const DATA_VERSION: i32 = 5141;
+pub const DATA_PACK_FORMAT: i32 = 129;
 
 /// Block ids (registry index, not block state ids).
 pub mod block {

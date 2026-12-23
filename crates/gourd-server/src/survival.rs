@@ -64,6 +64,7 @@ pub struct Vitals {
     pub spin: u32,
     sent: (f32, i32, bool),
     sent_modifiers: Vec<crate::stats::Modifier>,
+    sent_bases: std::collections::BTreeMap<&'static str, f64>,
 }
 impl Default for Vitals {
     fn default() -> Self {
@@ -92,6 +93,7 @@ impl Default for Vitals {
             spin: 0,
             sent: (-1.0, 0, false),
             sent_modifiers: vec![],
+            sent_bases: Default::default(),
         }
     }
 }
@@ -101,6 +103,7 @@ pub fn send_all(s: &mut Server, id: EntityId) {
     let Some(p) = s.players.get_mut(&id) else { return };
     p.vitals.sent = (-1.0, 0, false);
     p.vitals.sent_modifiers.clear();
+    p.vitals.sent_bases.clear();
     send_health(p);
     send_xp(p);
     effects::send_all(s, id);
@@ -131,7 +134,7 @@ fn send_attributes(s: &mut Server, id: EntityId) {
         extra(attr::ENTITY_INTERACTION_RANGE, "minecraft:creative_mode_entity_range", 2.0, 0);
     }
     let v = &mut p.vitals;
-    if now == v.sent_modifiers {
+    if now == v.sent_modifiers && p.body.attributes == v.sent_bases {
         return;
     }
     let mut changed: Vec<u16> = now.iter().chain(&v.sent_modifiers).map(|m| m.attribute).collect();
@@ -139,12 +142,17 @@ fn send_attributes(s: &mut Server, id: EntityId) {
     changed.dedup();
     let of = |list: &[crate::stats::Modifier], a: u16| list.iter().filter(|m| m.attribute == a).cloned().collect::<Vec<_>>();
     changed.retain(|a| of(&now, *a) != of(&v.sent_modifiers, *a));
+    let bases = p.body.attributes.iter().chain(&v.sent_bases).filter(|(k, _)| p.body.attributes.get(*k) != v.sent_bases.get(*k));
+    changed.extend(bases.filter_map(|(k, _)| id_of("attribute", k)));
+    changed.sort();
+    changed.dedup();
     let packet = Packet::new(s2c::UPDATE_ATTRIBUTES).varint(id).list(changed.iter(), |k, a| {
         let k = k.varint(*a as i32).f64(crate::stats::base(&p.body, *a));
         k.list(of(&now, *a).iter(), |k, m| k.string(&m.id).f64(m.amount).varint(m.op as i32))
     });
     p.conn.send(packet);
     v.sent_modifiers = now;
+    v.sent_bases = p.body.attributes.clone();
 }
 
 /// Why something got hurt.
@@ -209,6 +217,10 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     let unstoppable = cause.is("bypasses_invulnerability");
     let b = s.body(target).expect("living entities have a body");
     let is_fire = cause.is("is_fire");
+    let creative = cause.attacker.and_then(|a| s.players.get(&a)).is_some_and(|p| p.creative());
+    if b.marked(crate::entity::mark::INVULNERABLE) && !unstoppable && !creative {
+        return false;
+    }
     if is_fire && (b.ty().fire_immune || effects::has(b, effect::FIRE_RESISTANCE))
         || cause.is("is_fall") && in_tag("entity_type", "fall_damage_immune", b.kind)
     {
@@ -351,7 +363,7 @@ fn show_damage(s: &mut Server, target: EntityId, cause: Cause) {
     s.send_watchers(target, p.bool(false), true);
 }
 fn cry(s: &Server, id: EntityId, dead: bool, cause: Cause) {
-    let Some(b) = s.body(id) else { return };
+    let Some(b) = s.body(id).filter(|b| !b.marked(crate::entity::mark::SILENT)) else { return };
     let player = s.players.contains_key(&id);
     let ty = b.ty();
     let which = match DAMAGE_TYPES[name_of("damage_type", cause.kind)]["effects"].as_str() {
@@ -488,7 +500,10 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
 pub fn display_name(s: &Server, id: EntityId) -> Text {
     let name = match s.players.get(&id) {
         Some(p) => Text::plain(p.profile.name.clone()),
-        None => Text::translate(&format!("entity.minecraft.{}", s.body(id).map_or("unknown", |b| b.ty().name)), []),
+        None => match s.entity(id) {
+            Some(e) => e.custom_name().unwrap_or_else(|| Text::translate(&format!("entity.minecraft.{}", e.body.ty().name), [])),
+            None => Text::translate("entity.minecraft.unknown", []),
+        },
     };
     match s.scoreboard.team_of(&s.score_name(id)) {
         Some((_, team)) => team.decorate(name),
