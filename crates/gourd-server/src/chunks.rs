@@ -64,6 +64,9 @@ impl Server {
         for (p, block, delay) in ticks {
             if gourd_data::info(self.block(dim, p)).block == block {
                 self.schedule_tick(dim, p, delay.max(0) as u64);
+                if gourd_data::info(self.block(dim, p)).fluid != 0 {
+                    crate::fluids::schedule(self, dim, p);
+                }
             }
         }
         self.load_entities(dim, pos, entities);

@@ -277,6 +277,7 @@ pub enum Kind {
     Item(crate::items::ItemEntity),
     Mob(Box<crate::mobs::Mob>),
     Tnt(crate::redstone::Tnt),
+    Falling(crate::blocks::falling::FallingBlock),
     Other,
 }
 

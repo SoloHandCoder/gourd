@@ -505,6 +505,7 @@ fn plates_and_tripwire() {
     assert_eq!([t.power(0, 0, 0), t.power(4, 0, 0), t.power(0, 0, 1)], [0, 0, 0]);
 
     t.put(-1, 1, 5, "stone");
+    t.put(6, 1, 5, "stone");
     t.put(0, 1, 5, "tripwire_hook[facing=east]");
     t.put(5, 1, 5, "tripwire_hook[facing=west]");
     for x in 1..5 {

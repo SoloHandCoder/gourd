@@ -31,6 +31,7 @@ pub mod rcon;
 pub mod redstone;
 pub mod rules;
 pub mod server;
+pub mod sleep;
 pub mod survival;
 pub mod weather;
 pub mod world;

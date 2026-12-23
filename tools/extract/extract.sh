@@ -11,5 +11,7 @@ fi
 mkdir -p gen ex; cd gen
 [ -d out ] || "$JAVA" -DbundlerMainClass=net.minecraft.data.Main -jar ../server.jar --all --output out
 cd ..
-"$JAVA" -cp "$(find gen/libraries -name '*.jar' | tr '\n' ':')gen/versions/$VER/server-$VER.jar" "$ROOT/tools/extract/Extract.java" ex
+for f in Extract ExtractBlocks; do
+  "$JAVA" -cp "$(find gen/libraries -name '*.jar' | tr '\n' ':')gen/versions/$VER/server-$VER.jar" "$ROOT/tools/extract/$f.java" ex
+done
 python3 "$ROOT/tools/extract/pack.py" "$VER" gen/out ex "$ROOT"

@@ -18,6 +18,13 @@ pub struct World {
     pub ticks: BTreeMap<u64, Vec<(BlockPos, u16)>>,
     /// Furnaces, hoppers and brewing stands of loaded chunks, see `containers`.
     pub machines: HashMap<ChunkPos, Vec<BlockPos>>,
+    /// What `ticks` holds, to find duplicates quickly.
+    pub scheduled: HashSet<(BlockPos, u16)>,
+    /// Scheduled fluid ticks.
+    pub fluid_ticks: crate::fluids::Schedule,
+    pub updates: crate::blocks::Updates,
+    /// Who is writing on which sign.
+    pub sign_editors: HashMap<BlockPos, EntityId>,
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
     pub redstone: crate::redstone::Data,
@@ -34,6 +41,10 @@ impl World {
             unlit: HashMap::new(),
             ticks: BTreeMap::new(),
             machines: HashMap::new(),
+            scheduled: HashSet::new(),
+            fluid_ticks: Default::default(),
+            updates: Default::default(),
+            sign_editors: HashMap::new(),
             pending: HashSet::new(),
             redstone: Default::default(),
         }
@@ -55,6 +66,11 @@ impl World {
                 out.entry((p.0 >> 4, p.2 >> 4)).or_default().push((p, block, due.saturating_sub(now) as i32));
             }
         }
+        // saved with the block they are in, which is enough to schedule them again
+        for (due, p) in self.fluid_ticks.iter().filter(|(_, p)| chunks.contains(&(p.0 >> 4, p.2 >> 4))) {
+            let block = gourd_data::info(self.get(p)).block;
+            out.entry((p.0 >> 4, p.2 >> 4)).or_default().push((p, block, due.saturating_sub(now) as i32));
+        }
         out
     }
     /// Block state, air where nothing is loaded.
@@ -73,6 +89,7 @@ impl World {
         let old = c.set(p.0, p.1, p.2, state);
         if old != state {
             self.changed.insert(p);
+            self.updates.count_random(p, self.dim, old, state);
         }
         old
     }
