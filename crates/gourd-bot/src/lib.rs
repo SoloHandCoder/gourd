@@ -72,6 +72,8 @@ pub struct Bot {
     playing: bool,
     pub entity_id: i32,
     pub pos: [f64; 3],
+    /// Yaw and pitch.
+    pub look: [f32; 2],
     seq: i32,
     /// Packets read while waiting for something else: (id, fields).
     pub log: Vec<(i32, Bytes)>,
@@ -99,8 +101,18 @@ impl Bot {
         let sock = TcpStream::connect(addr)?;
         sock.set_nodelay(true)?;
         sock.set_read_timeout(Some(Duration::from_millis(20)))?;
-        let mut b =
-            Bot { sock, buf: BytesMut::new(), compression: None, encryption: None, playing: false, entity_id: 0, pos: [0.0; 3], seq: 0, log: vec![] };
+        let mut b = Bot {
+            sock,
+            buf: BytesMut::new(),
+            compression: None,
+            encryption: None,
+            playing: false,
+            entity_id: 0,
+            pos: [0.0; 3],
+            look: [0.0; 2],
+            seq: 0,
+            log: vec![],
+        };
         b.send(Packet::new(handshake_c2s::INTENTION).varint(gourd_data::PROTOCOL).string("localhost").u16(addr.port()).varint(next));
         Ok(b)
     }
@@ -273,9 +285,10 @@ impl Bot {
         self.send(Packet::new(play_c2s::MOVE_PLAYER_POS).f64(pos[0]).f64(pos[1]).f64(pos[2]).u8(on_ground as u8));
     }
     pub fn look(&mut self, yaw: f32, pitch: f32) {
+        self.look = [yaw, pitch];
         self.send(Packet::new(play_c2s::MOVE_PLAYER_ROT).f32(yaw).f32(pitch).u8(1));
     }
-    /// 0 start digging, 1 abort, 2 finish; see `Server::player_action`.
+    /// 0 start digging, 2 abort, 3 finish; see `Server::player_action`.
     pub fn dig(&mut self, action: i32, pos: BlockPos, face: u8) {
         self.seq += 1;
         self.send(Packet::new(play_c2s::PLAYER_ACTION).varint(action).pos(pos).u8(face).varint(self.seq));
@@ -292,7 +305,7 @@ impl Bot {
     }
     pub fn use_item(&mut self) {
         self.seq += 1;
-        self.send(Packet::new(play_c2s::USE_ITEM).varint(0).varint(self.seq).f32(0.0).f32(0.0));
+        self.send(Packet::new(play_c2s::USE_ITEM).varint(0).varint(self.seq).f32(self.look[0]).f32(self.look[1]));
     }
     /// Puts an item in a slot (creative mode only). Hotbar slots are 36-44.
     pub fn creative_set(&mut self, slot: i16, item: ItemStack) {

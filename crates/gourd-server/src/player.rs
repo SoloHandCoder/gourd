@@ -219,6 +219,7 @@ impl Server {
         p.send(self.time_packet());
         p.send(self.spawn_packet());
         p.send(Packet::new(s2c::GAME_EVENT).u8(13).f32(0.0)); // chunks are coming
+        crate::weather::send(self, p);
     }
 
     /// Tab list entries with every field.
@@ -245,6 +246,7 @@ impl Server {
         let name = self.players[&id].profile.name.clone();
         let mut e = Event::Quit { player: id, message: Some(Text::translate("multiplayer.player.left", [name.clone().into()]).color("yellow")) };
         self.fire(&mut e);
+        crate::sleep::wake(self, id);
         self.save_player(id);
         let p = self.players.remove(&id).unwrap();
         self.conns.remove(&p.conn.id);

@@ -29,6 +29,7 @@ pub struct Server {
     pub(crate) level: gourd_protocol::Nbt,
     /// Changed chunks still to be written by the running autosave.
     pub(crate) save_queue: Vec<(Dim, ChunkPos)>,
+    pub weather: crate::weather::Weather,
     pub generator: Arc<dyn Generator>,
     pub storage: Arc<dyn Storage>,
     pub commands: crate::commands::Commands,
@@ -110,6 +111,7 @@ impl Server {
             save_queue: vec![],
             generator: level.generator,
             storage: level.storage,
+            weather: level.weather,
             commands: Default::default(),
             captured: Default::default(),
             access: crate::access::Access::load(&config),
@@ -195,6 +197,7 @@ impl Server {
         self.tick += 1;
         self.game_time += 1;
         self.tick_time();
+        crate::weather::tick(self);
         crate::blocks::tick(self);
         crate::fluids::tick(self);
         crate::redstone::tick(self);

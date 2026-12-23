@@ -7,7 +7,7 @@ use gourd_server::components::ItemExt;
 use gourd_server::crafting::{SHOWN, Shown};
 use gourd_server::{Server, containers};
 use gourd_world::{BlockPos, Dim};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PICKUP: i32 = 0;
 const QUICK_MOVE: i32 = 1;
@@ -23,6 +23,7 @@ struct Client {
     slots: Vec<ItemStack>,
     cursor: ItemStack,
     data: Vec<i16>,
+    ponged: bool,
 }
 struct Rig {
     s: Server,
@@ -43,7 +44,7 @@ impl Rig {
                 std::thread::sleep(Duration::from_millis(2));
             }
             let bot = t.join().unwrap();
-            clients.push(Client { bot, window: 0, ty: -1, state: 0, slots: vec![], cursor: ItemStack::EMPTY, data: vec![0; 10] });
+            clients.push(Client { bot, window: 0, ty: -1, state: 0, slots: vec![], cursor: ItemStack::EMPTY, data: vec![0; 10], ponged: false });
         }
         let mut r = Rig { s, clients };
         r.settle();
@@ -52,11 +53,21 @@ impl Rig {
     fn id(&self, i: usize) -> i32 {
         self.clients[i].bot.entity_id
     }
-    /// Lets packets reach the server and the answers come back.
+    /// Lets packets reach the server and the answers come back: the second pong comes after everything the first one caused.
     fn settle(&mut self) {
-        std::thread::sleep(Duration::from_millis(15));
-        (0..2).for_each(|_| self.s.tick());
-        self.clients.iter_mut().for_each(Client::read);
+        for _ in 0..2 {
+            for c in &mut self.clients {
+                c.bot.send(Packet::new(c2s::PING_REQUEST).i64(0));
+                c.ponged = false;
+            }
+            let end = Instant::now() + Duration::from_secs(5);
+            std::thread::sleep(Duration::from_millis(5));
+            while self.clients.iter().any(|c| !c.ponged) {
+                assert!(Instant::now() < end, "no answer");
+                self.s.tick();
+                self.clients.iter_mut().for_each(Client::read);
+            }
+        }
     }
     fn block(&mut self, pos: BlockPos, name: &str, props: &[(&str, &str)]) {
         let state: State = props.iter().fold(block_by_name(name).unwrap().default, |s, (k, v)| with(s, k, v));
@@ -109,10 +120,11 @@ fn item(r: &mut Reader) -> ItemStack {
 
 impl Client {
     fn read(&mut self) {
-        self.bot.idle(15).unwrap();
+        self.bot.idle(5).unwrap();
         for (id, d) in std::mem::take(&mut self.bot.log) {
             let mut r = Reader::new(&d);
             match id {
+                s2c::PONG_RESPONSE => self.ponged = true,
                 s2c::OPEN_SCREEN => (self.window, self.ty) = (r.varint().unwrap(), r.varint().unwrap()),
                 s2c::CONTAINER_CLOSE => self.window = 0,
                 s2c::CONTAINER_SET_CONTENT if r.varint().unwrap() == self.window => {

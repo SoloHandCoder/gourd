@@ -71,6 +71,8 @@ pub struct Body {
     pub equipment: [ItemStack; 6],
     /// Set to make clients take over `vel` (knockback, explosions); also sent to the player itself.
     pub push: bool,
+    /// Effects, fire, breath...
+    pub living: crate::stats::Living,
     pub vehicle: Option<EntityId>,
     pub passengers: Vec<EntityId>,
     /// Players that currently see this entity.
@@ -117,6 +119,7 @@ impl Body {
             data: 0,
             equipment: Default::default(),
             push: false,
+            living: Default::default(),
             vehicle: None,
             passengers: vec![],
             seen_by: HashSet::new(),
@@ -276,8 +279,18 @@ pub struct Entity {
 pub enum Kind {
     Item(crate::items::ItemEntity),
     Mob(Box<crate::mobs::Mob>),
-    Tnt(crate::redstone::Tnt),
     Falling(crate::blocks::falling::FallingBlock),
+    Projectile(Box<crate::projectile::Projectile>),
+    /// Primed TNT, see `combat::prime_tnt`.
+    Tnt {
+        fuse: i32,
+        owner: Option<EntityId>,
+    },
+    /// Experience orb worth `value`, standing for `count` merged ones.
+    Xp {
+        value: i32,
+        count: i32,
+    },
     Other,
 }
 
@@ -363,7 +376,8 @@ impl Server {
             }
         };
         for p in players.values_mut() {
-            let hidden = p.dead;
+            // the body stays for the falling over animation
+            let hidden = p.dead && p.vitals.death_time > 20;
             update(&mut p.body, hidden);
         }
         for w in &mut self.worlds {
