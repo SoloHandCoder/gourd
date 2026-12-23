@@ -69,6 +69,15 @@ impl Server {
                 let (n, text) = (r.varint()?, r.string(32500)?.to_owned());
                 crate::commands::suggest(self, id, n, &text);
             }
+            c2s::SIGN_UPDATE => {
+                let pos = r.pos()?;
+                let lines = [r.string(384)?, r.string(384)?, r.string(384)?, r.string(384)?];
+                crate::blocks::signs::update(self, id, pos, lines, r.varint()? == 1);
+            }
+            c2s::PICK_ITEM_FROM_BLOCK => {
+                let pos = r.pos()?;
+                crate::blocks::usage::pick_block(self, id, pos);
+            }
             c2s::SET_CARRIED_ITEM => {
                 let s = r.u16()?;
                 ensure!(s < 9, "bad hotbar slot");

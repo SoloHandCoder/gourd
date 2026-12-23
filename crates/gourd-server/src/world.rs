@@ -14,6 +14,13 @@ pub struct World {
     pub relit: HashSet<ChunkPos>,
     /// Scheduled block ticks: due game time -> (position, block id).
     pub ticks: BTreeMap<u64, Vec<(BlockPos, u16)>>,
+    /// What `ticks` holds, to find duplicates quickly.
+    pub scheduled: HashSet<(BlockPos, u16)>,
+    /// Scheduled fluid ticks.
+    pub fluid_ticks: crate::fluids::Schedule,
+    pub updates: crate::blocks::Updates,
+    /// Who is writing on which sign.
+    pub sign_editors: HashMap<BlockPos, EntityId>,
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
 }
@@ -27,6 +34,10 @@ impl World {
             changed: HashSet::new(),
             relit: HashSet::new(),
             ticks: BTreeMap::new(),
+            scheduled: HashSet::new(),
+            fluid_ticks: Default::default(),
+            updates: Default::default(),
+            sign_editors: HashMap::new(),
             pending: HashSet::new(),
         }
     }
@@ -52,6 +63,7 @@ impl World {
         let old = c.set(p.0, p.1, p.2, state);
         if old != state {
             self.changed.insert(p);
+            self.updates.count_random(p, self.dim, old, state);
         }
         old
     }

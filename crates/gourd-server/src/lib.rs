@@ -24,6 +24,7 @@ pub mod player;
 pub mod plugins;
 pub mod redstone;
 pub mod server;
+pub mod sleep;
 pub mod survival;
 pub mod world;
 

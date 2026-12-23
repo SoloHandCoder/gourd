@@ -19,3 +19,5 @@ pub fn use_block(_s: &mut Server, _player: EntityId, _dim: Dim, _p: BlockPos, _s
 pub fn power_at(_s: &Server, _dim: Dim, _p: BlockPos) -> u8 {
     0
 }
+/// Turns TNT into a lit TNT entity; the block is already gone. TODO(redstone)
+pub fn prime_tnt(_s: &mut Server, _dim: Dim, _p: BlockPos, _fuse: i32, _owner: Option<EntityId>) {}
