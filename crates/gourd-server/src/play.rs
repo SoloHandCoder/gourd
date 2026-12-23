@@ -52,6 +52,7 @@ impl Server {
             }
             c2s::PLAYER_INPUT => {
                 let i = r.u8()?;
+                p.input = i;
                 p.sneaking = i & 32 != 0;
                 p.body.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 1, p.sneaking);
             }
@@ -119,8 +120,24 @@ impl Server {
             }
             c2s::ATTACK => {
                 let target = r.varint()?;
-                crate::combat::player_attack(self, id, target);
+                if !crate::mobs::attack_vehicle(self, id, target) {
+                    crate::combat::player_attack(self, id, target);
+                }
             }
+            c2s::MOVE_VEHICLE => {
+                let (pos, yaw, pitch) = ([r.f64()?, r.f64()?, r.f64()?], r.f32()?, r.f32()?);
+                crate::mobs::move_vehicle(self, id, pos, yaw, pitch, r.bool()?);
+            }
+            c2s::PADDLE_BOAT => {
+                let (left, right) = (r.bool()?, r.bool()?);
+                crate::mobs::paddle(self, id, left, right);
+            }
+            c2s::SELECT_TRADE => {
+                let i = r.varint()?;
+                crate::mobs::trade::select(self, id, i);
+            }
+            c2s::CONTAINER_CLICK if p.trade.is_some() => crate::mobs::trade::click(self, id, &mut r)?,
+            c2s::CONTAINER_CLOSE if p.trade.is_some() => crate::mobs::trade::close(self, id),
             c2s::CLIENT_COMMAND => {
                 if r.varint()? == 0 {
                     crate::survival::respawn(self, id);
@@ -146,7 +163,8 @@ impl Server {
             return Ok(());
         }
         let from = p.body.pos;
-        let to = pos.unwrap_or(from);
+        // passengers go where their vehicle goes
+        let to = pos.filter(|_| p.body.vehicle.is_none()).unwrap_or(from);
         let (yaw, pitch) = rot.unwrap_or((p.body.yaw, p.body.pitch));
         ensure!(to.iter().all(|c| c.is_finite() && c.abs() < 3.2E7) && yaw.is_finite() && pitch.is_finite(), "invalid movement");
         if crate::entity::distance(from, to) > 100.0 {
