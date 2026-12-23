@@ -35,8 +35,8 @@ impl Cells {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
     pub states: Cells,
-    /// Biome ids per 4x4x4 cell, indexed `y << 4 | z << 2 | x`.
-    pub biomes: Box<[u16; 64]>,
+    /// Biome id of every block, same index order as `states`.
+    pub biomes: Cells,
 }
 
 /// Nibble light data of one section: 2048 bytes, low nibble first, same index order as blocks.
@@ -114,7 +114,7 @@ impl Chunk {
         Self {
             dim,
             pos,
-            sections: vec![Section { states: Cells::Uniform(0), biomes: Box::new([biome; 64]) }; n],
+            sections: vec![Section { states: Cells::Uniform(0), biomes: Cells::Uniform(biome) }; n],
             sky_light: vec![Light::Uniform(sky); n + 2],
             block_light: vec![Light::Uniform(0); n + 2],
             block_entities: HashMap::new(),
@@ -144,11 +144,11 @@ impl Chunk {
     }
     pub fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
         let y = y.clamp(self.dim.min_y(), self.dim.min_y() + self.dim.height() - 1);
-        self.sections[self.section(y).unwrap()].biomes[((y >> 2 & 3) << 4 | (z >> 2 & 3) << 2 | (x >> 2 & 3)) as usize]
+        self.sections[self.section(y).unwrap()].biomes.get(index(x, y, z))
     }
     pub fn set_biome(&mut self, x: i32, y: i32, z: i32, biome: u16) {
         if let Some(s) = self.section(y) {
-            self.sections[s].biomes[((y >> 2 & 3) << 4 | (z >> 2 & 3) << 2 | (x >> 2 & 3)) as usize] = biome;
+            self.sections[s].biomes.set(index(x, y, z), biome);
         }
     }
     /// (sky, block) light at a position.
@@ -217,7 +217,10 @@ impl Chunk {
                 Cells::Uniform(v) => data.u8(0).varint(*v as i32),
                 Cells::Dense(d) => write_paletted(data, &d[..], 4, 8, bits_for(gourd_data::state_count())),
             };
-            data = write_paletted(data, &s.biomes[..], 1, 3, bits_for(gourd_data::registry("worldgen/biome").len()));
+            data = match &s.biomes {
+                Cells::Uniform(v) => data.u8(0).varint(*v as i32),
+                Cells::Dense(d) => write_paletted(data, &d[..], 1, 8, bits_for(gourd_data::registry("worldgen/biome").len())),
+            };
         }
         p = p.byte_array(&data.buf);
         p = p.list(self.block_entities.iter(), |p, ((x, y, z), be)| {
