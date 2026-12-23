@@ -1,5 +1,6 @@
 //! Wire format of the Java Edition protocol: primitives, NBT, text components, framing.
 pub mod buf;
+pub mod component;
 pub mod frame;
 pub mod item;
 pub mod nbt;
