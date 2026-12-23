@@ -63,6 +63,18 @@ fn block_at(s: &mut Server, d: types::Dim, p: types::BlockPos) -> Result<(Dim, g
     Ok((d, p))
 }
 
+/// A point with the chunks around it loaded, so that what happens there finds blocks.
+fn place_at(s: &mut Server, d: types::Dim, p: Pos, reach: i32) -> Result<(Dim, Vec3), String> {
+    let (d, p) = (dim_back(d), position(p)?);
+    let (x, _, z) = block_pos(p);
+    for cx in (x - reach) >> 4..=(x + reach) >> 4 {
+        for cz in (z - reach) >> 4..=(z + reach) >> 4 {
+            s.load_chunk_now(d, (cx, cz));
+        }
+    }
+    Ok((d, p))
+}
+
 pub fn has_permission(s: &Server, player: EntityId, permission: &str) -> bool {
     s.players.get(&player).is_some_and(|p| p.op_level > 0 || s.plugins.permissions.has(&p.profile.name, permission))
 }
@@ -274,29 +286,36 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             ok(entity_ref(s, id).filter(|_| !is_removed(s, id)).ok_or("another plugin stopped it from spawning")?)
         }
         Request::DropItem(d, p, i) => {
-            let id = s.drop_item(dim_back(d), position(p)?, [0.0, 0.2, 0.0], item::from_data(&i)?, 10).ok_or("there is no item to drop")?;
+            let i = item::from_data(&i)?;
+            let (d, p) = place_at(s, d, p, 0)?;
+            let id = s.drop_item(d, p, [0.0, 0.2, 0.0], i, 10).ok_or("there is no item to drop")?;
             ok(entity_ref(s, id).ok_or("gone")?)
         }
         Request::Hologram(d, p, t) => {
-            let p = position(p)?;
-            ok(ui::new_hologram(s, plugin, dim_back(d), p, t))
+            let (d, p) = place_at(s, d, p, 0)?;
+            ok(ui::new_hologram(s, plugin, d, p, t))
         }
         Request::Shoot { owner, kind, world, pos, velocity: v, damage } => {
             let kind = names::id(NameKind::Entity, &kind)?;
             let owner = owner.and_then(|o| find(s, o));
-            let id = crate::combat::shoot(s, owner, kind, dim_back(world), position(pos)?, velocity(v)?, number(damage)?);
+            let (d, p) = place_at(s, world, pos, 0)?;
+            let id = crate::combat::shoot(s, owner, kind, d, p, velocity(v)?, number(damage)?);
             ok(id.and_then(|id| entity_ref(s, id)).ok_or("this can't be shot")?)
         }
         Request::Lightning(d, p) => {
-            ui::lightning(s, dim_back(d), position(p)?);
+            let (d, p) = place_at(s, d, p, 4)?;
+            ui::lightning(s, d, p);
             ok(())
         }
         Request::Firework { world, pos, colors, shape, flight } => {
-            ui::firework(s, dim_back(world), position(pos)?, &colors, &shape, flight.min(5)).and_then(ok)
+            let (d, p) = place_at(s, world, pos, 0)?;
+            ui::firework(s, d, p, &colors, &shape, flight.min(5)).and_then(ok)
         }
         Request::Explode { world, pos, power, fire, source } => {
             let source = source.and_then(|e| find(s, e));
-            crate::combat::explode(s, dim_back(world), position(pos)?, number(power)?.clamp(0.0, 50.0), fire, source);
+            let power = number(power)?.clamp(0.0, 50.0);
+            let (d, p) = place_at(s, world, pos, (power * 2.0) as i32)?;
+            crate::combat::explode(s, d, p, power, fire, source);
             ok(())
         }
         Request::Particle(to, d, p, what) => {

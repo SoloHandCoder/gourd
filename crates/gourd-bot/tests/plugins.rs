@@ -295,7 +295,7 @@ fn kicked_in_any_event() {
         ("hit", |b| b.dig(0, (1, -61, 1), 1)),
         ("use", |b| b.use_item()),
         ("swing", |b| b.send(Packet::new(c2s::PUNCH))),
-        ("drop", |b| b.dig(3, (0, 0, 0), 0)),
+        ("drop", |b| b.dig(4, (0, 0, 0), 0)),
         ("window", |b| b.send(Packet::new(c2s::CONTAINER_CLICK).varint(0).varint(0).i16(36).u8(0).varint(0).varint(0).bool(false))),
         ("sneak", |b| b.send(Packet::new(c2s::PLAYER_INPUT).u8(32))),
         ("fly", |b| b.send(Packet::new(c2s::PLAYER_ABILITIES).u8(2))),
@@ -429,6 +429,7 @@ fn examples_run() {
     a.command("region create home");
     say(&mut a, "is yours now");
     let mut b = Bot::join(s.addr, "Bob").unwrap();
+    b.command("unop");
     b.dig(0, (1, -61, 1), 1);
     b.wait_for(|id, d| (id == s2c::SET_ACTION_BAR_TEXT && String::from_utf8_lossy(d).contains("protected")).then_some(())).unwrap();
     b.dig(0, (1, -61, 3), 1);
