@@ -139,9 +139,18 @@ impl Server {
             c2s::CONTAINER_CLICK if p.trade.is_some() => crate::mobs::trade::click(self, id, &mut r)?,
             c2s::CONTAINER_CLOSE if p.trade.is_some() => crate::mobs::trade::close(self, id),
             c2s::CLIENT_COMMAND => {
-                if r.varint()? == 0 {
-                    crate::survival::respawn(self, id);
+                match r.varint()? {
+                    0 => crate::survival::respawn(self, id),
+                    1 => crate::progress::send_stats(self, id),
+                    _ => {}
                 }
+            }
+            c2s::SEEN_ADVANCEMENTS => crate::progress::seen(self, id, &mut r)?,
+            c2s::RECIPE_BOOK_CHANGE_SETTINGS => {
+                crate::progress::recipes::set_page(self, id, r.varint()?, r.bool()?, r.bool()?);
+            }
+            c2s::RECIPE_BOOK_SEEN_RECIPE => {
+                crate::progress::recipes::seen(self, id, r.varint()?);
             }
             c2s::CONTAINER_CLICK
             | c2s::CONTAINER_CLOSE

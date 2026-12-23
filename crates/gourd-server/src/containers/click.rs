@@ -40,6 +40,8 @@ pub struct View {
     pub creative: bool,
     pub levels: i32,
     pub station: Station,
+    /// The maps at hand: id, scale, locked.
+    pub maps: Vec<(i32, u8, bool)>,
     /// Selected entry of the bundle in this slot.
     pub bundle: Option<(usize, usize)>,
     /// Thrown out by the click.
@@ -63,6 +65,7 @@ impl View {
             creative: false,
             levels: 0,
             station: Station::default(),
+            maps: vec![],
             bundle: None,
             drops: vec![],
             fx: vec![],
@@ -154,11 +157,24 @@ impl View {
             return out;
         }
         let out = self.slot_mut(i).take(n);
-        if self.is_result(i) {
-            self.fx.push(Fx::Smelted);
-        }
+        self.taken(i, &out);
         self.changed(i);
         out
+    }
+    /// Something was taken out of a slot that fills by itself.
+    fn taken(&mut self, i: usize, item: &ItemStack) {
+        match (self.kind, self.loc(i)) {
+            (Kind::Furnace(_), Loc::Own(2)) if !item.is_empty() => self.fx.push(Fx::Smelted(item.clone())),
+            (Kind::Brewing, Loc::Own(0..=2)) => {
+                let potion = item.component(gourd_data::component::POTION_CONTENTS).and_then(|b| {
+                    let mut r = gourd_protocol::Reader::new(b);
+                    r.bool().ok().filter(|b| *b)?;
+                    r.varint().ok()
+                });
+                self.fx.extend(potion.map(|p| Fx::Brewed(p as u16)));
+            }
+            _ => {}
+        }
     }
     /// Puts up to `n` of the cursor's items into a slot that is empty or holds the same.
     fn insert_cursor(&mut self, i: usize, n: i32) {
@@ -399,12 +415,12 @@ impl View {
         let routes = self.routes(i, &item);
         // the slot must not take part in its own move
         *self.slot_mut(i) = ItemStack::EMPTY;
+        let before = item.clone();
         let moved = routes.into_iter().any(|(from, to, backward)| self.move_to(&mut item, from, to, backward));
+        let count = before.count - item.count.max(0);
         *self.slot_mut(i) = item;
         if moved {
-            if self.is_result(i) {
-                self.fx.push(Fx::Smelted);
-            }
+            self.taken(i, &ItemStack { count, ..before });
             self.refresh();
         }
         moved

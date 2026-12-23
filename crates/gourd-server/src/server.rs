@@ -41,6 +41,8 @@ pub struct Server {
     pub access: crate::access::Access,
     pub rules: crate::rules::Rules,
     pub timing: Timing,
+    /// Drawn maps, see `maps.rs`.
+    pub maps: crate::maps::Maps,
     pub plugins: crate::plugins::Plugins,
     pub net: Arc<NetShared>,
     /// Set to stop after the current tick. Shared with signal handlers and tests.
@@ -119,6 +121,7 @@ impl Server {
             captured: Default::default(),
             access: crate::access::Access::load(&config),
             rules: crate::rules::Rules { pvp: config.pvp, ..crate::rules::Rules::load(&config) },
+            maps: Default::default(),
             timing: Timing::default(),
             plugins: Default::default(),
             net: net.clone(),
@@ -210,6 +213,8 @@ impl Server {
         crate::survival::tick(self);
         crate::containers::tick(self);
         crate::plugins::tick(self);
+        crate::progress::tick(self);
+        crate::maps::tick(self);
         self.tick_players();
         self.tick_chunks();
         self.track_entities();

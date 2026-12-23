@@ -3,7 +3,7 @@ use crate::entity::{EntityId, Kind, Vec3};
 use crate::server::Server;
 use crate::survival::RespawnPoint;
 use gourd_data::packet::play_s2c as s2c;
-use gourd_data::{Aabb, block_in_tag, entity, info, metadata, prop, prop_on, shape, state, with};
+use gourd_data::{Aabb, block_in_tag, block_of, entity, info, metadata, prop, prop_on, shape, state, with};
 use gourd_protocol::{Packet, Text};
 use gourd_world::{BlockPos, Dim};
 
@@ -81,6 +81,8 @@ fn monsters_near(s: &Server, dim: Dim, bed: BlockPos) -> bool {
 }
 fn lie_down(s: &mut Server, id: EntityId, dim: Dim, head: BlockPos, bed: u16) {
     s.set_block(dim, head, with(bed, "occupied", "true"));
+    crate::progress::count(s, id, if block_of(bed).name.contains("straw") { "sleep_in_straw_bed" } else { "sleep_in_bed" }, 1);
+    crate::progress::reset(s, id, "time_since_rest");
     let p = s.players.get_mut(&id).unwrap();
     p.vitals.sleeping = Some((head, 0));
     p.body.pos = [head.0 as f64 + 0.5, head.1 as f64 + 0.6875, head.2 as f64 + 0.5];
@@ -88,6 +90,7 @@ fn lie_down(s: &mut Server, id: EntityId, dim: Dim, head: BlockPos, bed: u16) {
     p.body.meta.set(metadata::ENTITY_DATA_POSE, |m| m.varint(2));
     p.body.meta.set(metadata::LIVING_ENTITY_SLEEPING_POS_ID, |m| m.bool(true).pos(head));
     announce(s);
+    crate::progress::trigger(s, id, "slept_in_bed", Default::default());
 }
 /// "2/5 players sleeping"
 fn announce(s: &Server) {

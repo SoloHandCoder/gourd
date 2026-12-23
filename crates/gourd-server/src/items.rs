@@ -1,5 +1,6 @@
 //! Dropped items.
 use crate::entity::{Body, EntityId, Kind, Vec3};
+use crate::progress::{Facts, Stat};
 use crate::server::Server;
 use crate::stats::component;
 use gourd_data::{block_of, entity, in_tag, info, metadata, packet::play_s2c as s2c};
@@ -12,6 +13,8 @@ pub struct ItemEntity {
     pub item: ItemStack,
     /// Ticks until it can be picked up.
     pub delay: u32,
+    /// Who threw it away.
+    pub thrower: Option<EntityId>,
 }
 
 impl Server {
@@ -22,7 +25,7 @@ impl Server {
         let mut b = Body::new(entity::ITEM, dim, pos);
         b.vel = vel;
         b.meta.set(metadata::ITEM_ENTITY_DATA_ITEM, |p| p.item(&item));
-        Some(self.spawn(b, Kind::Item(ItemEntity { item, delay })))
+        Some(self.spawn(b, Kind::Item(ItemEntity { item, delay, thrower: None })))
     }
     /// Pops an item out of a block, as broken blocks do.
     pub fn pop_item(&mut self, dim: Dim, pos: gourd_world::BlockPos, item: ItemStack) -> Option<EntityId> {
@@ -30,13 +33,24 @@ impl Server {
         let at = [pos.0 as f64 + 0.5 + r(0.5), pos.1 as f64 + 0.375 + r(0.5), pos.2 as f64 + 0.5 + r(0.5)];
         self.drop_item(dim, at, [r(0.2), 0.2, r(0.2)], item, 10)
     }
-    /// Throws an item in the direction a player looks.
-    pub fn drop_from_player(&mut self, id: EntityId, item: ItemStack) {
-        let Some(p) = self.players.get(&id) else { return };
+    /// A player throws an item away on purpose.
+    pub fn throw_item(&mut self, id: EntityId, item: ItemStack) {
+        if !item.is_empty() {
+            crate::progress::award(self, id, Stat::new(crate::progress::Kind::Dropped, item.id), item.count);
+            crate::progress::count(self, id, "drop", 1);
+        }
+        let dropped = self.drop_from_player(id, item);
+        if let Some(Kind::Item(i)) = dropped.and_then(|d| self.entity_mut(d)).map(|e| &mut e.kind) {
+            i.thrower = Some(id);
+        }
+    }
+    /// Lets an item fly in the direction a player looks.
+    pub fn drop_from_player(&mut self, id: EntityId, item: ItemStack) -> Option<EntityId> {
+        let p = self.players.get(&id)?;
         let (e, l) = (p.body.eye(), p.body.look());
         let (angle, r) = (rand::random::<f64>() * std::f64::consts::TAU, rand::random::<f64>() * 0.02);
         let v = [l[0] * 0.3 + angle.cos() * r, l[1] * 0.3 + 0.1 + (rand::random::<f64>() - 0.5) * 0.1, l[2] * 0.3 + angle.sin() * r];
-        self.drop_item(p.body.dim, [e[0], e[1] - 0.3, e[2]], v, item, 40);
+        self.drop_item(p.body.dim, [e[0], e[1] - 0.3, e[2]], v, item, 40)
     }
 }
 
@@ -141,6 +155,7 @@ fn pick_up(s: &mut Server, dim: Dim, cells: &HashMap<(i32, i32, i32), Vec<Entity
                 continue;
             }
             let before = it.item.count;
+            let (picked, thrower) = (it.item.clone(), it.thrower);
             let rest = p.inventory.add(it.item.clone());
             let taken = before - rest.count;
             if taken == 0 {
@@ -154,6 +169,11 @@ fn pick_up(s: &mut Server, dim: Dim, cells: &HashMap<(i32, i32, i32), Vec<Entity
             }
             let pos = e.body.pos;
             s.broadcast_near(dim, pos, 64.0, Packet::new(s2c::TAKE_ITEM_ENTITY).varint(*id).varint(player).varint(taken), None);
+            crate::progress::award(s, player, Stat::new(crate::progress::Kind::PickedUp, picked.id), taken);
+            if let Some(from) = thrower {
+                let f = Facts { item: Some(&picked), entity: Some(from), ..Default::default() };
+                crate::progress::trigger(s, player, "thrown_item_picked_up_by_player", f);
+            }
         }
         if taken_any {
             s.send_inventory(player);

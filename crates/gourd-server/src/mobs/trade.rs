@@ -123,7 +123,7 @@ fn stack(v: &Value) -> Option<ItemStack> {
     }
     Some(s)
 }
-/// Rolls one trade; `None` for goods we can't make yet (explorer maps).
+/// Rolls one trade. Explorer maps are drawn when the goods are shown.
 fn offer(t: &Value) -> Option<Offer> {
     let mut gives = stack(&t["gives"])?;
     let mut price = t["wants"]["count"].as_i64().unwrap_or(1) as i32;
@@ -159,7 +159,7 @@ fn offer(t: &Value) -> Option<Offer> {
                 // potion, no custom colour, no extra effects, no name
                 gives.set_component(component::POTION_CONTENTS, Packet::raw().bool(true).varint(id as i32).bool(false).varint(0).bool(false));
             }
-            "exploration_map" => return None,
+            "exploration_map" => crate::maps::mark_explorer(&mut gives, m),
             _ => {}
         }
     }
@@ -208,12 +208,15 @@ impl Offer {
 /// Opens the trading window. False if this one has nothing to sell.
 pub fn open(s: &mut Server, player: EntityId, merchant: EntityId) -> bool {
     let busy = s.players.values().any(|p| p.trade.as_ref().is_some_and(|t| t.merchant == merchant) && p.body.id != player);
+    if let Some(v) = s.mob_mut(merchant).and_then(|m| m.villager.as_mut()) {
+        v.restock();
+    }
+    draw_maps(s, merchant);
     let Some(entity) = s.entity_mut(merchant) else { return false };
     let kind = entity.body.kind;
     let Some(m) = entity.mob_mut() else { return false };
     let baby = m.baby();
     let Some(v) = &mut m.villager else { return false };
-    v.restock();
     if baby || v.offers.is_empty() || busy {
         if kind == e::VILLAGER {
             super::acts::run(s, vec![(merchant, Act::Sound(sound::ENTITY_VILLAGER_NO, 1.0))]);
@@ -232,6 +235,22 @@ pub fn open(s: &mut Server, player: EntityId, merchant: EntityId) -> bool {
     send_offers(s, player);
     send_window(s, player);
     true
+}
+
+/// Finds what the maps on offer lead to, and drops those that lead nowhere.
+fn draw_maps(s: &mut Server, merchant: EntityId) {
+    let Some((dim, at)) = s.body(merchant).map(|b| (b.dim, b.block_pos())) else { return };
+    let offers = |s: &mut Server| s.mob_mut(merchant).and_then(|m| m.villager.as_mut()).map(|v| std::mem::take(&mut v.offers));
+    let Some(mut list) = offers(s) else { return };
+    list.retain_mut(|o| {
+        let mut goods = vec![std::mem::replace(&mut o.gives, ItemStack::EMPTY)];
+        crate::maps::explore(s, dim, at, &mut goods);
+        o.gives = goods.pop().unwrap_or(ItemStack::EMPTY);
+        !o.gives.is_empty()
+    });
+    if let Some(v) = s.mob_mut(merchant).and_then(|m| m.villager.as_mut()) {
+        v.offers = list;
+    }
 }
 
 fn cost(p: Packet, i: &ItemStack) -> Packet {
@@ -344,7 +363,12 @@ fn buy(s: &mut Server, player: EntityId) -> Option<ItemStack> {
         s.mob_mut(merchant)?.changed = true;
         acts.push((merchant, Act::Event(14)));
     }
+    draw_maps(s, merchant);
     super::acts::run(s, acts);
+    crate::progress::count(s, player, "traded_with_villager", 1);
+    crate::progress::made(s, player, None, &o.gives, &[]);
+    let f = crate::progress::Facts { item: Some(&o.gives), entity: Some(merchant), ..Default::default() };
+    crate::progress::trigger(s, player, "villager_trade", f);
     send_offers(s, player);
     Some(o.gives)
 }
@@ -399,7 +423,7 @@ pub fn click(s: &mut Server, player: EntityId, r: &mut Reader) -> Result<()> {
             let Some(p) = s.players.get_mut(&player) else { return Ok(()) };
             let item = p.inventory.cursor.take(if button == 1 { 1 } else { i32::MAX });
             if !item.is_empty() {
-                s.drop_from_player(player, item);
+                s.throw_item(player, item);
             }
         }
         _ => {}

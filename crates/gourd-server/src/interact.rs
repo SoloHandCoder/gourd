@@ -35,6 +35,9 @@ impl Server {
                 } else {
                     if action == 0 {
                         crate::redstone::punch(self, dim, pos);
+                        if gourd_data::block_of(self.block(dim, pos)).name == "note_block" {
+                            crate::progress::count(self, id, "play_noteblock", 1);
+                        }
                     }
                     crate::survival::dig(self, id, pos, action == 3);
                 }
@@ -46,7 +49,7 @@ impl Server {
                 let item = p.inventory.slots[slot].take(n);
                 let rest = p.inventory.slots[slot].clone();
                 self.set_slot(id, slot, rest);
-                self.drop_from_player(id, item);
+                self.throw_item(id, item);
             }
             6 => crate::survival::release_item(self, id),
             7 => crate::using::stop(self, id),
@@ -114,12 +117,18 @@ impl Server {
         }
         let p = &self.players[&id];
         let holds = (0..2).any(|h| !p.inventory.slots[p.inventory.hand_slot(h)].is_empty());
-        let done = !(p.sneaking && holds) && usage::use_on(self, id, hand, dim, pos, face, cursor)
-            || usage::item_on_block(self, id, hand, dim, pos, face)
-            || crate::mobs::use_item_on_block(self, id, hand, pos, face)
-            || self.place_block(id, hand, pos, face, cursor)
-            || crate::using::use_on(self, id, hand, pos, face, cursor);
-        if !done {
+        let held = p.inventory.slots[p.inventory.hand_slot(hand)].clone();
+        let block_did = !(p.sneaking && holds) && usage::use_on(self, id, hand, dim, pos, face, cursor);
+        let item_did = !block_did
+            && (usage::item_on_block(self, id, hand, dim, pos, face)
+                || crate::maps::use_on(self, id, hand, pos)
+                || crate::mobs::use_item_on_block(self, id, hand, pos, face)
+                || self.place_block(id, hand, pos, face, cursor)
+                || crate::using::use_on(self, id, hand, pos, face, cursor));
+        if item_did {
+            crate::progress::used_on(self, id, &held, pos);
+        }
+        if !block_did && !item_did {
             self.resend(id, pos);
             self.resend(id, target);
         }
@@ -155,6 +164,7 @@ impl Server {
         usage::put(self, dim, pos, state);
         usage::placed(self, id, dim, pos, state);
         crate::containers::placed(self, dim, pos, &item);
+        crate::progress::placed(self, id, &item, pos);
         true
     }
 
@@ -173,14 +183,21 @@ impl Server {
 
     pub fn use_item(&mut self, id: EntityId, hand: i32, seq: i32) {
         self.acknowledge(id, seq);
-        if !crate::mobs::use_item(self, id, hand) && !usage::item_in_air(self, id, hand) {
+        let Some(held) = self.players.get(&id).map(|p| p.inventory.slots[p.inventory.hand_slot(hand)].id) else { return };
+        if crate::mobs::use_item(self, id, hand) || usage::item_in_air(self, id, hand) || crate::maps::use_empty(self, id, hand) {
+            crate::progress::used(self, id, held);
+        } else {
             crate::survival::use_item(self, id, hand);
         }
     }
     pub fn interact_entity(&mut self, id: EntityId, target: EntityId, hand: i32) {
         let (Some(p), Some(t)) = (self.players.get(&id), self.body(target)) else { return };
         if crate::entity::distance(p.body.eye(), t.pos) <= REACH + 2.0 {
-            crate::mobs::interact(self, id, target, hand);
+            let held = p.inventory.slots[p.inventory.hand_slot(hand)].clone();
+            if crate::mobs::interact(self, id, target, hand) {
+                let facts = crate::progress::Facts { item: Some(&held), entity: Some(target), ..Default::default() };
+                crate::progress::trigger(self, id, "player_interacted_with_entity", facts);
+            }
         }
     }
 }
