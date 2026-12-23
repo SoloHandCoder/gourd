@@ -42,7 +42,7 @@ fn wear(s: &mut Server, id: EntityId, hand: i32) {
     }
 }
 /// Turns one held item into another: an empty bucket into a full one...
-fn exchange(s: &mut Server, id: EntityId, hand: i32, to: ItemStack) {
+pub fn exchange(s: &mut Server, id: EntityId, hand: i32, to: ItemStack) {
     if creative(s, id) {
         let has = s.players.get(&id).is_some_and(|p| p.inventory.slots.iter().any(|i| i.stacks_with(&to)));
         if !has && to.id != item::BUCKET && to.id != item::GLASS_BOTTLE {
@@ -713,6 +713,9 @@ pub fn item_in_air(s: &mut Server, id: EntityId, hand: i32) -> bool {
             fill_bucket(s, id, hand, dim, p)
         }
         item::GLASS_BOTTLE => {
+            if crate::bosses::breath::bottle(s, id, hand) {
+                return true;
+            }
             let Some((dim, p, _)) = target(s, id, true) else { return false };
             if info(s.block(dim, p)).fluid_kind() != 1 {
                 return false;

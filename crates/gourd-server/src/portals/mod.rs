@@ -5,7 +5,7 @@
 mod end;
 mod nether;
 
-pub use end::{chunk_loaded, Eye, credits_done, gateway_tick, place_gateway, throw_eye};
+pub use end::{Eye, chunk_loaded, credits_done, gateway_tick, place_gateway, throw_eye};
 pub use nether::random_tick;
 
 use crate::entity::{Body, EntityId, Vec3};
@@ -119,6 +119,14 @@ impl Server {
     /// Changes a block without telling its neighbours, for structures that would break half built.
     pub fn set_quietly(&mut self, dim: Dim, p: BlockPos, state: State) {
         let old = self.world_mut(dim).set_raw(p, state);
+        if info(old).block != info(state).block
+            && let Some(c) = self.world_mut(dim).chunk_at_mut(p)
+        {
+            c.block_entities.remove(&p);
+            if let Some(k) = gourd_data::block_entity_of(state) {
+                c.block_entities.insert(p, gourd_world::BlockEntity::new(k, 0));
+            }
+        }
         crate::light::block_changed(self, dim, p, old, state);
     }
 }

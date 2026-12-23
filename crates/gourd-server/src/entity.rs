@@ -118,7 +118,8 @@ impl Body {
     pub fn new(kind: u16, dim: Dim, pos: Vec3) -> Self {
         static NEXT: AtomicI32 = AtomicI32::new(1);
         Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            // the parts of a dragon have ids of their own
+            id: NEXT.fetch_add(if kind == gourd_data::entity::ENDER_DRAGON { crate::bosses::IDS } else { 1 }, Ordering::Relaxed),
             uuid: Uuid::new_v4(),
             kind,
             dim,
@@ -334,6 +335,9 @@ pub enum Kind {
     Vehicle(crate::mobs::Vehicle),
     /// Evoker fangs and who cast them.
     Fangs(EntityId),
+    Crystal(crate::bosses::crystal::Crystal),
+    /// Dragon breath.
+    Cloud(crate::bosses::breath::Cloud),
     Other,
 }
 

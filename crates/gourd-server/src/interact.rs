@@ -117,6 +117,7 @@ impl Server {
         let done = !(p.sneaking && holds) && usage::use_on(self, id, hand, dim, pos, face, cursor)
             || usage::item_on_block(self, id, hand, dim, pos, face)
             || crate::mobs::use_item_on_block(self, id, hand, pos, face)
+            || crate::bosses::crystal::place(self, id, hand, pos)
             || self.place_block(id, hand, pos, face, cursor)
             || crate::using::use_on(self, id, hand, pos, face, cursor);
         if !done {
@@ -155,6 +156,7 @@ impl Server {
         usage::put(self, dim, pos, state);
         usage::placed(self, id, dim, pos, state);
         crate::containers::placed(self, dim, pos, &item);
+        crate::bosses::skull_placed(self, dim, pos);
         true
     }
 

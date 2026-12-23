@@ -74,6 +74,7 @@ pub struct Mob {
     pub name: Option<Text>,
     /// Appearance changed: metadata must be written again.
     pub changed: bool,
+    pub boss: Option<Box<crate::bosses::Boss>>,
     pub(crate) ai: ai::Ai,
 }
 
@@ -108,6 +109,7 @@ impl Mob {
             villager: None,
             name: None,
             changed: true,
+            boss: crate::bosses::Boss::new(kind),
             ai: Default::default(),
         })
     }
@@ -184,7 +186,9 @@ pub fn tick(s: &mut Server) {
         for &id in &senses.active {
             // Taken out so it can change while looking at the world around it.
             let Some(mut e) = w.entities.remove(&id) else { continue };
-            ai::tick(w, &senses, &mut e, &mut acts, &mut budget, (difficulty, darkness));
+            if !crate::bosses::is_boss(e.body.kind) {
+                ai::tick(w, &senses, &mut e, &mut acts, &mut budget, (difficulty, darkness));
+            }
             w.entities.insert(id, e);
         }
     }

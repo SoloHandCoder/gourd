@@ -40,6 +40,8 @@ pub struct Server {
     /// Operators, bans, whitelist.
     pub access: crate::access::Access,
     pub rules: crate::rules::Rules,
+    pub bossbars: crate::bossbar::BossBars,
+    pub bosses: crate::bosses::Bosses,
     pub timing: Timing,
     pub plugins: crate::plugins::Plugins,
     pub portals: crate::portals::Portals,
@@ -120,6 +122,8 @@ impl Server {
             captured: Default::default(),
             access: crate::access::Access::load(&config),
             rules: crate::rules::Rules { pvp: config.pvp, ..crate::rules::Rules::load(&config) },
+            bossbars: Default::default(),
+            bosses: Default::default(),
             timing: Timing::default(),
             plugins: Default::default(),
             portals: Default::default(),
@@ -133,6 +137,7 @@ impl Server {
             _runtime: runtime,
             config,
         };
+        server.load_fight();
         server.save_level();
         crate::commands::register(&mut server);
         crate::plugins::load_all(&mut server);
@@ -208,11 +213,13 @@ impl Server {
         crate::redstone::tick(self);
         crate::items::tick(self);
         crate::mobs::tick(self);
+        crate::bosses::tick(self);
         crate::combat::tick(self);
         crate::survival::tick(self);
         crate::containers::tick(self);
         crate::portals::tick(self);
         crate::plugins::tick(self);
+        crate::bossbar::tick(self);
         self.tick_players();
         self.tick_chunks();
         self.track_entities();

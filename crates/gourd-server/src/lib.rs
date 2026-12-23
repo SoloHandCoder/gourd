@@ -2,6 +2,8 @@
 pub mod access;
 pub mod auth;
 pub mod blocks;
+pub mod bossbar;
+pub mod bosses;
 pub mod chat;
 pub mod chunks;
 pub mod combat;

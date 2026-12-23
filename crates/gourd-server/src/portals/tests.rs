@@ -46,15 +46,15 @@ fn drop(s: &mut Server, dim: Dim, pos: Vec3) -> EntityId {
 #[test]
 fn frames_of_all_sizes() {
     let mut s = server("");
-    for (w, h, along_x) in [(2, 3, true), (21, 21, false), (5, 4, true)] {
-        for (cx, cz) in (-1..=2).flat_map(|x| (-1..=2).map(move |z| (x, z))) {
-            s.load_chunk_now(O, (cx, cz));
-        }
-        portal(&mut s, O, (2, -59, 2), w, h, along_x);
-        let f = Frame::around(s.world(O), (2, -58, 2)).unwrap();
-        assert_eq!(f, Frame { corner: (2, -59, 2), width: w, height: h, along_x });
+    for (cx, cz) in (-1..=5).flat_map(|x| (-1..=2).map(move |z| (x, z))) {
+        s.load_chunk_now(O, (cx, cz));
+    }
+    for (x, w, h, along_x) in [(2, 2, 3, true), (32, 21, 21, false), (62, 5, 4, true)] {
+        portal(&mut s, O, (x, -59, 2), w, h, along_x);
+        let f = Frame::around(s.world(O), (x, -58, 2)).unwrap();
+        assert_eq!(f, Frame { corner: (x, -59, 2), width: w, height: h, along_x });
         assert_eq!(s.world(O).portals.values().map(Vec::len).sum::<usize>(), (w * h) as usize);
-        s.set_block(O, (2, -60, 2), 0);
+        s.set_block(O, (x, -60, 2), 0);
         assert!(s.world(O).portals.values().all(Vec::is_empty), "a broken frame ends the portal");
     }
 }
@@ -81,6 +81,8 @@ fn items_go_there_and_back() {
     until(&mut s, |s| s.body(id).unwrap().dim == O);
     let back = s.body(id).unwrap().pos;
     assert!((back[0] - corner.0 as f64 - 0.5).abs() < 1.0 && (back[2] - corner.2 as f64 - 1.0).abs() < 1.5, "{back:?}");
+    // out of the way, or both become one
+    s.entity_mut(id).unwrap().removed = true;
     let next = drop(&mut s, O, [corner.0 as f64 + 0.5, -59.0, corner.2 as f64 + 1.0]);
     until(&mut s, |s| s.body(next).unwrap().dim == Dim::Nether);
     assert_eq!(s.world(Dim::Nether).portals.values().map(Vec::len).sum::<usize>(), 6);

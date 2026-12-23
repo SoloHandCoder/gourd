@@ -79,8 +79,7 @@ fn nearest(s: &mut Server, dim: Dim, near: BlockPos) -> Option<Option<BlockPos>>
         .flat_map(|x| ((near.2 - radius) >> 4..=(near.2 + radius) >> 4).map(move |z| (x, z)))
         .collect();
     let w = s.world(dim);
-    let unknown: Vec<ChunkPos> =
-        chunks.iter().filter(|c| !w.portals.contains_key(c) && !s.portals.scanning.contains(&(dim, **c))).copied().collect();
+    let unknown: Vec<ChunkPos> = chunks.iter().filter(|c| !w.portals.contains_key(c) && !s.portals.scanning.contains(&(dim, **c))).copied().collect();
     for some in unknown.chunks(16) {
         s.portals.scanning.extend(some.iter().map(|c| (dim, *c)));
         let some = some.to_vec();
@@ -173,9 +172,7 @@ fn build(s: &mut Server, dim: Dim, near: BlockPos, along_x: bool) -> BlockPos {
     // the ceiling of the nether is no place to live
     let top = if dim == Dim::Nether { 127 } else { min + dim.height() - 1 };
     let open = |st| info(st).is(flag::REPLACEABLE) && info(st).fluid == 0;
-    let fits = |p: BlockPos, j: i32| {
-        (-1..3).all(|i| info(w.get(at(p, i, -1, j))).is(flag::SOLID) && (0..4).all(|y| open(w.get(at(p, i, y, j)))))
-    };
+    let fits = |p: BlockPos, j: i32| (-1..3).all(|i| info(w.get(at(p, i, -1, j))).is(flag::SOLID) && (0..4).all(|y| open(w.get(at(p, i, y, j)))));
     let far = |p: BlockPos| [p.0 - near.0, p.1 - near.1, p.2 - near.2].map(|d| (d as i64).pow(2)).iter().sum::<i64>();
     // with space on both sides, or at least room for the frame
     let (mut best, mut tight): (Option<(i64, BlockPos)>, Option<(i64, BlockPos)>) = (None, None);

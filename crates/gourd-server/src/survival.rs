@@ -248,6 +248,8 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     if health(s, target).is_none() {
         return false;
     }
+    let Some(shielded) = crate::bosses::shield(s, target, amount, cause) else { return false };
+    amount = shielded;
     crate::sleep::wake(s, target);
     let b = s.body(target).expect("still alive");
     if cause.is("is_freezing") && in_tag("entity_type", "freeze_hurts_extra_types", b.kind) {
@@ -285,7 +287,7 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
         p.body.meta.set(metadata::PLAYER_DATA_PLAYER_ABSORPTION_ID, |k| k.f32(absorption));
         exhaust(s, target, DAMAGE_TYPES[name_of("damage_type", cause.kind)]["exhaustion"].as_f64().unwrap_or(0.0) as f32);
     }
-    let left = old - (amount - absorbed);
+    let left = crate::bosses::last_stand(s, target, old, old - (amount - absorbed), cause);
     set_health(s, target, left);
     if fresh {
         show_damage(s, target, cause);

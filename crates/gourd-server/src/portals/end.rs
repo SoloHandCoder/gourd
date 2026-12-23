@@ -281,7 +281,7 @@ pub fn throw_eye(s: &mut Server, id: EntityId, hand: i32) {
     }
     let generator = s.generator.clone();
     background(s, move |_, tx| {
-        let _ = tx.send(Found::Stronghold(id, hand, generator.locate("stronghold", from)));
+        let _ = tx.send(Found::Stronghold(id, hand, generator.locate(Dim::Overworld, "#eye_of_ender_located", from, 100)));
     });
 }
 pub(super) fn launch_eye(s: &mut Server, id: EntityId, hand: i32, to: BlockPos) {

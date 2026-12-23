@@ -60,7 +60,7 @@ fn save(e: &Entity) -> Option<Nbt> {
     let b = &e.body;
     let lasting = match &e.kind {
         Kind::Mob(m) => m.dying == 0,
-        Kind::Item(_) | Kind::Xp { .. } | Kind::Vehicle(_) => true,
+        Kind::Item(_) | Kind::Xp { .. } | Kind::Vehicle(_) | Kind::Crystal(_) => true,
         _ => b.nbt.get("id").is_some(),
     };
     if e.removed || !lasting {
@@ -88,6 +88,7 @@ fn save(e: &Entity) -> Option<Nbt> {
             n.set("Age", b.age.min(6000) as i16);
         }
         Kind::Mob(m) => save_mob(b, m, &mut n),
+        Kind::Crystal(c) => c.save(&mut n),
         _ => {}
     }
     Some(n)
@@ -158,6 +159,9 @@ fn save_mob(b: &Body, m: &Mob, n: &mut Nbt) {
             n.set("ignited", m.ignited);
         }
         _ => {}
+    }
+    if let Some(b) = &m.boss {
+        b.save(n);
     }
     if let Some(v) = &m.villager {
         let data = compound! {
@@ -231,6 +235,9 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
         v.offers = o.as_list().iter().filter_map(Offer::from_nbt).collect();
     }
     looks::resize(b, m);
+    if let Some(b) = &mut m.boss {
+        b.load(n);
+    }
     m.health = n.f64("Health").map_or(m.max, |h| (h as f32).min(m.max));
 }
 
@@ -273,6 +280,7 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
             b.meta.set(md::EXPERIENCE_ORB_DATA_VALUE, |p| p.varint(value));
             Kind::Xp { value, count: n.i64("Count").unwrap_or(1).max(1) as i32 }
         }
+        e::END_CRYSTAL => Kind::Crystal(crate::bosses::crystal::Crystal::load(&mut b, n)),
         k if vehicle::is_vehicle(k) => Kind::Vehicle(Vehicle::default()),
         k => match Mob::new(k) {
             Some(mut m) => {

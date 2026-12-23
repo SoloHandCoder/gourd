@@ -202,7 +202,11 @@ impl Server {
             let gone: HashSet<ChunkPos> = self.worlds[i]
                 .chunks
                 .keys()
-                .filter(|c| !views.iter().any(|v| v.0 == dim && in_view(v.1, **c, v.2)) && !(dim == Dim::Overworld && in_view(spawn, **c, 1)) && !held.contains_key(c))
+                .filter(|c| {
+                    !views.iter().any(|v| v.0 == dim && in_view(v.1, **c, v.2))
+                        && !(dim == Dim::Overworld && in_view(spawn, **c, 1))
+                        && !held.contains_key(c)
+                })
                 .copied()
                 .collect();
             if gone.is_empty() {

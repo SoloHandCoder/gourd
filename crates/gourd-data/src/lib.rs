@@ -21,21 +21,39 @@ macro_rules! json {
         });
     };
 }
-json!(/// Every recipe, by id without namespace.
-    RECIPES, "recipes.json");
-json!(/// Every loot table, by path (`blocks/stone`, `entities/zombie`, `chests/...`).
-    LOOT_TABLES, "loot_tables.json");
-json!(/// Default components of every item, by item name.
-    ITEM_COMPONENTS, "items.json");
-json!(/// What dispensers do with items, by the name in the item's `dispense_behavior` component.
-    DISPENSE_BEHAVIORS, "dispense_behaviors.json");
+json!(
+    /// Every recipe, by id without namespace.
+    RECIPES,
+    "recipes.json"
+);
+json!(
+    /// Every loot table, by path (`blocks/stone`, `entities/zombie`, `chests/...`).
+    LOOT_TABLES,
+    "loot_tables.json"
+);
+json!(
+    /// Default components of every item, by item name.
+    ITEM_COMPONENTS,
+    "items.json"
+);
+json!(
+    /// What dispensers do with items, by the name in the item's `dispense_behavior` component.
+    DISPENSE_BEHAVIORS,
+    "dispense_behaviors.json"
+);
 json!(DAMAGE_TYPES, "damage_types.json");
 json!(ENCHANTMENTS, "enchantments.json");
 json!(BIOMES, "biomes.json");
-json!(/// Villager trades: profession -> levels -> [offers to pick, [trades]].
-    TRADES, "trades.json");
-json!(/// Animal variants: registry -> variant -> biome (tag) it spawns in, null for everywhere.
-    VARIANTS, "variants.json");
+json!(
+    /// Villager trades: profession -> levels -> [offers to pick, [trades]].
+    TRADES,
+    "trades.json"
+);
+json!(
+    /// Animal variants: registry -> variant -> biome (tag) it spawns in, null for everywhere.
+    VARIANTS,
+    "variants.json"
+);
 json!(DIMENSION_TYPES, "dimension_types.json");
 json!(REGISTRIES_JSON, "registries.json");
 
