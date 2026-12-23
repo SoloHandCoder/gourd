@@ -43,12 +43,17 @@ impl Server {
             3 | 4 => {
                 let slot = p.inventory.hand_slot(0);
                 let n = if action == 3 { i32::MAX } else { 1 };
-                let mut rest = p.inventory.slots[slot].clone();
+                let before = p.inventory.slots[slot].clone();
+                let mut rest = before.clone();
                 let item = rest.take(n);
                 if item.is_empty() {
                     return;
                 }
                 if !self.allowed(Event::DropItem { player: id, item: item.clone(), cancelled: false }) {
+                    return self.send_inventory(id);
+                }
+                // a plugin may have changed the slot; writing `rest` back would double items
+                if self.players[&id].inventory.slots[slot] != before {
                     return self.send_inventory(id);
                 }
                 self.set_slot(id, slot, rest);

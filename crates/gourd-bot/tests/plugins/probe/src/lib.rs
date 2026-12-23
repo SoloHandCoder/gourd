@@ -68,6 +68,41 @@ fn main(server: &mut Setup) {
     });
     server.service("probe", |n: i64| n);
 
+    // ---- trap: kicks the player in the first event of this kind, and takes what is held ----
+    let trap = shared(String::new());
+    server.command("t trap <event>", move |ctx| {
+        trap.set(ctx.text("event"));
+        ctx.reply("trap set");
+    });
+    let spring = move |event: &str, p: Player| {
+        if trap.get() == event {
+            trap.set(String::new());
+            p.clear_inventory();
+            p.kick("trapped");
+        }
+    };
+    server.on_join(move |e| spring("join", e.player));
+    server.on_quit(move |e| spring("quit", e.player));
+    server.on_chat(move |e| spring("chat", e.player));
+    server.on_command(move |e| spring("command", e.player));
+    server.on_move(move |e| spring("move", e.player));
+    server.on_block_break(move |e| spring("break", e.player));
+    server.on_block_place(move |e| spring("place", e.player));
+    server.on_click_block(move |e| spring("click", e.player));
+    server.on_hit_block(move |e| spring("hit", e.player));
+    server.on_use_item(move |e| spring("use", e.player));
+    server.on_swing(move |e| spring("swing", e.player));
+    server.on_drop_item(move |e| spring("drop", e.player));
+    server.on_inventory_click(move |e| spring("window", e.player));
+    server.on_sneak(move |e| spring("sneak", e.player));
+    server.on_toggle_flight(move |e| spring("fly", e.player));
+    server.on_hotbar_change(move |e| spring("hotbar", e.player));
+    server.on_drop_item(move |e| {
+        if trap.get() == "take" {
+            e.player.clear_inventory();
+        }
+    });
+
     // ---- commands ----
     server.command("t ok [note:text]", |ctx| ctx.reply(format!("ok {}", ctx.text("note"))));
     server.command("t sum <a:int> <b:int>", |ctx| {

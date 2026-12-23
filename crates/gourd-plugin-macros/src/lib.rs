@@ -83,7 +83,8 @@ pub fn plugin(args: TokenStream, item: TokenStream) -> TokenStream {
             #[cfg(target_arch = "wasm32")]
             #[unsafe(no_mangle)]
             extern "C" fn gourd_call(ptr: *mut u8, len: usize) -> u64 {
-                ::gourd_plugin::__rt::entry(&PLUGIN, ptr, len)
+                // SAFETY: only the server calls this, with a buffer from `gourd_alloc`.
+                unsafe { ::gourd_plugin::__rt::entry(&PLUGIN, ptr, len) }
             }
             #[cfg(not(target_arch = "wasm32"))]
             const _: &::gourd_plugin::__rt::Plugin = &PLUGIN;
