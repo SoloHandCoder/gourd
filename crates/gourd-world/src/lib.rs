@@ -61,6 +61,14 @@ pub trait Storage: Send + Sync {
     fn write_file(&self, _path: &str, _data: gourd_protocol::Nbt) -> anyhow::Result<()> {
         Ok(())
     }
+    /// Reads a plain text file, by path inside the world folder.
+    fn read_text(&self, _path: &str) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
+    /// Replaces a plain text file.
+    fn write_text(&self, _path: &str, _text: String) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// Waits until everything is safely on disk.
     fn flush(&self) -> anyhow::Result<()> {
         Ok(())
