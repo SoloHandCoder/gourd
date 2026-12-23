@@ -1,5 +1,7 @@
 //! Connections: everything before the play state happens here, then packets are handed to the game thread.
+use crate::access::User;
 use crate::auth::{self, Profile};
+use crate::commands::Source;
 use crate::config::Config;
 use crate::crypto::{KeyExchange, Stream};
 use anyhow::{Result, bail, ensure};
@@ -30,9 +32,30 @@ const MAX_QUEUED: usize = 64 << 20;
 
 /// What the game thread hears from connections.
 pub enum NetEvent {
-    Join { conn: Conn, profile: Profile, info: ClientInfo },
-    Packet { conn: ConnId, data: Bytes },
-    Leave { conn: ConnId },
+    Join {
+        conn: Conn,
+        profile: Profile,
+        info: ClientInfo,
+    },
+    Packet {
+        conn: ConnId,
+        data: Bytes,
+    },
+    Leave {
+        conn: ConnId,
+    },
+    /// Answer to an account lookup; `line` is the command that needed it.
+    Account {
+        name: String,
+        found: Result<Option<User>>,
+        src: Source,
+        line: String,
+    },
+    /// A command from a remote console and where to send its output.
+    Remote {
+        line: String,
+        reply: tokio::sync::oneshot::Sender<String>,
+    },
 }
 
 /// Sends to one client. Cheap to clone; never blocks.
@@ -105,7 +128,7 @@ pub struct NetShared {
     /// `server-icon.png` as a data URL.
     icon: Option<String>,
     logins: Semaphore,
-    throttle: Mutex<Throttle>,
+    pub(crate) throttle: Mutex<Throttle>,
     next: AtomicU64,
 }
 impl NetShared {
@@ -138,9 +161,9 @@ fn load_icon(path: &std::path::Path) -> Option<String> {
 
 /// Counts new connections per address in windows of 10 seconds.
 #[derive(Default)]
-struct Throttle(HashMap<IpAddr, (Instant, u32)>);
+pub(crate) struct Throttle(HashMap<IpAddr, (Instant, u32)>);
 impl Throttle {
-    fn allow(&mut self, ip: IpAddr, limit: u32, now: Instant) -> bool {
+    pub(crate) fn allow(&mut self, ip: IpAddr, limit: u32, now: Instant) -> bool {
         const WINDOW: Duration = Duration::from_secs(10);
         let ip = match ip.to_canonical() {
             // one customer usually has a whole /64

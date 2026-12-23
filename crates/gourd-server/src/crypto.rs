@@ -78,49 +78,75 @@ impl KeyExchange {
     }
     /// Checks the client's answer and derives everything from it.
     pub fn finish(&self, client_key: &[u8], client: &str, signature: &[u8]) -> Result<Session> {
-        ensure!(client_key.len() == 44 && client_key[..12] == DER_PREFIX, "not an X25519 key");
-        let peer: [u8; 32] = client_key[12..].try_into()?;
-        let shared = self.secret.diffie_hellman(&PublicKey::from(peer));
-        ensure!(shared.was_contributory(), "weak client key");
+        let shared = agree(&self.secret, client_key)?;
+        let d = Derived::new(shared, self.salt, &self.public_key(), client, client_key);
+        // compared through another hash so timing says nothing about where they differ
+        ensure!(hmac(&d.key, &[&d.digest]) == hmac(&d.key, &[signature]), "wrong signature");
+        Ok(Session { server_id: d.server_id, inbound: d.to_server, outbound: d.to_client })
+    }
+}
 
+/// The client's half, for bots: its public key, its signature and the session.
+pub fn answer(server_key: &[u8], salt: i64, client: &str) -> Result<([u8; 44], [u8; 32], Session)> {
+    let own = KeyExchange { secret: StaticSecret::from(rand::random::<[u8; 32]>()), salt };
+    let key = own.public_key();
+    let d = Derived::new(agree(&own.secret, server_key)?, salt, server_key, client, &key);
+    Ok((key, d.digest, Session { server_id: d.server_id, inbound: d.to_client, outbound: d.to_server }))
+}
+
+fn agree(secret: &StaticSecret, peer: &[u8]) -> Result<[u8; 32]> {
+    ensure!(peer.len() == 44 && peer[..12] == DER_PREFIX, "not an X25519 key");
+    let peer: [u8; 32] = peer[12..].try_into()?;
+    let shared = secret.diffie_hellman(&PublicKey::from(peer));
+    ensure!(shared.was_contributory(), "weak key");
+    Ok(shared.to_bytes())
+}
+
+/// Everything both sides compute from the shared secret.
+struct Derived {
+    key: [u8; 32],
+    digest: [u8; 32],
+    server_id: String,
+    to_client: Stream,
+    to_server: Stream,
+}
+impl Derived {
+    fn new(shared: [u8; 32], salt: i64, server_key: &[u8], client: &str, client_key: &[u8]) -> Self {
         // HKDF-SHA256; no output is longer than one block
-        let mut salt = self.salt.to_be_bytes().to_vec();
-        SALT.iter().for_each(|s| salt.extend(s.to_be_bytes()));
-        let prk = hmac(&salt, &[shared.as_bytes()]);
+        let mut full_salt = salt.to_be_bytes().to_vec();
+        SALT.iter().for_each(|s| full_salt.extend(s.to_be_bytes()));
+        let key = hmac(&full_salt, &[&shared]);
         let names = format!("a={SERVER_NAME};b={client}");
         let stream = |label: &str| -> [u8; 16] {
-            let k = hmac(&prk, &[format!("{label};{names};protocol={}", gourd_data::PROTOCOL).as_bytes(), &[1]]);
+            let k = hmac(&key, &[format!("{label};{names};protocol={}", gourd_data::PROTOCOL).as_bytes(), &[1]]);
             k[..16].try_into().unwrap()
         };
-        let sign = |label: &str| hmac(&prk, &[format!("{label};{names}").as_bytes(), &[1]]);
-
-        let own_key = self.public_key();
+        let sign = |label: &str| hmac(&key, &[format!("{label};{names}").as_bytes(), &[1]]);
         let parts: [&[u8]; 13] = [
             &gourd_data::PROTOCOL.to_be_bytes(),
             b"+",
-            &self.salt.to_be_bytes(),
+            &salt.to_be_bytes(),
             b"+",
             &[1], // authentication requested
             b"+",
             SERVER_NAME.as_bytes(),
             b"+",
-            &own_key,
+            server_key,
             b"+",
             client.as_bytes(),
             b"+",
             client_key,
         ];
         let digest = hmac(&sign("verify"), &parts);
-        // compared through another hash so timing says nothing about where they differ
-        ensure!(hmac(&prk, &[&digest]) == hmac(&prk, &[signature]), "wrong signature");
-
         let mut ivs = JavaRandom::new(digest.iter().fold(1i32, |h, b| h.wrapping_mul(31).wrapping_add(*b as i8 as i32)));
         let (to_client, to_server) = (ivs.block(), ivs.block());
-        Ok(Session {
-            server_id: base32hex(&hmac(&sign("authenticate"), &[&own_key, b"+", client_key])[..25]),
-            inbound: Stream::new(stream("b_to_a"), to_server),
-            outbound: Stream::new(stream("a_to_b"), to_client),
-        })
+        Self {
+            key,
+            digest,
+            server_id: base32hex(&hmac(&sign("authenticate"), &[server_key, b"+", client_key])[..25]),
+            to_client: Stream::new(stream("a_to_b"), to_client),
+            to_server: Stream::new(stream("b_to_a"), to_server),
+        }
     }
 }
 impl Default for KeyExchange {

@@ -1,9 +1,9 @@
 //! A headless protocol client for tests, and a helper that runs a server in the background.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use bytes::{Bytes, BytesMut};
 use gourd_data::packet::*;
 use gourd_protocol::{ItemStack, Nbt, Packet, Reader, frame};
-use gourd_server::{Config, Server};
+use gourd_server::{Config, Server, crypto};
 use gourd_world::BlockPos;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -33,6 +33,7 @@ impl TestServer {
             simulation_distance: 3,
             world_dir: String::new(), // empty means nothing is saved
             plugin_dir: String::new(),
+            default_op_level: 4, // bots may use every command
             seed: "1".into(),
             ..Config::default()
         };
@@ -63,6 +64,9 @@ pub struct Bot {
     sock: TcpStream,
     buf: BytesMut,
     compression: Option<usize>,
+    /// Set after logging in to a server in online mode.
+    encryption: Option<crypto::Session>,
+    playing: bool,
     pub entity_id: i32,
     pub pos: [f64; 3],
     seq: i32,
@@ -73,17 +77,50 @@ pub struct Bot {
 impl Bot {
     /// Logs in and waits until the server has placed the player.
     pub fn join(addr: SocketAddr, name: &str) -> Result<Bot> {
+        Self::join_as(addr, name, |_| {})
+    }
+    /// For servers in online mode: `announce` gets the id a real client would send to the session service.
+    pub fn join_as(addr: SocketAddr, name: &str, announce: impl Fn(&str)) -> Result<Bot> {
+        let mut b = Self::connect(addr, 2)?;
+        b.login(name, announce)?;
+        Ok(b)
+    }
+    /// The JSON shown in the server list.
+    pub fn status(addr: SocketAddr) -> Result<String> {
+        let mut b = Self::connect(addr, 1)?;
+        b.send(Packet::new(status_c2s::STATUS_REQUEST));
+        let (_, d) = b.read(Duration::from_secs(5))?;
+        Ok(Reader::new(&d).string(32767)?.to_owned())
+    }
+    fn connect(addr: SocketAddr, next: i32) -> Result<Bot> {
         let sock = TcpStream::connect(addr)?;
         sock.set_nodelay(true)?;
         sock.set_read_timeout(Some(Duration::from_millis(20)))?;
-        let mut b = Bot { sock, buf: BytesMut::new(), compression: None, entity_id: 0, pos: [0.0; 3], seq: 0, log: vec![] };
-        b.send(Packet::new(handshake_c2s::INTENTION).varint(gourd_data::PROTOCOL).string("localhost").u16(addr.port()).varint(2));
+        let mut b =
+            Bot { sock, buf: BytesMut::new(), compression: None, encryption: None, playing: false, entity_id: 0, pos: [0.0; 3], seq: 0, log: vec![] };
+        b.send(Packet::new(handshake_c2s::INTENTION).varint(gourd_data::PROTOCOL).string("localhost").u16(addr.port()).varint(next));
+        Ok(b)
+    }
+    fn login(&mut self, name: &str, announce: impl Fn(&str)) -> Result<()> {
+        let b = self;
         b.send(Packet::new(login_c2s::HELLO).string(name).u128(0));
-        let mut threshold = None;
+        let (mut threshold, mut session) = (None, None);
         loop {
             let (id, d) = b.read(Duration::from_secs(5))?;
             match id {
                 login_s2c::SETUP_COMPRESSION => threshold = Some(Reader::new(&d).varint()? as usize),
+                login_s2c::KEY => {
+                    let mut r = Reader::new(&d);
+                    let (salt, _) = (r.i64()?, r.string(20)?);
+                    let (key, signature, s) = crypto::answer(r.byte_array(128)?, salt, name)?;
+                    announce(&s.server_id);
+                    session = Some(s);
+                    b.send(Packet::new(login_c2s::KEY).byte_array(&key).byte_array(&signature));
+                }
+                login_s2c::APPLY_OPTIONS => {
+                    b.send(Packet::new(login_c2s::OPTIONS_APPLIED));
+                    b.encryption = session.take();
+                }
                 login_s2c::LOGIN_FINISHED => break,
                 login_s2c::LOGIN_DISCONNECT => bail!("refused: {}", Reader::new(&d).string(32767)?),
                 _ => bail!("unexpected login packet {id}"),
@@ -115,16 +152,20 @@ impl Bot {
             }
         }
         b.send(Packet::new(configuration_c2s::FINISH_CONFIGURATION));
+        b.playing = true;
         let d = b.wait(play_s2c::LOGIN)?;
         b.entity_id = Reader::new(&d).i32()?;
         b.wait(play_s2c::PLAYER_POSITION)?;
         b.send(Packet::new(play_c2s::PLAYER_LOADED));
-        Ok(b)
+        Ok(())
     }
 
     pub fn send(&mut self, p: Packet) {
         let mut out = vec![];
         frame::encode(&p.buf, self.compression, &mut out);
+        if let Some(e) = &mut self.encryption {
+            e.outbound.encrypt(&mut out);
+        }
         let _ = self.sock.write_all(&out);
     }
     /// Next packet; answers keep-alives, teleports and chunk batches itself.
@@ -135,7 +176,7 @@ impl Bot {
                 let mut r = Reader::new(&f);
                 let id = r.varint()?;
                 let data = f.slice(f.len() - r.data.len()..);
-                if self.entity_id != 0 || id == play_s2c::PLAYER_POSITION {
+                if self.entity_id != 0 || self.playing && [play_s2c::PLAYER_POSITION, play_s2c::DISCONNECT].contains(&id) {
                     self.react(id, &data)?;
                 }
                 return Ok((id, data));
@@ -144,7 +185,12 @@ impl Bot {
             let mut tmp = [0; 16384];
             match self.sock.read(&mut tmp) {
                 Ok(0) => bail!("server closed the connection"),
-                Ok(n) => self.buf.extend_from_slice(&tmp[..n]),
+                Ok(n) => {
+                    if let Some(e) = &mut self.encryption {
+                        e.inbound.decrypt(&mut tmp[..n]);
+                    }
+                    self.buf.extend_from_slice(&tmp[..n]);
+                }
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
                 Err(e) => return Err(e.into()),
             }
@@ -196,7 +242,14 @@ impl Bot {
     }
     /// Waits for a system or chat message containing `text`.
     pub fn wait_message(&mut self, text: &str) -> Result<()> {
-        self.wait_for(|id, d| (id == play_s2c::SYSTEM_CHAT && format!("{:?}", Nbt::read_network(&mut Reader::new(d))).contains(text)).then_some(()))
+        let mut seen = vec![];
+        let found = self.wait_for(|id, d| {
+            let message = (id == play_s2c::SYSTEM_CHAT).then(|| format!("{:?}", Nbt::read_network(&mut Reader::new(d))))?;
+            let found = message.contains(text);
+            seen.push(message);
+            found.then_some(())
+        });
+        found.with_context(|| format!("no message with '{text}', only {seen:#?}"))
     }
     /// Waits for a single block update at `pos` and returns the new state.
     pub fn wait_block(&mut self, pos: BlockPos) -> Result<u16> {
