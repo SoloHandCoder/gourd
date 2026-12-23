@@ -28,6 +28,10 @@ json!(/// Default components of every item, by item name.
 json!(DAMAGE_TYPES, "damage_types.json");
 json!(ENCHANTMENTS, "enchantments.json");
 json!(BIOMES, "biomes.json");
+json!(/// Villager trades: profession -> levels -> [offers to pick, [trades]].
+    TRADES, "trades.json");
+json!(/// Animal variants: registry -> variant -> biome (tag) it spawns in, null for everywhere.
+    VARIANTS, "variants.json");
 json!(DIMENSION_TYPES, "dimension_types.json");
 json!(REGISTRIES_JSON, "registries.json");
 

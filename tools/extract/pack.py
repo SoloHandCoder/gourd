@@ -62,6 +62,29 @@ save("damage_types.json", tree("damage_type"))
 save("enchantments.json", tree("enchantment"))
 save("biomes.json", tree("worldgen/biome"))
 save("dimension_types.json", tree("dimension_type"))
+
+# Animal variants: {registry: {variant: biome, "#biome tag" or null for no condition}}
+variants = {}
+for r in SYNCED:
+    if r.endswith("_variant") and any("spawn_conditions" in v for v in tree(r).values()):
+        cond = lambda v: next((c["condition"].get("biomes") for c in v["spawn_conditions"] if "condition" in c), None)
+        variants[r] = {n: cond(v) for n, v in tree(r).items()}
+save("variants.json", variants)
+
+# Villager trades: {profession or wandering_trader: [[how many offers, [trades]] per level or set]}
+trade, trade_tags = tree("villager_trade"), tree("tags/villager_trade")
+
+
+def trades(ref):
+    if not ref.startswith("#"):
+        return [trade[strip(ref)]]
+    return [t for v in trade_tags[strip(ref[1:])]["values"] for t in trades(v)]
+
+
+sets = {}
+for path, t in tree("trade_set").items():
+    sets.setdefault(path.split("/")[0], []).append([t["amount"], trades(t["trades"])])
+save("trades.json", sets)
 for f in ("blocks.json", "entities.json", "serializers.json"):
     save(f, json.load(open(os.path.join(ex, f))))
 
