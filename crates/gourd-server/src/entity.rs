@@ -75,6 +75,7 @@ pub struct Body {
     pub living: crate::stats::Living,
     pub vehicle: Option<EntityId>,
     pub passengers: Vec<EntityId>,
+    pub portal: crate::portals::Contact,
     /// Players that currently see this entity.
     pub seen_by: HashSet<EntityId>,
     sent: Sent,
@@ -122,6 +123,7 @@ impl Body {
             living: Default::default(),
             vehicle: None,
             passengers: vec![],
+            portal: Default::default(),
             seen_by: HashSet::new(),
             sent: Sent { pos, ..Default::default() },
         }
@@ -281,6 +283,8 @@ pub enum Kind {
     Mob(Box<crate::mobs::Mob>),
     Falling(crate::blocks::falling::FallingBlock),
     Projectile(Box<crate::projectile::Projectile>),
+    /// Eye of ender on its way.
+    Eye(crate::portals::Eye),
     /// Primed TNT, see `combat::prime_tnt`.
     Tnt {
         fuse: i32,
@@ -377,7 +381,7 @@ impl Server {
         };
         for p in players.values_mut() {
             // the body stays for the falling over animation
-            let hidden = p.dead && p.vitals.death_time > 20;
+            let hidden = p.dead && p.vitals.death_time > 20 || p.credits;
             update(&mut p.body, hidden);
         }
         for w in &mut self.worlds {

@@ -28,6 +28,10 @@ pub struct World {
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
     pub redstone: crate::redstone::Data,
+    /// Nether portal blocks by chunk, also of chunks that were unloaded since. Missing chunks were never looked at.
+    pub portals: HashMap<ChunkPos, Vec<BlockPos>>,
+    /// Chunks to keep loaded until a tick, see `Server::hold_chunks`.
+    pub held: HashMap<ChunkPos, u64>,
 }
 
 impl World {
@@ -47,6 +51,8 @@ impl World {
             sign_editors: HashMap::new(),
             pending: HashSet::new(),
             redstone: Default::default(),
+            portals: HashMap::new(),
+            held: HashMap::new(),
         }
     }
     pub fn chunk_at(&self, (x, _, z): BlockPos) -> Option<&Chunk> {
@@ -90,6 +96,11 @@ impl World {
         if old != state {
             self.changed.insert(p);
             self.updates.count_random(p, self.dim, old, state);
+            let (was, is) = (crate::portals::is_nether_portal(old), crate::portals::is_nether_portal(state));
+            if was != is {
+                let list = self.portals.entry((p.0 >> 4, p.2 >> 4)).or_default();
+                if is { list.push(p) } else { list.retain(|q| *q != p) }
+            }
         }
         old
     }

@@ -188,9 +188,7 @@ pub fn light_portal(s: &mut Server, dim: Dim, p: BlockPos) -> bool {
     let Some((inner, axis)) = portal_frame(s.world(dim), p) else { return false };
     for q in inner {
         // without updates, or the first block would break for lack of the others
-        let new = with(state::NETHER_PORTAL, "axis", axis);
-        let old = s.world_mut(dim).set_raw(q, new);
-        crate::light::block_changed(s, dim, q, old, new);
+        s.set_quietly(dim, q, with(state::NETHER_PORTAL, "axis", axis));
     }
     true
 }

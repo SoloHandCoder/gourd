@@ -122,7 +122,11 @@ impl Server {
                 crate::combat::player_attack(self, id, target);
             }
             c2s::CLIENT_COMMAND => {
-                if r.varint()? == 0 {
+                let p = &self.players[&id];
+                if r.varint()? != 0 {
+                } else if p.credits {
+                    crate::portals::credits_done(self, id);
+                } else {
                     crate::survival::respawn(self, id);
                 }
             }
@@ -142,7 +146,7 @@ impl Server {
 
     fn player_moved(&mut self, id: EntityId, pos: Option<[f64; 3]>, rot: Option<(f32, f32)>, on_ground: bool) -> Result<()> {
         let Some(p) = self.players.get(&id) else { return Ok(()) };
-        if p.teleport.is_some() || p.dead {
+        if p.teleport.is_some() || p.dead || p.credits {
             return Ok(());
         }
         let from = p.body.pos;

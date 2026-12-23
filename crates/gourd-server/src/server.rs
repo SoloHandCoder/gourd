@@ -40,6 +40,7 @@ pub struct Server {
     pub rules: crate::rules::Rules,
     pub timing: Timing,
     pub plugins: crate::plugins::Plugins,
+    pub portals: crate::portals::Portals,
     pub net: Arc<NetShared>,
     /// Set to stop after the current tick. Shared with signal handlers and tests.
     pub stop: Arc<AtomicBool>,
@@ -118,6 +119,7 @@ impl Server {
             rules: crate::rules::Rules { pvp: config.pvp, ..crate::rules::Rules::load(&config) },
             timing: Timing::default(),
             plugins: Default::default(),
+            portals: Default::default(),
             net: net.clone(),
             stop,
             addr,
@@ -206,6 +208,7 @@ impl Server {
         crate::combat::tick(self);
         crate::survival::tick(self);
         crate::containers::tick(self);
+        crate::portals::tick(self);
         crate::plugins::tick(self);
         self.tick_players();
         self.tick_chunks();
@@ -281,6 +284,25 @@ impl Server {
     pub fn level_event(&self, dim: Dim, pos: BlockPos, event: i32, data: i32, except: Option<EntityId>) {
         let p = Packet::new(gourd_data::packet::play_s2c::LEVEL_EVENT).i32(event).pos(pos).i32(data).bool(false);
         self.broadcast_near(dim, [pos.0 as f64, pos.1 as f64, pos.2 as f64], 64.0, p, except);
+    }
+
+    /// A world event everyone on the server hears, such as the death of a dragon.
+    pub fn global_event(&self, dim: Dim, pos: BlockPos, event: i32) {
+        let at = crate::blocks::center(pos);
+        for p in self.players.values() {
+            let from = p.body.pos;
+            let far = crate::entity::distance(from, at);
+            // the client plays it at full volume only when it is close
+            let heard = if p.body.dim != dim {
+                from
+            } else if far < 32.0 {
+                at
+            } else {
+                std::array::from_fn(|i| from[i] + (at[i] - from[i]) / far * 32.0)
+            };
+            let k = Packet::new(gourd_data::packet::play_s2c::LEVEL_EVENT).i32(event).pos(crate::entity::block_pos(heard)).i32(0).bool(true);
+            p.send(k);
+        }
     }
 
     fn tick_time(&mut self) {

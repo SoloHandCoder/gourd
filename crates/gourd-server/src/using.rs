@@ -95,6 +95,7 @@ pub fn start(s: &mut Server, id: EntityId, hand: i32) {
             }
             return;
         }
+        item::ENDER_EYE => return crate::portals::throw_eye(s, id, hand),
         item::FISHING_ROD => return crate::projectile::use_fishing_rod(s, id, hand),
         item::FIREWORK_ROCKET => {
             if p.vitals.gliding.is_some() {

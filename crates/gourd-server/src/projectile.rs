@@ -457,9 +457,13 @@ fn burst(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile, pos: Vec3) -> b
             }
         }
         entity::ENDER_PEARL => {
-            if let Some(o) = p.owner.filter(|o| s.players.get(o).is_some_and(|o| o.body.dim == dim && !o.dead)) {
+            if let Some(o) = p.owner.filter(|o| s.players.get(o).is_some_and(|o| !o.dead && !o.credits)) {
                 crate::sleep::wake(s, o);
-                s.move_entity(o, pos);
+                if s.players[&o].body.dim == dim {
+                    s.move_entity(o, pos);
+                } else {
+                    s.change_dim(o, dim, pos);
+                }
                 hurt(s, o, 5.0, Cause::new(damage_type::ENDER_PEARL));
                 s.sound(dim, pos, sound::ENTITY_PLAYER_TELEPORT, 7, 1.0, 1.0, None);
             }

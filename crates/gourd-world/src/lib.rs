@@ -46,6 +46,10 @@ pub trait Generator: Send + Sync {
     fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk;
     /// Where new players appear in the overworld.
     fn spawn(&self) -> BlockPos;
+    /// The nearest structure of a kind such as `stronghold`, if there is one. May take a while.
+    fn locate(&self, _name: &str, _from: BlockPos) -> Option<BlockPos> {
+        None
+    }
 }
 
 /// Loads and saves chunks. Called from worker threads.

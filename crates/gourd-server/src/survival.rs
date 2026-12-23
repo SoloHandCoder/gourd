@@ -992,15 +992,25 @@ pub fn player_command(s: &mut Server, id: EntityId, action: i32) {
     }
 }
 
+/// Where a player comes back to life, and whether their own spawn point is unusable.
+pub fn respawn_point(s: &mut Server, id: EntityId) -> (Dim, Vec3, bool) {
+    let own = s.players.get(&id).and_then(|p| p.vitals.respawn);
+    if let Some(r) = own
+        && let Some(at) = crate::sleep::respawn_place(s, r)
+    {
+        return (r.dim, at, false);
+    }
+    let (x, y, z) = s.spawn;
+    (Dim::Overworld, [x as f64 + 0.5, y as f64, z as f64 + 0.5], own.is_some())
+}
+
 /// The respawn button.
 pub fn respawn(s: &mut Server, id: EntityId) {
     let Some(p) = s.players.get(&id).filter(|p| p.dead) else { return };
     let point = p.vitals.respawn;
-    let at = point.and_then(|r| Some((r.dim, crate::sleep::respawn_place(s, r)?)));
-    let (x, y, z) = s.spawn;
-    let (dim, pos) = at.unwrap_or((Dim::Overworld, [x as f64 + 0.5, y as f64, z as f64 + 0.5]));
+    let (dim, pos, missing) = respawn_point(s, id);
     let p = s.players.get_mut(&id).unwrap();
-    p.vitals = Vitals { respawn: at.and(point), ..Default::default() };
+    p.vitals = Vitals { respawn: point.filter(|_| !missing), ..Default::default() };
     p.dead = false;
     p.sprinting = false;
     p.sneaking = false;
@@ -1014,7 +1024,7 @@ pub fn respawn(s: &mut Server, id: EntityId) {
     p.body.pos = pos;
     let health = max_health(&p.body);
     p.body.living.hurt_time = 0;
-    if point.is_some() && at.is_none() {
+    if missing {
         p.send(Packet::new(s2c::GAME_EVENT).u8(0).f32(0.0));
     }
     set_health(s, id, health);

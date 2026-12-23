@@ -29,6 +29,7 @@ pub mod play;
 pub mod player;
 pub mod playerdata;
 pub mod plugins;
+pub mod portals;
 pub mod projectile;
 pub mod rcon;
 pub mod redstone;
