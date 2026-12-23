@@ -373,6 +373,7 @@ pub fn fire(s: &mut Server, e: &mut Event) {
             return notify(s, (*menu >> 32) as PluginId, encode(&call));
         }
         Event::MenuClose { player, menu } => {
+            ui::menu_closed(s, *player, *menu);
             let Some(p) = api::entity_ref(s, *player) else { return };
             return notify(s, (*menu >> 32) as PluginId, encode(&Call::MenuClosed { player: p, id: *menu as u32 }));
         }

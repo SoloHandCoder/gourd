@@ -235,15 +235,16 @@ pub fn left(s: &mut Server, id: EntityId) {
 
 // ---- menus ----
 
-pub fn menu_opened(s: &mut Server, _plugin: PluginId, player: EntityId, menu: u64) {
+pub fn menu_opened(s: &mut Server, player: EntityId, menu: u64) {
     s.plugins.ui.menus.insert(player, menu);
 }
 pub fn close_menu(s: &mut Server, player: EntityId) {
     s.plugins.ui.menus.remove(&player);
     crate::containers::close(s, player);
-    if let Some(p) = s.players.get(&player) {
-        // whatever is open, by its window id; the client closes any
-        p.send(Packet::new(s2c::CONTAINER_CLOSE).varint(0));
+}
+pub fn menu_closed(s: &mut Server, player: EntityId, menu: u64) {
+    if s.plugins.ui.menus.get(&player) == Some(&menu) {
+        s.plugins.ui.menus.remove(&player);
     }
 }
 

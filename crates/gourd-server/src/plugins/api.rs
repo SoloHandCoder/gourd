@@ -221,14 +221,14 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             if let Some(p) = player_id(s, player) {
                 let menu = Plugins::global_id(plugin, id);
                 crate::containers::open_custom(s, p, text::parse(&title), rows.clamp(1, 6), items, menu);
-                ui::menu_opened(s, plugin, p, menu);
+                ui::menu_opened(s, p, menu);
             }
             ok(())
         }
         Request::SetMenuSlot(player, slot, i) => {
             let i = item::from_data(&i)?;
             if let Some(p) = player_id(s, player) {
-                crate::containers::set_custom_slot(s, p, slot, i);
+                crate::containers::set_custom_slot(s, p, slot as usize, i);
             }
             ok(())
         }
