@@ -3,7 +3,7 @@ use crate::entity::{EntityId, Vec3};
 use crate::server::Server;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_protocol::Packet;
-use gourd_world::BlockPos;
+use gourd_world::{BlockPos, Dim};
 
 #[derive(Clone, Debug)]
 pub struct Vitals {
@@ -15,10 +15,12 @@ pub struct Vitals {
     /// Progress to the next level, 0-1.
     pub xp_progress: f32,
     pub xp_total: i32,
+    /// Bed to respawn at (its head).
+    pub respawn: Option<(Dim, BlockPos)>,
 }
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: 20.0, food: 20, saturation: 5.0, exhaustion: 0.0, xp_level: 0, xp_progress: 0.0, xp_total: 0 }
+        Self { health: 20.0, food: 20, saturation: 5.0, exhaustion: 0.0, xp_level: 0, xp_progress: 0.0, xp_total: 0, respawn: None }
     }
 }
 

@@ -32,6 +32,12 @@ pub struct Server {
     pub generator: Arc<dyn Generator>,
     pub storage: Arc<dyn Storage>,
     pub commands: crate::commands::Commands,
+    /// Collects what commands print to the console, see `run_captured`.
+    pub(crate) captured: std::cell::RefCell<Option<String>>,
+    /// Operators, bans, whitelist.
+    pub access: crate::access::Access,
+    pub rules: crate::rules::Rules,
+    pub timing: Timing,
     pub plugins: crate::plugins::Plugins,
     pub net: Arc<NetShared>,
     /// Set to stop after the current tick. Shared with signal handlers and tests.
@@ -42,6 +48,28 @@ pub struct Server {
     net_rx: tokio::sync::mpsc::UnboundedReceiver<NetEvent>,
     console: mpsc::Receiver<String>,
     _runtime: tokio::runtime::Runtime,
+}
+
+/// How long recent ticks took.
+#[derive(Default)]
+pub struct Timing(std::collections::VecDeque<(Instant, Duration)>);
+impl Timing {
+    fn record(&mut self, start: Instant, busy: Duration) {
+        self.0.push_back((start, busy));
+        if self.0.len() > 200 {
+            self.0.pop_front();
+        }
+    }
+    /// Ticks per second over the last 10 seconds, at most 20.
+    pub fn tps(&self) -> f64 {
+        let (Some(a), Some(b)) = (self.0.front(), self.0.back()) else { return 20.0 };
+        let span = (b.0 - a.0).as_secs_f64();
+        if span > 0.0 { ((self.0.len() - 1) as f64 / span).min(20.0) } else { 20.0 }
+    }
+    /// Average milliseconds of work per tick.
+    pub fn mean_ms(&self) -> f64 {
+        self.0.iter().map(|t| t.1.as_secs_f64() * 1000.0).sum::<f64>() / self.0.len().max(1) as f64
+    }
 }
 
 impl Server {
@@ -83,6 +111,10 @@ impl Server {
             generator: level.generator,
             storage: level.storage,
             commands: Default::default(),
+            captured: Default::default(),
+            access: crate::access::Access::load(&config),
+            rules: crate::rules::Rules { pvp: config.pvp, ..crate::rules::Rules::load(&config) },
+            timing: Timing::default(),
             plugins: Default::default(),
             net: net.clone(),
             stop,
@@ -99,6 +131,11 @@ impl Server {
         crate::plugins::load_all(&mut server);
         let (x, _, z) = server.spawn;
         server.load_chunk_now(Dim::Overworld, (x >> 4, z >> 4));
+        if !server.config.rcon_password.is_empty() {
+            let listener = server._runtime.block_on(tokio::net::TcpListener::bind(&server.config.rcon_address))?;
+            tracing::info!("Remote console listening on {}", listener.local_addr()?);
+            server._runtime.spawn(crate::rcon::listen(listener, net.clone()));
+        }
         server._runtime.spawn(crate::net::listen(listener, net));
         tracing::info!("Gourd for Minecraft {} listening on {addr}", gourd_data::VERSION);
         Ok(server)
@@ -108,9 +145,11 @@ impl Server {
     pub fn run(mut self) {
         let mut next = Instant::now();
         while !self.stop.load(Ordering::Relaxed) {
+            let start = Instant::now();
             self.tick();
             next += TICK;
             let now = Instant::now();
+            self.timing.record(start, now - start);
             if next > now {
                 std::thread::sleep(next - now);
             } else if now - next > Duration::from_secs(2) {
@@ -129,6 +168,17 @@ impl Server {
                     if let Some(id) = self.conns.get(&conn).copied() {
                         self.leave(id);
                     }
+                }
+                NetEvent::Account { name, found, src, line } => match found {
+                    Ok(user) => {
+                        self.access.known.insert(name.to_lowercase(), user);
+                        crate::commands::run(self, src, &line);
+                    }
+                    Err(e) => self.reply(src, Text::plain(format!("Could not look up {name}: {e:#}")).color("red")),
+                },
+                NetEvent::Remote { line, reply } => {
+                    tracing::info!("Remote console ran /{line}");
+                    let _ = reply.send(self.run_captured(line.trim().trim_start_matches('/')));
                 }
                 NetEvent::Packet { conn, data } => {
                     if let Some(id) = self.conns.get(&conn).copied()
@@ -231,7 +281,7 @@ impl Server {
     }
 
     fn tick_time(&mut self) {
-        self.day_time += 1;
+        self.day_time += self.rules.advance_time as u64;
         if self.tick % 20 == 0 {
             self.broadcast(self.time_packet());
         }
@@ -245,6 +295,9 @@ impl Server {
             .varint(clock as i32)
             .varlong(self.day_time as i64)
             .f32(0.0)
-            .f32(1.0)
+            .f32(self.rules.advance_time as i32 as f32) // speed
+    }
+    pub fn spawn_packet(&self) -> Packet {
+        Packet::new(gourd_data::packet::play_s2c::SET_DEFAULT_SPAWN_POSITION).string("minecraft:overworld").pos(self.spawn).f32(0.0).f32(0.0)
     }
 }
