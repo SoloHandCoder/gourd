@@ -292,7 +292,8 @@ fn trees() {
         }
         let sapling = s.block(D, (1, 64, 1));
         assert!((0..20).any(|_| super::trees::grow(&mut s, D, (1, 64, 1), sapling)), "{kind}");
-        expect(&s, (0, 68, 0), &format!("{kind}_log"));
+        // higher up the trunk may lean
+        expect(&s, (0, 65, 0), &format!("{kind}_log"));
     }
     for (plant, ground, part) in [
         ("mangrove_propagule", "mud", "mangrove"),
