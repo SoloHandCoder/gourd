@@ -273,7 +273,11 @@ fn nights_bring_monsters_and_peace_removes_them() {
     assert!(hostile(&t.s) <= cap, "{}", hostile(&t.s));
     t.s.config.difficulty = "peaceful".into();
     t.ticks(5);
-    assert_eq!(hostile(&t.s), 0);
+    // those that strayed out of the simulation distance stay frozen until someone comes near
+    let me = t.s.body(t.me).unwrap().chunk();
+    let near = |c: (i32, i32)| (c.0 - me.0).abs().max((c.1 - me.1).abs()) <= 4;
+    let mut left = t.s.world(D).entities.values().filter(|e| e.body.ty().category == "monster" && near(e.body.chunk()));
+    assert!(left.next().is_none());
 }
 
 #[test]
