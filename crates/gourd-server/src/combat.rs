@@ -269,9 +269,9 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
             prime_tnt(s, dim, p, rand::random_range(10..30), cause.attacker);
             continue;
         }
-        let ctx = crate::loot::Context { block: state, explosion: (!tnt).then_some(power), ..Default::default() };
-        let mut dropped = if b.loot.is_empty() { vec![] } else { crate::loot::roll(b.loot, ctx) };
-        dropped.iter_mut().for_each(|i| crate::containers::keep_contents(s, dim, p, i));
+        let ctx =
+            crate::loot::Context { block: state, explosion: (!tnt).then_some(power), data: crate::devices::entity(s, dim, p), ..Default::default() };
+        let dropped = if b.loot.is_empty() { vec![] } else { crate::loot::roll(b.loot, ctx) };
         s.set_block(dim, p, 0);
         for mut i in dropped {
             // few big stacks instead of hundreds of single items

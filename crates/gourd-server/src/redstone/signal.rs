@@ -177,6 +177,7 @@ fn emitted(w: &World, p: BlockPos, s: State, dir: usize, wires: bool) -> u8 {
         Kind::WallTorch if dir == f.facing as usize => 0,
         Kind::Repeater | Kind::Observer | Kind::Comparator if dir != f.facing as usize => 0,
         Kind::Comparator if f.power > 0 => comparator_output(w, p),
+        Kind::Source if f.power > 0 && info(s).block == block::JUKEBOX && !block_entity(w, p).is_some_and(crate::devices::jukebox::playing) => 0,
         Kind::TrappedChest => w.redstone.viewers.get(&p).map_or(0, |n| (*n).min(15) as u8),
         _ => f.power,
     }
@@ -258,7 +259,8 @@ pub fn analog(w: &World, p: BlockPos, s: State, side: usize) -> u8 {
         }
         "CommandBlock" => be.and_then(|b| b.nbt.i64("SuccessCount")).unwrap_or(0).clamp(0, 15) as i32,
         "ChiseledBookShelfBlock" => be.and_then(|b| b.nbt.i64("last_interacted_slot")).unwrap_or(-1).clamp(-1, 5) as i32 + 1,
-        "LecternBlock" => prop_on(s, "has_book") as i32,
+        "LecternBlock" if prop_on(s, "has_book") => be.map_or(0, crate::containers::lectern_output),
+        "LecternBlock" => 0,
         "ShelfBlock" if side == opposite(facts(s).facing as usize) => (filled(0) | filled(1) << 1 | filled(2) << 2) as i32,
         "ShelfBlock" | "CreakingHeartBlock" | "DetectorRailBlock" | "SculkSensorBlock" | "CalibratedSculkSensorBlock" => 0,
         "CrafterBlock" => {
@@ -268,7 +270,7 @@ pub fn analog(w: &World, p: BlockPos, s: State, side: usize) -> u8 {
             };
             (0..9).map(|i| filled(i) as i32).sum::<i32>() + off
         }
-        "JukeboxBlock" => be.and_then(|b| b.items.first()).map_or(0, |i| disc(i.name())),
+        "JukeboxBlock" => be.map_or(0, crate::devices::jukebox::output),
         "ChestBlock" | "TrappedChestBlock" | "CopperChestBlock" => {
             let halves = chest_halves(w, p, s);
             // a half that was never opened may have no slots yet; count it as empty
@@ -284,24 +286,4 @@ pub fn analog(w: &World, p: BlockPos, s: State, side: usize) -> u8 {
         _ => be.map_or(0, |b| fullness(b.items.iter()) as i32),
     };
     n.clamp(0, 15) as u8
-}
-fn disc(name: &str) -> i32 {
-    match name.strip_prefix("music_disc_").unwrap_or("") {
-        "13" => 1,
-        "cat" => 2,
-        "blocks" => 3,
-        "chirp" => 4,
-        "far" => 5,
-        "mall" => 6,
-        "mellohi" | "flurry" => 7,
-        "stal" | "bounce" => 8,
-        "strad" | "lava_chicken" => 9,
-        "ward" | "tears" => 10,
-        "11" | "creator_music_box" => 11,
-        "wait" | "creator" => 12,
-        "pigstep" | "precipice" => 13,
-        "otherside" | "relic" => 14,
-        "5" => 15,
-        _ => 0,
-    }
 }

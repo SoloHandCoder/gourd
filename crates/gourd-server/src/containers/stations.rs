@@ -27,6 +27,12 @@ pub enum Kind {
     Cartography,
     Crafter,
     Lectern,
+    Beacon,
+    // these have no window
+    Jukebox,
+    Bookshelf,
+    Shelf,
+    Pot,
     /// A plugin's menu.
     Custom,
 }
@@ -49,10 +55,23 @@ pub struct Station {
     pub offers: [Offer; 3],
     /// Crafter slots switched off, as bits.
     pub disabled: u16,
+    /// The jukebox a chest stands on.
+    pub playlist: Option<gourd_world::BlockPos>,
 }
 impl Default for Station {
     fn default() -> Self {
-        Self { selected: -1, name: None, cost: 0, units: 0, only_renaming: false, seed: 0, shelves: 0, offers: Default::default(), disabled: 0 }
+        Self {
+            selected: -1,
+            name: None,
+            cost: 0,
+            units: 0,
+            only_renaming: false,
+            seed: 0,
+            shelves: 0,
+            offers: Default::default(),
+            disabled: 0,
+            playlist: None,
+        }
     }
 }
 
@@ -88,7 +107,7 @@ impl Kind {
             Kind::Anvil | Kind::Grindstone | Kind::Cartography => 3,
             Kind::Smithing | Kind::Loom => 4,
             Kind::Stonecutter | Kind::Enchanting => 2,
-            Kind::Crafter => 1,
+            Kind::Crafter | Kind::Beacon => 1,
             _ => 0,
         }
     }
@@ -110,13 +129,16 @@ impl Kind {
             (Kind::Loom, _) => s.has(component::PROVIDES_BANNER_PATTERNS),
             (Kind::Cartography, 0) => s.has(component::MAP_ID),
             (Kind::Cartography, _) => [item::PAPER, item::MAP, item::GLASS_PANE].contains(&id),
+            (Kind::Beacon, _) => crate::devices::beacon::accepts(s),
+            (Kind::Jukebox, _) => crate::devices::jukebox::is_disc(s),
+            (Kind::Bookshelf, _) => in_tag("item", "bookshelf_books", id),
             (Kind::Crafter, _) => st.disabled >> i & 1 == 0,
             _ => true,
         }
     }
     pub fn limit(self, i: usize, s: &ItemStack) -> i32 {
         match (self, i) {
-            (Kind::Brewing, 0..=2) | (Kind::Enchanting, 0) => 1,
+            (Kind::Brewing, 0..=2) | (Kind::Enchanting, 0) | (Kind::Beacon | Kind::Jukebox | Kind::Bookshelf, _) => 1,
             (Kind::Furnace(_), 1) if s.id == item::BUCKET => 1,
             _ => 99,
         }

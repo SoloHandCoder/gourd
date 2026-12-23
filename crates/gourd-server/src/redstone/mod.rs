@@ -142,6 +142,8 @@ fn run_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {
         }
         Kind::Target | Kind::LightningRod => {}
         Kind::Dispenser => dispense::dispense(s, dim, p, st),
+        Kind::Crafter => crate::devices::crafter::craft(s, dim, p, st),
+        Kind::Lectern => unturn(s, dim, p, st),
         _ => return false,
     }
     true
@@ -209,6 +211,23 @@ pub fn container_changed(s: &mut Server, dim: Dim, p: BlockPos) {
             queue(s, dim, vec![q], block::AIR);
         }
     }
+}
+/// A block without states for it gives more or less power than before.
+pub fn power_changed(s: &mut Server, dim: Dim, p: BlockPos) {
+    let from = info(s.block(dim, p)).block;
+    around(s, dim, p, from, None);
+}
+/// Someone turned a page: a short pulse.
+pub fn page_turned(s: &mut Server, dim: Dim, p: BlockPos) {
+    let st = s.block(dim, p);
+    s.set_block(dim, p, set(st, "powered", true));
+    around(s, dim, offset(p, DOWN), info(st).block, None);
+    schedule(s, dim, p, 2, 0);
+    s.level_event(dim, p, 1043, 0, None);
+}
+fn unturn(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
+    s.set_block(dim, p, set(st, "powered", false));
+    around(s, dim, offset(p, DOWN), info(st).block, None);
 }
 /// How many players have a trapped chest open.
 pub fn chest_viewers(s: &mut Server, dim: Dim, p: BlockPos, viewers: usize) {
@@ -486,7 +505,11 @@ fn neighbor_changed(s: &mut Server, dim: Dim, p: BlockPos, from: u16) {
         Kind::Crafter => {
             let on = powered(w, p);
             if on != has("triggered") {
-                quiet(s, dim, p, set(st, "triggered", on));
+                if on {
+                    schedule(s, dim, p, 4, 0);
+                }
+                let crafting = on && has("crafting");
+                quiet(s, dim, p, set(set(st, "triggered", on), "crafting", crafting));
             }
         }
         Kind::Hopper => {

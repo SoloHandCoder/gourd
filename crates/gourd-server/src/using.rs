@@ -103,6 +103,7 @@ pub fn start(s: &mut Server, id: EntityId, hand: i32) {
             }
             return;
         }
+        _ if crate::devices::tools::start(s, id, hand, &i) => return,
         _ => {}
     }
     // kind, speed, extra pitch, sound
@@ -139,7 +140,7 @@ pub fn start(s: &mut Server, id: EntityId, hand: i32) {
     }
 }
 
-fn hold(s: &mut Server, id: EntityId, hand: i32, item: u16, done: Option<u32>) {
+pub fn hold(s: &mut Server, id: EntityId, hand: i32, item: u16, done: Option<u32>) {
     if let Some(p) = s.players.get_mut(&id) {
         p.vitals.using = Some(Using { hand, item, ticks: 0, done });
         p.body.meta.set(metadata::LIVING_ENTITY_DATA_LIVING_ENTITY_FLAGS, |m| m.u8(1 | (hand as u8) << 1));
@@ -148,9 +149,12 @@ fn hold(s: &mut Server, id: EntityId, hand: i32, item: u16, done: Option<u32>) {
 /// Stops using without any effect.
 pub fn stop(s: &mut Server, id: EntityId) {
     if let Some(p) = s.players.get_mut(&id)
-        && p.vitals.using.take().is_some()
+        && let Some(u) = p.vitals.using.take()
     {
         p.body.meta.set(metadata::LIVING_ENTITY_DATA_LIVING_ENTITY_FLAGS, |m| m.u8(0));
+        if u.item == item::SPYGLASS {
+            play(s, id, sound::ITEM_SPYGLASS_STOP_USING, 1.0, 1.0);
+        }
     }
 }
 
@@ -169,6 +173,8 @@ pub fn tick(s: &mut Server, id: EntityId) {
             stop(s, id);
         } else if u.done.is_some_and(|d| u.ticks >= d) {
             finish(s, id, u.hand);
+        } else {
+            crate::devices::tools::tick(s, id, u);
         }
     }
     tick_gliding(s, id);
@@ -361,7 +367,7 @@ fn fire_crossbow(s: &mut Server, id: EntityId, hand: i32, i: &ItemStack, (n, arr
     s.wear_equipment(id, hand as usize, 1);
 }
 
-fn wet(s: &Server, id: EntityId) -> bool {
+pub(crate) fn wet(s: &Server, id: EntityId) -> bool {
     s.body(id).is_some_and(|b| {
         let feet = b.block_pos();
         gourd_data::info(s.block(b.dim, feet)).fluid_kind() == 1 || s.rains_on(b.dim, crate::entity::block_pos(b.eye()))

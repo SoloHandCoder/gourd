@@ -205,6 +205,7 @@ impl Server {
         crate::mobs::tick(self);
         crate::combat::tick(self);
         crate::survival::tick(self);
+        crate::devices::tick(self);
         crate::containers::tick(self);
         crate::plugins::tick(self);
         self.tick_players();

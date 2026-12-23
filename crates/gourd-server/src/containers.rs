@@ -9,7 +9,7 @@ mod machines;
 mod recipe_book;
 mod stations;
 
-pub use click::armour_slot;
+pub use click::{armour_slot, take_from_bundle};
 use machines::tick_machines;
 pub use machines::{chunk_loaded, insert};
 pub use stations::Kind;
@@ -83,6 +83,8 @@ fn same(a: &ItemStack, b: &ItemStack) -> bool {
 
 // Containers in the world.
 
+/// Window type of blocks that hold items but have no window.
+const NO_MENU: u16 = u16::MAX;
 /// Kind, window type, title and number of stored items of a block.
 fn window(state: State) -> Option<(Kind, u16, &'static str, usize)> {
     let class = gourd_data::block_of(state).class;
@@ -110,6 +112,11 @@ fn window(state: State) -> Option<(Kind, u16, &'static str, usize)> {
         "CartographyTableBlock" => (Kind::Cartography, menu::CARTOGRAPHY_TABLE, "container.cartography_table", 0),
         "CrafterBlock" => (Kind::Crafter, menu::CRAFTER_3X3, "container.crafter", 9),
         "LecternBlock" => (Kind::Lectern, menu::LECTERN, "container.lectern", 1),
+        "BeaconBlock" => (Kind::Beacon, menu::BEACON, "container.beacon", 0),
+        "JukeboxBlock" => (Kind::Jukebox, NO_MENU, "", 1),
+        "ChiseledBookShelfBlock" => (Kind::Bookshelf, NO_MENU, "", 6),
+        "ShelfBlock" => (Kind::Shelf, NO_MENU, "", 3),
+        "DecoratedPotBlock" => (Kind::Pot, NO_MENU, "", 1),
         _ => return None,
     })
 }
@@ -121,16 +128,11 @@ fn is_chest(state: State) -> bool {
 pub fn block_entity(s: &mut Server, dim: Dim, pos: BlockPos) -> Option<&mut BlockEntity> {
     let state = s.block(dim, pos);
     let (.., size) = window(state).filter(|w| w.3 > 0)?;
-    let name = gourd_data::block_of(state).name;
-    let kind = match name {
-        n if n.ends_with("shulker_box") => "shulker_box",
-        n if n.ends_with("copper_chest") => "chest",
-        n => n,
-    };
+    let kind = gourd_data::block_entity_of(state)?;
     let c = s.world_mut(dim).chunk_at_mut(pos)?;
     let missing = !c.block_entities.contains_key(&pos);
     c.dirty |= missing;
-    let be = c.block_entities.entry(pos).or_insert_with(|| BlockEntity::new(id_of("block_entity_type", kind).unwrap_or(0), size));
+    let be = c.block_entities.entry(pos).or_insert_with(|| BlockEntity::new(kind, size));
     be.items.resize(size.max(be.items.len()), ItemStack::EMPTY);
     if missing {
         machines::watch(s, dim, pos, state);
@@ -188,7 +190,12 @@ pub fn set_item(s: &mut Server, dim: Dim, (pos, i): (BlockPos, usize), item: Ite
     }
     be.items[i] = if item.is_empty() { ItemStack::EMPTY } else { item };
     c.dirty = true;
+    crate::devices::slot_changed(s, dim, pos, i);
     crate::redstone::container_changed(s, dim, pos);
+}
+/// Does the block at a position hold items?
+pub fn is_storage(s: &Server, dim: Dim, pos: BlockPos) -> bool {
+    window(s.block(dim, pos)).is_some_and(|w| w.3 > 0)
 }
 /// Comparator strength of the container at a position, `None` if it is none.
 pub fn signal(s: &mut Server, dim: Dim, pos: BlockPos) -> Option<u8> {
@@ -248,35 +255,17 @@ pub fn same_container(old: State, new: State) -> bool {
     [old, new].iter().all(|s| gourd_data::block_of(*s).class.contains("CopperChest"))
 }
 
-/// Copies what a container item remembers (contents, name) from the block at `pos` onto its drop.
-pub fn keep_contents(s: &Server, dim: Dim, pos: BlockPos, item: &mut ItemStack) {
-    let Some(be) = s.world(dim).chunk_at(pos).and_then(|c| c.block_entities.get(&pos)) else { return };
-    if in_tag("item", "shulker_boxes", item.id) && be.items.iter().any(|i| !i.is_empty()) {
-        item.set_contents(&be.items);
-    }
-    if let Some(name) = be.nbt.get("CustomName") {
-        item.set_data(component::CUSTOM_NAME, name.clone());
-    }
-}
-/// After a container was placed from an item: the reverse of [`keep_contents`].
-pub fn placed(s: &mut Server, dim: Dim, pos: BlockPos, item: &ItemStack) {
-    let (contents, name) = (item.contents(), item.data(component::CUSTOM_NAME));
-    let Some(be) = block_entity(s, dim, pos) else { return };
-    if in_tag("item", "shulker_boxes", item.id) {
-        for (to, from) in be.items.iter_mut().zip(contents) {
-            *to = from;
-        }
-    }
-    if let Some(n) = name {
-        be.nbt.set("CustomName", n);
-    }
-}
-/// Creative players get filled shulker boxes back, other blocks drop nothing for them.
+/// Creative players get filled shulker boxes and inhabited bee hives back, other blocks drop nothing for them.
 pub fn creative_break(s: &mut Server, dim: Dim, pos: BlockPos, state: State) {
     let b = gourd_data::block_of(state);
     let mut item = ItemStack::new(b.item, 1);
-    keep_contents(s, dim, pos, &mut item);
-    if b.class == "ShulkerBoxBlock" && item.has(component::CONTAINER) && !item.contents().is_empty() {
+    crate::devices::picked(s, dim, pos, &mut item);
+    let special = match b.class {
+        "ShulkerBoxBlock" => !item.contents().is_empty(),
+        "BeehiveBlock" => item.component(component::BEES).is_some(),
+        _ => false,
+    };
+    if special {
         s.drop_item(dim, center(pos), [0.0, 0.1, 0.0], item, 10);
     }
 }
@@ -286,7 +275,7 @@ pub fn creative_break(s: &mut Server, dim: Dim, pos: BlockPos, state: State) {
 /// Opens the window of a block, if it has one.
 pub fn open_block(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos) -> bool {
     let state = s.block(dim, pos);
-    let Some((kind, mut ty, title, size)) = window(state) else { return false };
+    let Some((kind, mut ty, title, size)) = window(state).filter(|w| w.1 != NO_MENU) else { return false };
     let (above, class) = (s.block(dim, offset(pos, 1)), gourd_data::block_of(state).class);
     let blocked = |s: &Server, p: BlockPos| info(s.block(dim, offset(p, 1))).is(flag::REDSTONE_CONDUCTOR);
     let Some(p) = s.players.get(&id) else { return true };
@@ -303,7 +292,12 @@ pub fn open_block(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos) -> bool
             Source::EnderChest
         }
         "LecternBlock" if !prop_on(state, "has_book") => return place_book(s, id, dim, pos, state),
-        _ if size == 0 => Source::Loose,
+        _ if size == 0 => {
+            if let Some(name) = crate::devices::entity(s, dim, pos).and_then(|b| b.nbt.get("CustomName")) {
+                title = name.clone();
+            }
+            Source::Loose
+        }
         _ => {
             let halves = halves(s, dim, pos);
             if is_chest(state) && halves.iter().any(|p| blocked(s, *p)) {
@@ -328,6 +322,10 @@ pub fn open_block(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos) -> bool
     let mut station = Station { seed: s.players[&id].enchant_seed, ..Default::default() };
     if kind == Kind::Crafter {
         station.disabled = disabled_slots(s, dim, pos);
+    }
+    let below = offset(pos, 0);
+    if ty == menu::GENERIC_9X3 && block_in_tag(state, "jukebox_containers") && info(s.block(dim, below)).block == block::JUKEBOX {
+        (ty, station.playlist) = (menu::JUKEBOX, Some(below));
     }
     open(s, id, kind, ty, title, (dim, pos), source, station, vec![ItemStack::EMPTY; kind.loose()], 0);
     true
@@ -404,9 +402,17 @@ fn finish(s: &mut Server, id: EntityId) {
     if let Some(m) = p.menu.take()
         && m.kind.loose() > 0
     {
+        if m.kind == Kind::Beacon {
+            // payments are thrown out
+            m.items.into_iter().for_each(|i| s.drop_from_player(id, i));
+            return hand_back(s, id, loose);
+        }
         let result = m.kind.result();
         loose.extend(m.items.into_iter().enumerate().filter(|(i, _)| m.kind != Kind::Crafter && Some(*i) != result).map(|i| i.1));
     }
+    hand_back(s, id, loose);
+}
+fn hand_back(s: &mut Server, id: EntityId, loose: Vec<ItemStack>) {
     for item in loose.into_iter().filter(|i| !i.is_empty()) {
         let Some(p) = s.players.get_mut(&id) else { return };
         let rest = if p.dead { item } else { p.inventory.add(item) };
@@ -503,6 +509,11 @@ impl Menu {
             Kind::Furnace(_) => nbt(&["lit_time_remaining", "lit_total_time", "cooking_time_spent", "cooking_total_time"]),
             Kind::Brewing => nbt(&["BrewTime", "Fuel", "total_brew_time", "total_fuel"]),
             Kind::Lectern => nbt(&["Page"]),
+            Kind::Beacon => be().map_or(vec![0; 3], crate::devices::beacon::data),
+            Kind::Chest => {
+                let jukebox = st.playlist.map(|p| worlds[self.dim as usize].chunk_at(p).and_then(|c| c.block_entities.get(&p)));
+                jukebox.map(|b| b.map_or(-1, crate::devices::jukebox::position) as i16).into_iter().collect()
+            }
             Kind::Anvil => vec![st.cost as i16],
             Kind::Stonecutter | Kind::Loom => vec![st.selected as i16],
             Kind::Smithing => vec![(self.items[3].is_empty() && self.items[..3].iter().all(|i| !i.is_empty())) as i16],
@@ -613,6 +624,20 @@ fn store(s: &mut Server, id: EntityId, v: View) {
         }
     }
     s.held_item_changed(id);
+}
+
+/// The beacon whose window a player has open.
+pub fn beacon_window(s: &mut Server, id: EntityId) -> Option<(Dim, BlockPos)> {
+    let m = s.players.get(&id)?.menu.as_ref().filter(|m| m.kind == Kind::Beacon)?;
+    let at = (m.dim, m.pos);
+    usable(s, id).then_some(at)
+}
+/// Takes the ingot or gem out of a beacon window; false if there is none.
+pub fn pay_beacon(s: &mut Server, id: EntityId) -> bool {
+    let Some(m) = s.players.get_mut(&id).and_then(|p| p.menu.as_mut()).filter(|m| m.kind == Kind::Beacon) else { return false };
+    let paid = !m.items[0].take(1).is_empty();
+    sync(s, id);
+    paid
 }
 
 /// Bookshelves that reach an enchanting table.
@@ -846,15 +871,13 @@ fn lectern_button(s: &mut Server, id: EntityId, n: i32) {
         if s.players[&id].gamemode != GameMode::Adventure && !book.is_empty() {
             set_item(s, dim, (pos, 0), ItemStack::EMPTY);
             let state = s.block(dim, pos);
-            s.set_block(dim, pos, with(state, "has_book", "false"));
+            s.set_block(dim, pos, with(with(state, "has_book", "false"), "powered", "false"));
             close(s, id);
             s.give(id, book);
         }
         return;
     }
-    let book = item_at(s, dim, (pos, 0));
-    let content = book.data(component::WRITTEN_BOOK_CONTENT).or(book.data(component::WRITABLE_BOOK_CONTENT));
-    let pages = content.and_then(|c| c.get("pages").map(|p| p.as_list().len())).unwrap_or(0) as i64;
+    let pages = pages(item_at(s, dim, (pos, 0)));
     let Some(be) = block_entity(s, dim, pos) else { return };
     let page = be.nbt.i64("Page").unwrap_or(0);
     let page = match n {
@@ -863,8 +886,22 @@ fn lectern_button(s: &mut Server, id: EntityId, n: i32) {
         100.. => (n - 100) as i64,
         _ => return,
     };
-    be.nbt.set("Page", page.clamp(0, (pages - 1).max(0)) as i32);
-    crate::redstone::container_changed(s, dim, pos);
+    let new = page.clamp(0, (pages - 1).max(0));
+    if be.nbt.i64("Page").unwrap_or(0) != new {
+        be.nbt.set("Page", new as i32);
+        crate::redstone::page_turned(s, dim, pos);
+        crate::redstone::container_changed(s, dim, pos);
+    }
+}
+fn pages(book: &ItemStack) -> i64 {
+    let content = book.data(component::WRITTEN_BOOK_CONTENT).or(book.data(component::WRITABLE_BOOK_CONTENT));
+    content.and_then(|c| c.get("pages").map(|p| p.as_list().len())).unwrap_or(0) as i64
+}
+/// Comparator strength of a lectern with a book: how far it is read.
+pub fn lectern_output(b: &BlockEntity) -> i32 {
+    let pages = b.items.first().map_or(0, pages);
+    let read = if pages > 1 { b.nbt.i64("Page").unwrap_or(0) as f32 / (pages - 1) as f32 } else { 1.0 };
+    (read * 14.0) as i32 + 1
 }
 
 // Telling the client.

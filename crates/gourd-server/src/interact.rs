@@ -83,6 +83,7 @@ impl Server {
         if self.players[&id].creative() {
             crate::containers::creative_break(self, dim, pos, state);
         }
+        let state = crate::devices::crack(self, id, dim, pos, state);
         crate::loot::block_broken(self, id, dim, pos, state);
         // in creative mode the other half of a door or bed must not drop anything
         let half = shape::other_half(state).map(|f| offset(pos, f)).filter(|q| shape::same_block(self.block(dim, *q), state));
@@ -136,6 +137,7 @@ impl Server {
         }
         let Some(block) = gourd_data::block_for_item(item.id) else { return false };
         let Some((pos, state)) = usage::placement(self, id, block, clicked, face, cursor) else { return false };
+        let state = crate::devices::with_item_state(state, &item);
         if self.blocked_by_entity(dim, pos, state) {
             return false;
         }
@@ -153,7 +155,7 @@ impl Server {
         }
         usage::put(self, dim, pos, state);
         usage::placed(self, id, dim, pos, state);
-        crate::containers::placed(self, dim, pos, &item);
+        crate::devices::placed(self, dim, pos, &item);
         true
     }
 

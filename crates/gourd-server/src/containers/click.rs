@@ -435,8 +435,9 @@ impl View {
         let (main, hotbar) = (own, own + 27);
         let other = if i < hotbar { (hotbar, end, false) } else { (main, hotbar, false) };
         if i < own {
-            let backward = matches!(self.kind, Kind::Chest | Kind::Shulker | Kind::Hopper | Kind::Dispenser | Kind::Enchanting | Kind::Crafter)
-                || self.is_result(i);
+            let backward =
+                matches!(self.kind, Kind::Chest | Kind::Shulker | Kind::Hopper | Kind::Dispenser | Kind::Enchanting | Kind::Crafter | Kind::Beacon)
+                    || self.is_result(i);
             return vec![(own, end, backward)];
         }
         match self.kind {
@@ -467,6 +468,10 @@ impl View {
                 } else {
                     single(0)
                 }
+            }
+            Kind::Beacon => {
+                // only a single one, as the slot holds no more
+                if self.own[0].is_empty() && item.count == 1 && self.accepts(0, item) { single(0) } else { vec![other] }
             }
             Kind::Enchanting => single(if item.id == item::LAPIS_LAZULI { 1 } else { 0 }),
             Kind::Grindstone => {
@@ -565,6 +570,10 @@ impl Bundle {
     }
 }
 
+/// Takes out what lies on top of a bundle.
+pub fn take_from_bundle(bundle: &mut ItemStack) -> Option<ItemStack> {
+    Bundle::edit(bundle, |b| b.remove(None))
+}
 /// Shulker boxes can't go into other containers that are items.
 pub fn fits_in_items(s: &ItemStack) -> bool {
     !in_tag("item", "shulker_boxes", s.id)

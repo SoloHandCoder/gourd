@@ -164,7 +164,12 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             let slots = match block_of(st).class {
                 "FurnaceBlock" | "SmokerBlock" | "BlastFurnaceBlock" if src.dir == DOWN => 0..1,
                 "FurnaceBlock" | "SmokerBlock" | "BlastFurnaceBlock" => 1..2,
-                "JukeboxBlock" | "LecternBlock" | "CampfireBlock" => return Pass,
+                "LecternBlock" | "CampfireBlock" => return Pass,
+                "JukeboxBlock" | "ChiseledBookShelfBlock" => {
+                    let one = stack.take(1);
+                    let rest = crate::containers::insert(s, dim, target, src.dir ^ 1, one);
+                    return if rest.is_empty() { Done(stack) } else { Stop };
+                }
                 _ => 0..size,
             };
             let one = stack.take(1);

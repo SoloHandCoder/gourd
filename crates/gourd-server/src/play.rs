@@ -80,6 +80,8 @@ impl Server {
                 let lines = [r.string(384)?, r.string(384)?, r.string(384)?, r.string(384)?];
                 crate::blocks::signs::update(self, id, pos, lines, r.varint()? == 1);
             }
+            c2s::EDIT_BOOK => crate::devices::tools::edit_book(self, id, &mut r)?,
+            c2s::SET_BEACON => crate::devices::beacon::choose(self, id, &mut r)?,
             c2s::PICK_ITEM_FROM_BLOCK => {
                 let pos = r.pos()?;
                 crate::blocks::usage::pick_block(self, id, pos);

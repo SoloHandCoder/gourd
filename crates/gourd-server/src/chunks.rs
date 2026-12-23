@@ -71,6 +71,7 @@ impl Server {
         }
         self.load_entities(dim, pos, entities);
         crate::containers::chunk_loaded(self, dim, pos);
+        crate::devices::chunk_loaded(self, dim, pos);
     }
 
     pub fn tick_chunks(&mut self) {
@@ -162,8 +163,9 @@ impl Server {
                 };
                 let mut out = vec![packet.build()];
                 for (x, y, z) in list {
-                    if let Some(be) = c.block_entities.get(&(x, y, z)) {
-                        out.push(Packet::new(s2c::BLOCK_ENTITY_DATA).pos((x, y, z)).varint(be.kind as i32).nbt(&be.nbt).build());
+                    let be = c.block_entities.get(&(x, y, z));
+                    if let Some((be, nbt)) = be.and_then(|b| Some((b, b.client_nbt()?))) {
+                        out.push(Packet::new(s2c::BLOCK_ENTITY_DATA).pos((x, y, z)).varint(be.kind as i32).nbt(&nbt).build());
                     }
                 }
                 for p in self.players.values().filter(|p| p.body.dim == w.dim && p.chunks.contains(&(sx, sz))) {

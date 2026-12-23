@@ -278,6 +278,10 @@ fn pull(s: &mut Server, dim: Dim, pos: BlockPos, items: &mut Option<ItemMap>) ->
     if let Some((kind, .., size)) = window(s.block(dim, above))
         && size > 0
     {
+        let room = (0..5).any(|i| item_at(s, dim, (pos, i)).is_empty());
+        if !crate::devices::may_take(kind, room) {
+            return false;
+        }
         for from in side(s, dim, above, 0, false) {
             let mut item = item_at(s, dim, from).clone();
             let allowed = match (kind, from.1) {

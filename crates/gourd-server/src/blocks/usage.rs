@@ -3,16 +3,15 @@ use super::family::{Family, family, tagged};
 use super::place::Placing;
 use super::shape::*;
 use super::{center, fire, grow, offset, random, roll, signs};
+use crate::devices;
 use crate::entity::EntityId;
 use crate::inventory::HOTBAR;
 use crate::player::GameMode;
 use crate::server::Server;
 use gourd_data::packet::play_s2c as s2c;
-use gourd_data::{State, block, block_entity, block_of, flag, id_of, in_tag, info, item, item_components, prop, prop_int, prop_on, sound, state};
+use gourd_data::{State, block, block_of, flag, id_of, in_tag, info, item, item_components, prop, prop_int, prop_on, sound, state};
 use gourd_protocol::{ItemStack, Packet};
-use gourd_world::{BlockEntity, BlockPos, Dim};
-use std::collections::HashMap;
-use std::sync::LazyLock;
+use gourd_world::{BlockPos, Dim};
 
 // ---- items in hands ----
 
@@ -22,7 +21,7 @@ pub fn held(s: &Server, id: EntityId, hand: i32) -> ItemStack {
 fn creative(s: &Server, id: EntityId) -> bool {
     s.players.get(&id).is_some_and(|p| p.creative())
 }
-fn set_held(s: &mut Server, id: EntityId, hand: i32, item: ItemStack) {
+pub(crate) fn set_held(s: &mut Server, id: EntityId, hand: i32, item: ItemStack) {
     if let Some(p) = s.players.get(&id) {
         s.set_slot(id, p.inventory.hand_slot(hand), item);
     }
@@ -36,7 +35,7 @@ pub fn consume(s: &mut Server, id: EntityId, hand: i32) {
     }
 }
 /// Uses up one point of durability.
-fn wear(s: &mut Server, id: EntityId, hand: i32) {
+pub(crate) fn wear(s: &mut Server, id: EntityId, hand: i32) {
     if !creative(s, id) {
         s.wear_equipment(id, hand as usize, 1);
     }
@@ -77,15 +76,6 @@ impl Raw for ItemStack {
     fn component_or_empty(&self, name: &str) -> &[u8] {
         id_of("data_component_type", name).and_then(|c| self.component(c)).unwrap_or(&[])
     }
-}
-fn entity_at(s: &mut Server, dim: Dim, p: BlockPos, kind: u16, slots: usize) -> Option<&mut BlockEntity> {
-    let w = s.world_mut(dim);
-    w.changed.insert(p);
-    let c = w.chunk_at_mut(p)?;
-    c.dirty = true;
-    let e = c.block_entities.entry(p).or_insert_with(|| BlockEntity::new(kind, slots));
-    e.items.resize(slots.max(e.items.len()), ItemStack::EMPTY);
-    Some(e)
 }
 fn sound_all(s: &Server, dim: Dim, p: BlockPos, id: u16) {
     s.block_sound(dim, p, id, 1.0, 1.0, None);
@@ -150,13 +140,10 @@ fn with_item(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st:
             }
         }
         "JukeboxBlock" if !prop_on(st, "has_record") => {
-            let song = item_components(held.id)["jukebox_playable"].as_str().filter(|_| !empty);
-            let Some(song) = song.and_then(|n| id_of("jukebox_song", gourd_data::strip_ns(n))) else { return false };
-            if let Some(e) = entity_at(s, dim, p, block_entity::JUKEBOX, 1) {
-                e.items[0] = ItemStack { count: 1, ..held.clone() };
+            if !devices::jukebox::is_disc(held) {
+                return false;
             }
-            s.set_block(dim, p, set_bool(st, "has_record", true));
-            s.level_event(dim, p, 1010, song as i32, None);
+            crate::containers::set_item(s, dim, (p, 0), ItemStack { count: 1, ..held.clone() });
             consume(s, id, hand);
         }
         "RespawnAnchorBlock" if held.id == item::GLOWSTONE && !empty && prop_int(st, "charges") < 4 => {
@@ -186,32 +173,10 @@ fn with_item(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st:
             }
             s.set_block(dim, p, set_int(st, "honey_level", 0));
         }
-        "ChiseledBookShelfBlock" => return bookshelf(s, id, hand, dim, p, st, face, cursor, held),
-        "ShelfBlock" if hand == 0 => return shelf(s, id, dim, p, st, face, cursor, held),
-        "DecoratedPotBlock" if !empty => {
-            let Some(e) = entity_at(s, dim, p, block_entity::DECORATED_POT, 1) else { return false };
-            let inside = &mut e.items[0];
-            if !inside.is_empty() && (!inside.stacks_with(held) || inside.count >= inside.max_stack()) {
-                return false;
-            }
-            let n = if inside.is_empty() { 1 } else { inside.count + 1 };
-            *inside = ItemStack { count: n, ..held.clone() };
-            let full = n as f32 / held.max_stack() as f32;
-            s.block_sound(dim, p, sound::BLOCK_DECORATED_POT_INSERT, 1.0, 0.7 + 0.5 * full, None);
-            wobble(s, dim, p, 0);
-            consume(s, id, hand);
-        }
-        "CampfireBlock" => {
-            let Some((_, time)) = CAMPFIRE_RECIPES.get(&held.id).filter(|_| !empty) else { return false };
-            let now = s.game_time as i64;
-            let Some(e) = entity_at(s, dim, p, block_entity::CAMPFIRE, 4) else { return false };
-            let Some(slot) = e.items.iter().position(|i| i.is_empty()) else { return false };
-            e.items[slot] = ItemStack { count: 1, ..held.clone() };
-            e.nbt.set(CAMPFIRE_DUE[slot], now + *time as i64);
-            show_items(e);
-            s.schedule_tick(dim, p, *time as u64);
-            consume(s, id, hand);
-        }
+        "ChiseledBookShelfBlock" => return devices::bookshelf(s, id, hand, dim, p, st, face, cursor),
+        "ShelfBlock" if hand == 0 => return devices::shelf(s, id, dim, p, st, face, cursor),
+        "DecoratedPotBlock" => return devices::pot(s, id, hand, dim, p),
+        "CampfireBlock" => return devices::cook(s, id, hand, dim, p),
         "RedStoneOreBlock" => {
             light_ore(s, dim, p, st);
             // blocks can still be placed against it
@@ -283,12 +248,7 @@ fn bare(s: &mut Server, id: EntityId, dim: Dim, p: BlockPos, st: State, cursor: 
             s.set_block(dim, p, state::FLOWER_POT);
         }
         "JukeboxBlock" if prop_on(st, "has_record") => {
-            let disc = entity_at(s, dim, p, block_entity::JUKEBOX, 1).map(|e| std::mem::take(&mut e.items[0]));
-            s.set_block(dim, p, set_bool(st, "has_record", false));
-            s.level_event(dim, p, 1011, 0, None);
-            if let Some(d) = disc {
-                grow::pop(s, dim, offset(p, UP), d);
-            }
+            devices::jukebox::eject(s, dim, p);
         }
         "RespawnAnchorBlock" if prop_int(st, "charges") > 0 => {
             if dim != Dim::Nether {
@@ -402,7 +362,7 @@ fn compost_odds(i: &ItemStack) -> Option<f32> {
 }
 
 /// Column and row of a click on the front of a block with `cols` x `rows` slots.
-fn slot_at(st: State, face: usize, c: [f32; 3], cols: i32, rows: i32) -> Option<usize> {
+pub(crate) fn slot_at(st: State, face: usize, c: [f32; 3], cols: i32, rows: i32) -> Option<usize> {
     let across = match face {
         NORTH => 1.0 - c[0],
         SOUTH => c[0],
@@ -413,105 +373,6 @@ fn slot_at(st: State, face: usize, c: [f32; 3], cols: i32, rows: i32) -> Option<
     let part = |v: f32, n: i32| ((v * n as f32) as i32).clamp(0, n - 1);
     (face == facing(st)).then(|| (part(across, cols) + part(1.0 - c[1], rows) * cols) as usize)
 }
-#[allow(clippy::too_many_arguments)]
-fn bookshelf(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st: State, face: usize, cursor: [f32; 3], held: &ItemStack) -> bool {
-    let Some(slot) = slot_at(st, face, cursor, 3, 2) else { return false };
-    let name = format!("slot_{slot}_occupied");
-    let full = prop_on(st, &name);
-    let book = !held.is_empty() && in_tag("item", "bookshelf_books", held.id);
-    if !full && !book {
-        return hand == 0;
-    }
-    if full && hand != 0 {
-        return false;
-    }
-    let Some(e) = entity_at(s, dim, p, block_entity::CHISELED_BOOKSHELF, 6) else { return false };
-    e.nbt.set("last_interacted_slot", slot as i32);
-    let magic = |i: &ItemStack| i.id == item::ENCHANTED_BOOK;
-    if full {
-        let taken = std::mem::take(&mut e.items[slot]);
-        sound_all(s, dim, p, if magic(&taken) { sound::BLOCK_CHISELED_BOOKSHELF_PICKUP_ENCHANTED } else { sound::BLOCK_CHISELED_BOOKSHELF_PICKUP });
-        s.give(id, taken);
-    } else {
-        e.items[slot] = ItemStack { count: 1, ..held.clone() };
-        sound_all(s, dim, p, if magic(held) { sound::BLOCK_CHISELED_BOOKSHELF_INSERT_ENCHANTED } else { sound::BLOCK_CHISELED_BOOKSHELF_INSERT });
-        consume(s, id, hand);
-    }
-    s.set_block(dim, p, set_bool(st, &name, !full));
-    true
-}
-#[allow(clippy::too_many_arguments)]
-fn shelf(s: &mut Server, id: EntityId, dim: Dim, p: BlockPos, st: State, face: usize, cursor: [f32; 3], held: &ItemStack) -> bool {
-    let Some(slot) = slot_at(st, face, cursor, 3, 1) else { return false };
-    let Some(e) = entity_at(s, dim, p, block_entity::SHELF, 3) else { return false };
-    if held.is_empty() && e.items[slot].is_empty() {
-        return false;
-    }
-    let old = std::mem::replace(&mut e.items[slot], held.clone());
-    show_items(e);
-    let sound = match (held.is_empty(), old.is_empty()) {
-        (true, _) => sound::BLOCK_SHELF_TAKE_ITEM,
-        (_, true) => sound::BLOCK_SHELF_PLACE_ITEM,
-        _ => sound::BLOCK_SHELF_SINGLE_SWAP,
-    };
-    sound_all(s, dim, p, sound);
-    set_held(s, id, 0, old);
-    true
-}
-/// Copies the items to where clients look for them.
-fn show_items(e: &mut BlockEntity) {
-    let list: Vec<gourd_protocol::Nbt> = e
-        .items
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| !i.is_empty())
-        .map(|(n, i)| gourd_protocol::compound! { "Slot" => n as i8, "id" => format!("minecraft:{}", i.name()), "count" => i.count })
-        .collect();
-    e.nbt.set("Items", list);
-}
-
-/// Game time at which the food in each campfire slot is done.
-const CAMPFIRE_DUE: [&str; 4] = ["gourd:due0", "gourd:due1", "gourd:due2", "gourd:due3"];
-/// Input item -> (result, ticks).
-static CAMPFIRE_RECIPES: LazyLock<HashMap<u16, (u16, i32)>> = LazyLock::new(|| {
-    let recipes: HashMap<String, serde_json::Value> = serde_json::from_str(include_str!("../../../../data/recipes.json")).unwrap_or_default();
-    let mut out = HashMap::new();
-    for r in recipes.values().filter(|r| r["type"].as_str() == Some("minecraft:campfire_cooking")) {
-        let one = |v: &serde_json::Value| v.as_str().map(str::to_owned);
-        let inputs =
-            r["ingredient"].as_array().map_or_else(|| one(&r["ingredient"]).into_iter().collect(), |a| a.iter().filter_map(one).collect::<Vec<_>>());
-        let Some(result) = r["result"]["id"].as_str().and_then(|n| id_of("item", gourd_data::strip_ns(n))) else { continue };
-        let time = r["cookingtime"].as_i64().unwrap_or(100) as i32;
-        for i in inputs.iter().filter_map(|n| id_of("item", gourd_data::strip_ns(n))) {
-            out.insert(i, (result, time));
-        }
-    }
-    out
-});
-/// Hands out what is done on a campfire.
-pub fn campfire_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
-    let now = s.game_time as i64;
-    let Some(e) = entity_at(s, dim, p, block_entity::CAMPFIRE, 4) else { return };
-    let (mut done, mut next) = (vec![], None::<i64>);
-    for (i, key) in CAMPFIRE_DUE.iter().enumerate().filter(|(i, _)| !e.items[*i].is_empty()).collect::<Vec<_>>() {
-        // food on a campfire that went out waits
-        let due = if prop_on(st, "lit") { e.nbt.i64(key).unwrap_or(0) } else { now + 20 };
-        if due <= now {
-            done.push(std::mem::take(&mut e.items[i]));
-        } else {
-            next = Some(next.map_or(due, |n| n.min(due)));
-        }
-    }
-    show_items(e);
-    for i in done {
-        let (to, _) = CAMPFIRE_RECIPES.get(&i.id).copied().unwrap_or((i.id, 0));
-        grow::pop(s, dim, p, ItemStack::new(to, 1));
-    }
-    if let Some(n) = next {
-        s.schedule_tick(dim, p, (n - now) as u64);
-    }
-}
-
 fn cauldron(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st: State, held: &ItemStack) -> bool {
     let level = prop_int(st, "level");
     let water = is(st, block::WATER_CAULDRON);
@@ -620,7 +481,7 @@ pub fn item_on_block(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: Block
             }
             transform(s, id, hand, dim, p, st, face, "shovel")
         }
-        _ => false,
+        _ => devices::tools::on_block(s, id, hand, dim, p, &held),
     }
 }
 #[allow(clippy::too_many_arguments)]
@@ -888,7 +749,9 @@ pub fn pick_block(s: &mut Server, id: EntityId, p: BlockPos) {
     if !near || id_item == 0 {
         return;
     }
-    give_picked(s, id, ItemStack::new(id_item, 1));
+    let mut item = ItemStack::new(id_item, 1);
+    devices::picked(s, dim, p, &mut item);
+    give_picked(s, id, item);
 }
 /// Selects an item in the inventory, or adds it in creative mode.
 pub fn give_picked(s: &mut Server, id: EntityId, item: ItemStack) {
