@@ -115,7 +115,7 @@ impl Bot {
                     let (key, signature, s) = crypto::answer(r.byte_array(128)?, salt, name)?;
                     announce(&s.server_id);
                     session = Some(s);
-                    b.send(Packet::new(login_c2s::KEY).byte_array(&key).byte_array(&signature));
+                    b.send(Packet::new(login_c2s::KEY).byte_array(&key).bytes(&signature));
                 }
                 login_s2c::APPLY_OPTIONS => {
                     b.send(Packet::new(login_c2s::OPTIONS_APPLIED));

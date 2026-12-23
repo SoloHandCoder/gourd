@@ -11,7 +11,7 @@ import net.minecraft.util.crypto.*;
  * Checks Gourd's login encryption against the official classes, playing the client.
  *
  *   KeyExchangeCheck vectors PROTOCOL      prints fixed test vectors for crypto.rs
- *   KeyExchangeCheck HOST PORT PROTOCOL    logs in to an online_mode server whose session_url accepts everyone
+ *   KeyExchangeCheck HOST PORT PROTOCOL    logs in to an online_mode server whose discovery_url accepts everyone
  *
  * Compile and run with the client jar and its libraries on the class path.
  */
@@ -74,7 +74,7 @@ public class KeyExchangeCheck {
         byte[] own = x.publicKey().getEncoded();
         varint(p, own.length); p.write(own);
         byte[] digest = k.computeIntegrityDigest();
-        varint(p, digest.length); p.write(digest);
+        p.write(digest); // always 32 bytes, so without a length
         send(p);
 
         d = receive(6); // apply options

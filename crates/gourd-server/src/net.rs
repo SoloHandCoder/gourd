@@ -358,7 +358,7 @@ async fn authenticate(link: &mut Link, addr: SocketAddr, shared: &NetShared, nam
     let (id, data) = link.read().await?;
     ensure!(id == login_c2s::KEY, "expected key packet");
     let mut r = Reader::new(&data);
-    let session = exchange.finish(r.byte_array(128)?, &name, r.byte_array(32)?)?;
+    let session = exchange.finish(r.byte_array(128)?, &name, r.take(32)?)?;
 
     let ip = shared.config.prevent_proxy_connections.then(|| addr.ip());
     let (mojang, who, server_id) = (shared.mojang.clone(), name.clone(), session.server_id);
