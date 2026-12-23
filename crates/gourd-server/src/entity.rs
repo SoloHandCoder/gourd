@@ -282,8 +282,14 @@ pub enum Kind {
 impl Server {
     /// Adds an entity to its dimension and returns its id.
     pub fn spawn(&mut self, body: Body, kind: Kind) -> EntityId {
-        let id = body.id;
-        self.world_mut(body.dim).entities.insert(id, Entity { body, kind, removed: false });
+        let (id, dim, mob) = (body.id, body.dim, matches!(kind, Kind::Mob(_)));
+        self.world_mut(dim).entities.insert(id, Entity { body, kind, removed: false });
+        if mob
+            && !self.allowed(crate::events::Event::MobSpawn { entity: id, cancelled: false })
+            && let Some(e) = self.world_mut(dim).entities.get_mut(&id)
+        {
+            e.removed = true; // callers still find it until the end of the tick
+        }
         id
     }
     /// The body of any entity, player or not.

@@ -22,6 +22,8 @@ pub struct Config {
     pub seed: String,
     pub world_dir: String,
     pub plugin_dir: String,
+    /// Reload a plugin when its file changes. Handy while writing one.
+    pub plugin_auto_reload: bool,
     pub pvp: bool,
     pub whitelist: bool,
     /// Packets of at least this many bytes are compressed; -1 turns compression off.
@@ -43,6 +45,7 @@ impl Default for Config {
             seed: String::new(),
             world_dir: "world".into(),
             plugin_dir: "plugins".into(),
+            plugin_auto_reload: false,
             pvp: true,
             whitelist: false,
             compression_threshold: 256,

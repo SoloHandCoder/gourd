@@ -42,6 +42,11 @@ pub struct Player {
     /// 0 for normal players, 4 for operators.
     pub op_level: i32,
     pub flying: bool,
+    /// Allowed to fly in any game mode, set by plugins.
+    pub fly_allowed: bool,
+    /// Factors, 1 is normal.
+    pub fly_speed: f32,
+    pub walk_speed: f32,
     pub sneaking: bool,
     pub sprinting: bool,
     pub inventory: Inventory,
@@ -89,13 +94,16 @@ impl Player {
     pub fn can_be_hurt(&self) -> bool {
         matches!(self.gamemode, GameMode::Survival | GameMode::Adventure) && !self.dead
     }
+    pub fn may_fly(&self) -> bool {
+        self.fly_allowed || matches!(self.gamemode, GameMode::Creative | GameMode::Spectator)
+    }
     pub fn send_abilities(&self) {
-        let fly = matches!(self.gamemode, GameMode::Creative | GameMode::Spectator);
+        let fly = self.may_fly();
         let flags = (!matches!(self.gamemode, GameMode::Survival | GameMode::Adventure)) as u8
             | (self.flying as u8) << 1
             | (fly as u8) << 2
             | (self.creative() as u8) << 3;
-        self.send(Packet::new(s2c::PLAYER_ABILITIES).u8(flags).f32(0.05).f32(0.1));
+        self.send(Packet::new(s2c::PLAYER_ABILITIES).u8(flags).f32(0.05 * self.fly_speed).f32(0.1 * self.walk_speed));
     }
     /// The part shared by login and respawn packets.
     pub fn spawn_info(&self, p: Packet, flat: bool) -> Packet {
@@ -138,6 +146,9 @@ impl Server {
             gamemode: self.default_gamemode(),
             op_level: 0,
             flying: false,
+            fly_allowed: false,
+            fly_speed: 1.0,
+            walk_speed: 1.0,
             sneaking: false,
             sprinting: false,
             inventory: Inventory::default(),
@@ -310,7 +321,7 @@ impl Server {
     pub fn set_gamemode(&mut self, id: EntityId, mode: GameMode) {
         let Some(p) = self.players.get_mut(&id) else { return };
         p.gamemode = mode;
-        p.flying = mode == GameMode::Spectator || p.flying && mode == GameMode::Creative;
+        p.flying = mode == GameMode::Spectator || p.flying && p.may_fly();
         p.send(Packet::new(s2c::GAME_EVENT).u8(3).f32(mode as i32 as f32));
         p.send_abilities();
         let uuid = p.profile.uuid;

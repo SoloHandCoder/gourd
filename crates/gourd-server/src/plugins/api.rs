@@ -1,0 +1,810 @@
+//! Answers what plugins ask for. Every number and name in a request is checked here: plugins make mistakes.
+use super::{CallError, PluginId, Plugins, item, names, text, ui};
+use crate::commands::Source;
+use crate::entity::{Body, EntityId, Kind, Vec3, block_pos, distance};
+use crate::player::{GameMode, Player};
+use crate::server::Server;
+use crate::survival::{self, Cause};
+use gourd_data::{State, flag, info, metadata, packet::play_s2c as s2c};
+use gourd_plugin_types::{self as types, *};
+use gourd_protocol::{ItemStack, Packet};
+use gourd_world::Dim;
+use serde::Serialize;
+
+type Answer = Result<Vec<u8>, String>;
+/// Blocks one fill may touch.
+const FILL_LIMIT: i64 = 500_000;
+
+fn ok<T: Serialize>(v: T) -> Answer {
+    Ok(encode(&Ok::<T, String>(v)))
+}
+
+pub fn dim(d: Dim) -> types::Dim {
+    [types::Dim::Overworld, types::Dim::TheNether, types::Dim::TheEnd][d as usize]
+}
+pub fn dim_back(d: types::Dim) -> Dim {
+    Dim::ALL[d as usize]
+}
+fn body_ref(b: &Body) -> EntityRef {
+    EntityRef { id: b.id, uuid: b.uuid.as_u128() }
+}
+pub fn entity_ref(s: &Server, id: EntityId) -> Option<EntityRef> {
+    s.body(id).map(body_ref)
+}
+/// The player a reference means, also after they left and came back.
+pub fn player_id(s: &Server, r: EntityRef) -> Option<EntityId> {
+    let same = |p: &&Player| p.body.uuid.as_u128() == r.uuid;
+    s.players.get(&r.id).filter(same).or_else(|| s.players.values().find(same)).map(|p| p.body.id)
+}
+fn find(s: &Server, r: EntityRef) -> Option<EntityId> {
+    if s.body(r.id).is_some_and(|b| b.uuid.as_u128() == r.uuid) {
+        return Some(r.id);
+    }
+    let all = || s.worlds.iter().flat_map(|w| w.entities.values());
+    player_id(s, r).or_else(|| all().find(|e| e.body.uuid.as_u128() == r.uuid).map(|e| e.body.id))
+}
+/// A point inside the world, or an error.
+pub fn position(p: Pos) -> Result<Vec3, String> {
+    let v = [p.x, p.y, p.z];
+    if v.iter().all(|c| c.is_finite() && c.abs() < 3.0e7) { Ok(v) } else { Err(format!("{p} is not a place in the world")) }
+}
+fn velocity(p: Pos) -> Result<Vec3, String> {
+    let v = [p.x, p.y, p.z];
+    if v.iter().all(|c| c.is_finite()) { Ok(v.map(|c| c.clamp(-20.0, 20.0))) } else { Err("a velocity must be made of normal numbers".into()) }
+}
+fn number(v: f32) -> Result<f32, String> {
+    if v.is_finite() { Ok(v) } else { Err(format!("{v} is not a normal number")) }
+}
+/// Loads the chunk of a block if it has to.
+fn block_at(s: &mut Server, d: types::Dim, p: types::BlockPos) -> Result<(Dim, gourd_world::BlockPos), String> {
+    let (d, v) = (dim_back(d), position(p.into())?);
+    let p = block_pos(v);
+    s.load_chunk_now(d, (p.0 >> 4, p.2 >> 4));
+    Ok((d, p))
+}
+
+pub fn has_permission(s: &Server, player: EntityId, permission: &str) -> bool {
+    s.players.get(&player).is_some_and(|p| p.op_level > 0 || s.plugins.permissions.has(&p.profile.name, permission))
+}
+
+pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
+    match r {
+        Request::Log(level, m) => {
+            let name = s.plugins.slot(plugin).map_or(String::new(), |p| p.info.name.clone());
+            let m = text::parse(&m).to_plain();
+            match level {
+                0 => tracing::error!("[{name}] {m}"),
+                1 => tracing::warn!("[{name}] {m}"),
+                2 => tracing::info!("[{name}] {m}"),
+                _ => tracing::debug!("[{name}] {m}"),
+            }
+            ok(())
+        }
+        Request::Subscribe(kind) => {
+            if let Some(p) = s.plugins.slot(plugin) {
+                p.subscribed.insert(kind);
+            }
+            s.plugins.refresh_listeners();
+            ok(())
+        }
+        Request::RegisterCommand(id, spec) => {
+            super::register_command(s, plugin, id, spec);
+            ok(())
+        }
+        Request::RegisterService(name) => {
+            if let Some(p) = s.plugins.slot(plugin) {
+                p.services.push(name);
+            }
+            ok(())
+        }
+        Request::Timer { id, delay, period } => {
+            super::set_timer(s, plugin, id, delay, period);
+            ok(())
+        }
+        Request::CancelTimer(id) => {
+            super::cancel_timer(s, plugin, id);
+            ok(())
+        }
+
+        Request::CheckName(kind, name) => names::id(kind, &name).and_then(|_| ok(())),
+        Request::Names(kind) => ok(names::all(kind)),
+        Request::StateName(state) => {
+            let s = gourd_data::state_string(state.min(gourd_data::state_count() as u16 - 1));
+            ok(gourd_data::strip_ns(&s).to_owned())
+        }
+        Request::ParseState(t) => ok(names::state(&t)?),
+        Request::StateMatches(state, pattern) => ok(names::state_matches(state.min(gourd_data::state_count() as u16 - 1), &pattern)?),
+        Request::ItemMatches(item, pattern) => ok(names::item_matches(&item, &pattern)?),
+
+        Request::Broadcast(m) => {
+            s.broadcast_message(text::parse(&m));
+            ok(())
+        }
+        Request::Players => {
+            let mut list: Vec<_> = s.players.values().map(|p| body_ref(&p.body)).collect();
+            list.sort_by_key(|e| e.id); // in order of joining
+            ok(list)
+        }
+        Request::FindPlayer(name) => ok(s.player_by_name(&name).and_then(|id| entity_ref(s, id))),
+        Request::PlayerName(uuid) => ok(s.plugins.names.get(&uuid).cloned()),
+        Request::RunCommand(who, line) => {
+            let source = match who {
+                Some(p) => match player_id(s, p) {
+                    Some(id) => Source::Player(id),
+                    None => return ok(()),
+                },
+                None => Source::Console,
+            };
+            crate::commands::run(s, source, line.trim().trim_start_matches('/'));
+            ok(())
+        }
+        Request::Time => ok(s.day_time),
+        Request::SetTime(t) => {
+            s.day_time = t;
+            s.broadcast(s.time_packet());
+            ok(())
+        }
+        Request::SetWeather(w) => {
+            if !["clear", "rain", "thunder"].contains(&w.as_str()) {
+                return Err(format!("\"{w}\" is not a weather, use \"clear\", \"rain\" or \"thunder\""));
+            }
+            crate::commands::run(s, Source::Console, &format!("weather {w}"));
+            ok(())
+        }
+        Request::Tick => ok(s.tick),
+        Request::Now => ok(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64)),
+        Request::SpawnPoint => {
+            let (x, y, z) = s.spawn;
+            ok(Place { pos: types::BlockPos::new(x, y, z).into(), ..Default::default() })
+        }
+
+        Request::Entity(e) => ok(entity_info(s, e)),
+        Request::Player(e) => ok(player_id(s, e).map(|id| player_info(&s.players[&id])).unwrap_or_default()),
+        Request::Exists(e) => ok(find(s, e).is_some_and(|id| !is_removed(s, id)) || ui::hologram(s, e).is_some()),
+        Request::ChangeEntity(e, c) => {
+            if ui::change_hologram(s, e, &c)? {
+                return ok(());
+            }
+            match find(s, e) {
+                Some(id) => change_entity(s, id, c).and_then(ok),
+                None => ok(()),
+            }
+        }
+        Request::ChangePlayer(e, c) => match player_id(s, e) {
+            Some(id) => change_player(s, id, c).and_then(ok),
+            None => ok(()),
+        },
+        Request::Ui(e, c) => {
+            if let Some(id) = player_id(s, e) {
+                ui::change(s, plugin, id, c);
+            }
+            ok(())
+        }
+        Request::HasPermission(e, p) => ok(player_id(s, e).is_some_and(|id| has_permission(s, id, &p))),
+
+        Request::Inventory(e) => {
+            let Some(id) = player_id(s, e) else { return ok(Vec::<(Slot, ItemData)>::new()) };
+            let slots = &s.players[&id].inventory.slots;
+            let all = (36..45).chain(9..36).chain(5..9).chain([45]);
+            ok(all.filter(|i| !slots[*i].is_empty()).map(|i| (slot_name(i), item::to_data(&slots[i]))).collect::<Vec<_>>())
+        }
+        Request::GetSlot(e, slot) => {
+            let Some(p) = player_id(s, e).map(|id| &s.players[&id]) else { return ok(ItemData::default()) };
+            ok(item::to_data(&p.inventory.slots[slot_index(p, slot)?]))
+        }
+        Request::SetSlot(e, slot, i) => {
+            let i = item::from_data(&i)?;
+            if let Some(id) = player_id(s, e) {
+                let n = slot_index(&s.players[&id], slot)?;
+                s.set_slot(id, n, i);
+            }
+            ok(())
+        }
+        Request::Give(e, i) => {
+            let i = item::from_data(&i)?;
+            if let Some(id) = player_id(s, e).filter(|_| !i.is_empty()) {
+                s.give(id, i);
+            }
+            ok(())
+        }
+        Request::ClearInventory(e) => {
+            if let Some(id) = player_id(s, e) {
+                if let Some(p) = s.players.get_mut(&id) {
+                    p.inventory.slots.fill(ItemStack::EMPTY);
+                    p.inventory.cursor = ItemStack::EMPTY;
+                }
+                s.send_inventory(id);
+            }
+            ok(())
+        }
+
+        Request::Bar(id, c) => ui::change_bar(s, plugin, id, c).and_then(ok),
+        Request::OpenMenu { player, id, title, rows, items } => {
+            let items = items.iter().map(item::from_data).collect::<Result<Vec<_>, _>>()?;
+            if let Some(p) = player_id(s, player) {
+                let menu = Plugins::global_id(plugin, id);
+                crate::containers::open_custom(s, p, text::parse(&title), rows.clamp(1, 6), items, menu);
+                ui::menu_opened(s, plugin, p, menu);
+            }
+            ok(())
+        }
+        Request::SetMenuSlot(player, slot, i) => {
+            let i = item::from_data(&i)?;
+            if let Some(p) = player_id(s, player) {
+                crate::containers::set_custom_slot(s, p, slot, i);
+            }
+            ok(())
+        }
+        Request::CloseMenu(player) => {
+            if let Some(p) = player_id(s, player) {
+                ui::close_menu(s, p);
+            }
+            ok(())
+        }
+
+        Request::GetBlock(d, p) => {
+            let (d, p) = block_at(s, d, p)?;
+            ok(s.block(d, p))
+        }
+        Request::SetBlock(d, p, state) => {
+            let state = names::state(&state)?;
+            let (d, p) = block_at(s, d, p)?;
+            s.set_block(d, p, state);
+            ok(())
+        }
+        Request::BreakBlock(d, p, drops) => {
+            let (d, p) = block_at(s, d, p)?;
+            let state = s.block(d, p);
+            if !info(state).is(flag::AIR) {
+                if drops {
+                    crate::loot::drop_block(s, d, p, state);
+                }
+                s.set_block(d, p, 0);
+                s.level_event(d, p, 2001, state as i32, None);
+            }
+            ok(())
+        }
+        Request::Fill(d, a, b, state, only) => fill(s, dim_back(d), a, b, &state, only.as_deref()).and_then(ok),
+        Request::Spawn(d, p, kind) => {
+            let (d, p) = (dim_back(d), position(p)?);
+            let kind = names::id(NameKind::Entity, &kind)?;
+            if kind == gourd_data::entity::PLAYER {
+                return Err("players can't be spawned".into());
+            }
+            let b = block_pos(p);
+            s.load_chunk_now(d, (b.0 >> 4, b.2 >> 4));
+            let id = crate::mobs::spawn_mob(s, d, p, kind).ok_or("it could not be spawned here")?;
+            ok(entity_ref(s, id).filter(|_| !is_removed(s, id)).ok_or("another plugin stopped it from spawning")?)
+        }
+        Request::DropItem(d, p, i) => {
+            let id = s.drop_item(dim_back(d), position(p)?, [0.0, 0.2, 0.0], item::from_data(&i)?, 10).ok_or("there is no item to drop")?;
+            ok(entity_ref(s, id).ok_or("gone")?)
+        }
+        Request::Hologram(d, p, t) => {
+            let p = position(p)?;
+            ok(ui::new_hologram(s, plugin, dim_back(d), p, t))
+        }
+        Request::Shoot { owner, kind, world, pos, velocity: v, damage } => {
+            let kind = names::id(NameKind::Entity, &kind)?;
+            let owner = owner.and_then(|o| find(s, o));
+            let id = crate::combat::shoot(s, owner, kind, dim_back(world), position(pos)?, velocity(v)?, number(damage)?);
+            ok(id.and_then(|id| entity_ref(s, id)).ok_or("this can't be shot")?)
+        }
+        Request::Lightning(d, p) => {
+            ui::lightning(s, dim_back(d), position(p)?);
+            ok(())
+        }
+        Request::Firework { world, pos, colors, shape, flight } => {
+            ui::firework(s, dim_back(world), position(pos)?, &colors, &shape, flight.min(5)).and_then(ok)
+        }
+        Request::Explode { world, pos, power, fire, source } => {
+            let source = source.and_then(|e| find(s, e));
+            crate::combat::explode(s, dim_back(world), position(pos)?, number(power)?.clamp(0.0, 50.0), fire, source);
+            ok(())
+        }
+        Request::Particle(to, d, p, what) => {
+            let packet = particles(position(p)?, &what)?;
+            match to {
+                Audience::Player(e) => {
+                    if let Some(id) = player_id(s, e) {
+                        s.players[&id].send(packet);
+                    }
+                }
+                Audience::Near(..) => s.broadcast_near(dim_back(d), position(p)?, 64.0, packet, None),
+                Audience::Everyone => s.broadcast(packet),
+            }
+            ok(())
+        }
+        Request::Sound { to, name, volume, pitch } => {
+            let id = names::id(NameKind::Sound, &name)?;
+            let (volume, pitch) = (number(volume)?.clamp(0.0, 100.0), number(pitch)?.clamp(0.0, 2.0));
+            match to {
+                Audience::Near(d, p) => s.sound(dim_back(d), position(p)?, id, 0, volume, pitch, None),
+                Audience::Player(e) => player_id(s, e).into_iter().for_each(|p| sound_for(&s.players[&p], id, volume, pitch)),
+                Audience::Everyone => s.players.values().for_each(|p| sound_for(p, id, volume, pitch)),
+            }
+            ok(())
+        }
+        Request::Nearby(d, p, r) => {
+            let (d, p) = (dim_back(d), position(p)?);
+            let bodies = s.players.values().map(|p| &p.body).chain(s.world(d).entities.values().filter(|e| !e.removed).map(|e| &e.body));
+            let mut near: Vec<(f64, EntityRef)> =
+                bodies.filter(|b| b.dim == d).map(|b| (distance(b.pos, p), body_ref(b))).filter(|b| b.0 <= r).collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            ok(near.into_iter().map(|n| n.1).collect::<Vec<_>>())
+        }
+        Request::Raycast { world, from, direction, distance, entities, ignore } => {
+            let (d, from, dir) = (dim_back(world), position(from)?, position(direction.normalize())?);
+            let ignore = ignore.and_then(|e| find(s, e));
+            ok(raycast(s, d, from, dir, if distance.is_finite() { distance.clamp(0.0, 256.0) } else { 256.0 }, entities, ignore))
+        }
+        Request::Biome(d, p) => {
+            let (d, p) = block_at(s, d, p)?;
+            let id = s.world(d).chunk_at(p).map_or(0, |c| c.biome(p.0, p.1.clamp(d.min_y(), d.min_y() + d.height() - 1), p.2));
+            ok(gourd_data::name_of("worldgen/biome", id))
+        }
+        Request::Surface(d, x, z) => {
+            let (d, p) = block_at(s, d, types::BlockPos::new(x, 0, z))?;
+            ok(s.world(d).chunk_at(p).map_or(0, |c| c.surface(x, z)))
+        }
+        Request::Light(d, p) => {
+            let (d, p) = block_at(s, d, p)?;
+            ok(s.world(d).chunk_at(p).map_or((0, 0), |c| c.light(p.0, p.1, p.2)))
+        }
+
+        Request::Load(player, key) => ok(s.plugins.slot(plugin).and_then(|p| p.store.get(player, &key))),
+        Request::Save(player, key, json) => {
+            let player = player.map(|p| (p, s.plugins.names.get(&p).cloned().unwrap_or_default()));
+            let slot = s.plugins.slot(plugin).ok_or("unloaded")?;
+            slot.store.set(player, key, json.as_deref())?;
+            ok(())
+        }
+        Request::LoadAll(key) => ok(s.plugins.slot(plugin).map(|p| p.store.all_players(&key)).unwrap_or_default()),
+        Request::Config(defaults, docs) => {
+            let slot = s.plugins.slot(plugin).ok_or("unloaded")?;
+            ok(slot.store.config(&defaults, &docs).map_err(|e| format!("{e:#}; using the defaults"))?)
+        }
+
+        Request::Emit(name, json) => {
+            let from = s.plugins.slot(plugin).map_or(String::new(), |p| p.info.name.clone());
+            let others: Vec<PluginId> = s.plugins.list.iter().map(|p| p.id).filter(|id| *id != plugin).collect();
+            let call = encode(&Call::Message { from, name, json });
+            others.into_iter().for_each(|id| super::notify(s, id, call.clone()));
+            ok(())
+        }
+        Request::CallService(name, json) => {
+            let owner = s.plugins.list.iter().find(|p| p.services.contains(&name)).map(|p| p.id);
+            let Some(owner) = owner else {
+                let all = s.plugins.list.iter().flat_map(|p| p.services.iter().map(String::as_str));
+                return Err(names::unknown("service", &name, all));
+            };
+            match super::call_and_drain(s, owner, &encode(&Call::Service { name: name.clone(), json })) {
+                Ok(out) => ok(decode::<Result<String, String>>(&out)??),
+                Err(CallError::Busy) => Err(format!("the plugin with the service {name} is busy with something that led to this call")),
+                Err(CallError::Off) => Err(format!("the plugin with the service {name} crashed")),
+            }
+        }
+    }
+}
+
+fn is_removed(s: &Server, id: EntityId) -> bool {
+    s.worlds.iter().any(|w| w.entities.get(&id).is_some_and(|e| e.removed))
+}
+
+fn slot_index(p: &Player, slot: Slot) -> Result<usize, String> {
+    Ok(match slot {
+        Slot::Hand => p.inventory.hand_slot(0),
+        Slot::OffHand => 45,
+        Slot::Helmet => 5,
+        Slot::Chestplate => 6,
+        Slot::Leggings => 7,
+        Slot::Boots => 8,
+        Slot::Hotbar(n) if n < 9 => 36 + n as usize,
+        Slot::Main(n) if n < 27 => 9 + n as usize,
+        Slot::Hotbar(n) => return Err(format!("there is no hotbar slot {n}, use 0 to 8")),
+        Slot::Main(n) => return Err(format!("there is no slot {n} in the main inventory, use 0 to 26")),
+    })
+}
+fn slot_name(i: usize) -> Slot {
+    match i {
+        5 => Slot::Helmet,
+        6 => Slot::Chestplate,
+        7 => Slot::Leggings,
+        8 => Slot::Boots,
+        45 => Slot::OffHand,
+        36.. => Slot::Hotbar(i as u8 - 36),
+        _ => Slot::Main(i as u8 - 9),
+    }
+}
+
+fn entity_info(s: &Server, r: EntityRef) -> EntityInfo {
+    let Some(id) = find(s, r) else {
+        return ui::hologram(s, r).map(|(d, p)| EntityInfo { kind: "text_display".into(), place: place(d, p), ..Default::default() }).unwrap_or_default();
+    };
+    let Some(b) = s.body(id) else { return EntityInfo::default() };
+    let max = b.ty().attributes.get("max_health").copied().unwrap_or(0.0) as f32;
+    let (player, entity) = (s.players.get(&id), s.world(b.dim).entities.get(&id));
+    let (health, item) = match (player, entity.map(|e| &e.kind)) {
+        (Some(p), _) => (p.vitals.health, None),
+        (_, Some(Kind::Mob(m))) => (m.health, None),
+        (_, Some(Kind::Item(i))) => (0.0, Some(item::to_data(&i.item))),
+        _ => (0.0, None),
+    };
+    let custom_name = || {
+        let mut r = b.meta.get(metadata::ENTITY_DATA_CUSTOM_NAME)?;
+        if !r.bool().ok()? {
+            return None;
+        }
+        Some(text::to_legacy(&gourd_protocol::Nbt::read_network(&mut r).ok()??))
+    };
+    EntityInfo {
+        kind: b.ty().name.into(),
+        name: player.map(|p| p.profile.name.clone()).or_else(custom_name),
+        place: Place { yaw: b.yaw, pitch: b.pitch, ..place(b.dim, b.pos) },
+        eye: b.eye().into(),
+        velocity: b.vel.into(),
+        on_ground: b.on_ground,
+        is_player: player.is_some(),
+        is_mob: matches!(entity.map(|e| &e.kind), Some(Kind::Mob(_))),
+        health,
+        max_health: max.max(health),
+        age: b.age,
+        item,
+        vehicle: b.vehicle.and_then(|v| entity_ref(s, v)),
+    }
+}
+fn place(d: Dim, p: Vec3) -> Place {
+    Place { world: dim(d), pos: p.into(), yaw: 0.0, pitch: 0.0 }
+}
+fn mode(m: GameMode) -> types::GameMode {
+    match m {
+        GameMode::Survival => types::GameMode::Survival,
+        GameMode::Creative => types::GameMode::Creative,
+        GameMode::Adventure => types::GameMode::Adventure,
+        GameMode::Spectator => types::GameMode::Spectator,
+    }
+}
+fn player_info(p: &Player) -> PlayerInfo {
+    let v = &p.vitals;
+    PlayerInfo {
+        gamemode: mode(p.gamemode),
+        food: v.food,
+        saturation: v.saturation,
+        xp_level: v.xp_level,
+        xp_progress: v.xp_progress,
+        ping: p.ping,
+        op_level: p.op_level,
+        sneaking: p.sneaking,
+        sprinting: p.sprinting,
+        flying: p.flying,
+        can_fly: p.may_fly(),
+        fly_speed: p.fly_speed,
+        walk_speed: p.walk_speed,
+        hotbar_slot: p.inventory.selected as u8,
+        dead: p.dead,
+        language: p.info.locale.clone(),
+        address: p.conn.addr.ip().to_string(),
+    }
+}
+
+fn change_entity(s: &mut Server, id: EntityId, c: EntityChange) -> Result<(), String> {
+    let is_player = s.players.contains_key(&id);
+    let flags = metadata::ENTITY_DATA_SHARED_FLAGS_ID;
+    match c {
+        EntityChange::Teleport(p) => teleport(s, id, dim_back(p.world), position(p.pos)?, Some((number(p.yaw)?, number(p.pitch)?.clamp(-90.0, 90.0)))),
+        EntityChange::Move(d, p) => teleport(s, id, dim_back(d), position(p)?, None),
+        EntityChange::Velocity(v) => {
+            let v = velocity(v)?;
+            if let Some(b) = s.body_mut(id) {
+                (b.vel, b.push) = (v, true);
+            }
+        }
+        EntityChange::Health(h) => set_health(s, id, number(h)?),
+        EntityChange::Heal(h) => survival::heal(s, id, number(h)?.max(0.0)),
+        EntityChange::Damage { amount, attacker, kind } => {
+            let kind = names::id(NameKind::DamageType, &kind)?;
+            let cause = match attacker.and_then(|a| find(s, a)) {
+                Some(a) => Cause::by(kind, a),
+                None => Cause::new(kind),
+            };
+            survival::hurt(s, id, number(amount)?.max(0.0), cause);
+        }
+        EntityChange::Effect { name, level, ticks } => {
+            let effect = names::id(NameKind::Effect, &name)?;
+            survival::add_effect(s, id, effect, level.clamp(0, 255), ticks.max(1));
+        }
+        EntityChange::ClearEffect(name) => {
+            let effect = name.map(|n| names::id(NameKind::Effect, &n)).transpose()?;
+            survival::clear_effect(s, id, effect);
+        }
+        EntityChange::Name(n) => {
+            if is_player {
+                return Err("the name above players can't be changed, use set_tab_name for the player list".into());
+            }
+            if let Some(b) = s.body_mut(id) {
+                b.meta.set(metadata::ENTITY_DATA_CUSTOM_NAME_VISIBLE, |p| p.bool(n.is_some()));
+                b.meta.set(metadata::ENTITY_DATA_CUSTOM_NAME, |p| p.option(n, |p, n| p.text(&text::parse(&n))));
+            }
+        }
+        EntityChange::Glowing(on) => s.body_mut(id).into_iter().for_each(|b| b.meta.set_bit(flags, 6, on)),
+        EntityChange::Invisible(on) => s.body_mut(id).into_iter().for_each(|b| b.meta.set_bit(flags, 5, on)),
+        EntityChange::Gravity(on) => s.body_mut(id).into_iter().for_each(|b| b.meta.set(metadata::ENTITY_DATA_NO_GRAVITY, |p| p.bool(!on))),
+        EntityChange::Silent(on) => s.body_mut(id).into_iter().for_each(|b| b.meta.set(metadata::ENTITY_DATA_SILENT, |p| p.bool(on))),
+        EntityChange::Equip(slot, i) => {
+            let i = item::from_data(&i)?;
+            if let Some(p) = s.players.get(&id) {
+                let n = slot_index(p, slot)?;
+                s.set_slot(id, n, i);
+            } else if let Some(b) = s.body_mut(id) {
+                let n = match slot {
+                    Slot::OffHand => 1,
+                    Slot::Boots => 2,
+                    Slot::Leggings => 3,
+                    Slot::Chestplate => 4,
+                    Slot::Helmet => 5,
+                    _ => 0,
+                };
+                b.equipment[n] = i;
+            }
+        }
+        EntityChange::Ride(vehicle) => {
+            let vehicle = vehicle.and_then(|v| find(s, v));
+            let above = |mut v: Option<EntityId>| {
+                // no circles
+                for _ in 0..16 {
+                    match v {
+                        Some(e) if e == id => return true,
+                        Some(e) => v = s.body(e).and_then(|b| b.vehicle),
+                        None => return false,
+                    }
+                }
+                true
+            };
+            if above(vehicle) {
+                return Err("an entity can't ride itself".into());
+            }
+            if let Some(old) = s.body_mut(id).and_then(|b| std::mem::replace(&mut b.vehicle, vehicle))
+                && let Some(o) = s.body_mut(old)
+            {
+                o.passengers.retain(|p| *p != id);
+            }
+            if let Some(v) = vehicle.and_then(|v| s.body_mut(v)) {
+                v.passengers.push(id);
+            }
+        }
+        EntityChange::Text(_) => return Err("only holograms have text".into()),
+        EntityChange::Remove => {
+            if !is_player {
+                s.worlds.iter_mut().filter_map(|w| w.entities.get_mut(&id)).for_each(|e| e.removed = true);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn teleport(s: &mut Server, id: EntityId, d: Dim, pos: Vec3, look: Option<(f32, f32)>) {
+    let b = block_pos(pos);
+    s.load_chunk_now(d, (b.0 >> 4, b.2 >> 4));
+    let Some(old) = s.body(id).map(|b| b.dim) else { return };
+    if let Some(p) = s.players.get_mut(&id) {
+        let (yaw, pitch) = look.unwrap_or((p.body.yaw, p.body.pitch));
+        if old == d {
+            s.teleport(id, pos, yaw, pitch);
+        } else {
+            (p.body.yaw, p.body.pitch) = (yaw, pitch);
+            s.change_dim(id, d, pos);
+        }
+        return;
+    }
+    let Some(mut e) = s.world_mut(old).entities.remove(&id) else { return };
+    e.body.pos = pos;
+    e.body.fall_distance = 0.0;
+    if let Some((yaw, pitch)) = look {
+        (e.body.yaw, e.body.pitch, e.body.head_yaw) = (yaw, pitch, yaw);
+    }
+    e.body.dim = d;
+    s.world_mut(d).entities.insert(id, e);
+}
+
+fn set_health(s: &mut Server, id: EntityId, h: f32) {
+    if h <= 0.0 {
+        survival::hurt(s, id, f32::MAX, Cause::new(gourd_data::damage_type::GENERIC_KILL));
+        return;
+    }
+    if let Some(p) = s.players.get_mut(&id) {
+        if !p.dead {
+            p.vitals.health = h.min(1024.0);
+            survival::send_all(s, id);
+        }
+        return;
+    }
+    for w in &mut s.worlds {
+        if let Some(Kind::Mob(m)) = w.entities.get_mut(&id).map(|e| &mut e.kind) {
+            m.health = h;
+        }
+    }
+}
+
+fn change_player(s: &mut Server, id: EntityId, c: PlayerChange) -> Result<(), String> {
+    let Some(p) = s.players.get_mut(&id) else { return Ok(()) };
+    match c {
+        PlayerChange::Gamemode(m) => {
+            let m = GameMode::from_id(m as i32).unwrap_or(GameMode::Survival);
+            s.set_gamemode(id, m);
+        }
+        PlayerChange::Food(f) => {
+            p.vitals.food = f.clamp(0, 20);
+            survival::send_all(s, id);
+        }
+        PlayerChange::Saturation(v) => {
+            p.vitals.saturation = number(v)?.clamp(0.0, 20.0);
+            survival::send_all(s, id);
+        }
+        PlayerChange::XpLevel(l) => {
+            p.vitals.xp_level = l.max(0);
+            survival::send_all(s, id);
+        }
+        PlayerChange::XpProgress(v) => {
+            p.vitals.xp_progress = number(v)?.clamp(0.0, 1.0);
+            survival::send_all(s, id);
+        }
+        PlayerChange::AddXp(n) => survival::add_xp(s, id, n),
+        PlayerChange::AllowFlight(on) => {
+            p.fly_allowed = on;
+            p.flying &= p.may_fly();
+            p.send_abilities();
+        }
+        PlayerChange::Flying(on) => {
+            p.fly_allowed |= on;
+            p.flying = on;
+            p.send_abilities();
+        }
+        PlayerChange::FlySpeed(v) => {
+            p.fly_speed = number(v)?.clamp(0.0, 20.0);
+            p.send_abilities();
+        }
+        PlayerChange::WalkSpeed(v) => {
+            p.walk_speed = number(v)?.clamp(0.0, 10.0);
+            p.send_abilities();
+            // the client walks by the attribute, the ability only changes its view
+            let speed = p.body.ty().attributes.get("movement_speed").copied().unwrap_or(0.1) * p.walk_speed as f64;
+            let attribute = gourd_data::attribute::MOVEMENT_SPEED as i32;
+            p.send(Packet::new(s2c::UPDATE_ATTRIBUTES).varint(id).varint(1).varint(attribute).f64(speed).varint(0));
+        }
+        PlayerChange::HotbarSlot(n) => {
+            if n > 8 {
+                return Err(format!("there is no hotbar slot {n}, use 0 to 8"));
+            }
+            p.inventory.selected = n as usize;
+            p.send(Packet::new(s2c::SET_HELD_SLOT).varint(n as i32));
+            s.held_item_changed(id);
+        }
+        PlayerChange::Kick(reason) => s.kick(id, text::parse(&reason)),
+        PlayerChange::Respawn => {
+            if p.dead {
+                survival::respawn(s, id);
+            }
+        }
+        PlayerChange::Permission(permission, on) => {
+            let name = p.profile.name.clone();
+            s.plugins.permissions.set(&name, permission, on, &s.config.plugin_dir).map_err(|e| format!("{e:#}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn fill(s: &mut Server, d: Dim, a: types::BlockPos, b: types::BlockPos, state: &str, only: Option<&str>) -> Result<u32, String> {
+    let state = names::state(state)?;
+    let (lo, hi) = ([a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)], [a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)]);
+    position(types::BlockPos::new(lo[0], lo[1], lo[2]).into())?;
+    position(types::BlockPos::new(hi[0], hi[1], hi[2]).into())?;
+    let (y0, y1) = (lo[1].max(d.min_y()), hi[1].min(d.min_y() + d.height() - 1));
+    let size = |a: i32, b: i32| (b as i64 - a as i64 + 1).max(0);
+    // each side is at most 60 million, so this can't overflow with a height of 384
+    let n = size(lo[0], hi[0]).saturating_mul(size(lo[2], hi[2])).saturating_mul(size(y0, y1));
+    if n > FILL_LIMIT {
+        return Err(format!("this box has {n} blocks, at most {FILL_LIMIT} can be filled at once"));
+    }
+    if let Some(o) = only {
+        names::state_matches(0, o)?;
+    }
+    let mut matches = std::collections::HashMap::<State, bool>::new();
+    let mut changed = 0;
+    for x in lo[0]..=hi[0] {
+        for z in lo[2]..=hi[2] {
+            s.load_chunk_now(d, (x >> 4, z >> 4));
+            for y in y0..=y1 {
+                let old = s.block(d, (x, y, z));
+                let fits = only.is_none_or(|o| *matches.entry(old).or_insert_with(|| names::state_matches(old, o).unwrap_or(false)));
+                if fits && old != state {
+                    s.set_block(d, (x, y, z), state);
+                    changed += 1;
+                }
+            }
+        }
+    }
+    Ok(changed)
+}
+
+fn raycast(s: &Server, d: Dim, from: Vec3, dir: Vec3, length: f64, entities: bool, ignore: Option<EntityId>) -> Option<HitData> {
+    let w = s.world(d);
+    let block = crate::physics::raycast(w, from, dir.map(|c| c * length));
+    let reach = block.map_or(length, |b| distance(from, b.2));
+    let hit = |b: &Body| {
+        let (half, h) = (b.ty().width / 2.0, b.ty().height);
+        let (min, max) = ([b.pos[0] - half, b.pos[1], b.pos[2] - half], [b.pos[0] + half, b.pos[1] + h, b.pos[2] + half]);
+        let (mut near, mut far) = (0.0f64, reach);
+        for i in 0..3 {
+            if dir[i].abs() < 1e-9 {
+                if from[i] < min[i] || from[i] > max[i] {
+                    return None;
+                }
+            } else {
+                let (a, b) = ((min[i] - from[i]) / dir[i], (max[i] - from[i]) / dir[i]);
+                (near, far) = (near.max(a.min(b)), far.min(a.max(b)));
+            }
+        }
+        (near <= far).then_some((near, body_ref(b)))
+    };
+    let spectator = |p: &&Player| p.gamemode != GameMode::Spectator && !p.dead;
+    let bodies = s.players.values().filter(spectator).map(|p| &p.body).chain(w.entities.values().filter(|e| !e.removed).map(|e| &e.body));
+    let entity = if entities {
+        bodies.filter(|b| b.dim == d && Some(b.id) != ignore).filter_map(hit).min_by(|a, b| a.0.total_cmp(&b.0))
+    } else {
+        None
+    };
+    if let Some((t, e)) = entity {
+        let pos: Vec3 = std::array::from_fn(|i| from[i] + dir[i] * t);
+        return Some(HitData { pos: pos.into(), block: None, face: None, entity: Some(e) });
+    }
+    let (p, face, at) = block?;
+    Some(HitData {
+        pos: at.into(),
+        block: Some(BlockRef { world: dim(d), pos: p.into(), state: w.get(p) }),
+        face: Some(crate::blocks::FACE_NAMES[face].into()),
+        entity: None,
+    })
+}
+
+/// A sound that follows the player.
+fn sound_for(p: &Player, id: u16, volume: f32, pitch: f32) {
+    let packet = Packet::new(s2c::SOUND_ENTITY).varint(id as i32 + 1).varint(0).varint(p.body.id);
+    p.send(packet.f32(volume).f32(pitch).i64(rand::random()));
+}
+
+fn particles(at: Vec3, w: &Particle) -> Result<Packet, String> {
+    let id = names::id(NameKind::Particle, &w.name)?;
+    let name = gourd_data::name_of("particle_type", id);
+    let argb = (w.color | 0xFF00_0000) as i32;
+    let of = |kind: &str| w.of.as_deref().ok_or_else(|| format!("the particle \"{name}\" needs {kind}: particles(\"{name}\").of(\"...\")"));
+    let k = Packet::new(s2c::LEVEL_PARTICLES).varint(id as i32);
+    let k = match name {
+        "dust" => k.i32(w.color as i32 & 0xFF_FFFF).f32(number(w.size)?.clamp(0.01, 4.0)),
+        "dust_color_transition" => k.i32(w.color as i32 & 0xFF_FFFF).i32(0xFF_FFFF).f32(number(w.size)?.clamp(0.01, 4.0)),
+        "entity_effect" | "flash" | "tinted_leaves" => k.i32(argb),
+        "effect" | "instant_effect" => k.i32(argb).f32(1.0),
+        "dragon_breath" => k.f32(1.0),
+        "block" | "block_marker" | "falling_dust" | "dust_pillar" | "block_crumble" => k.varint(names::state(of("a block")?)? as i32),
+        "item" => k.varint(names::id(NameKind::Item, of("an item")?)? as i32).varint(1).varint(0).varint(0),
+        "geyser" | "geyser_base" | "geyser_poof" | "geyser_plume" | "sculk_charge" | "vibration" | "trail" | "current_down" | "bubble_column_up"
+        | "shriek" => {
+            return Err(format!("the particle \"{name}\" is not supported"));
+        }
+        _ => k,
+    };
+    let speed = number(w.speed)?;
+    let spread = position(w.spread)?;
+    Ok(k.bool(false)
+        .bool(false)
+        .f64(at[0])
+        .f64(at[1])
+        .f64(at[2])
+        .f32(spread[0] as f32)
+        .f32(spread[1] as f32)
+        .f32(spread[2] as f32)
+        .f32(speed)
+        .f32(speed)
+        .f32(speed)
+        .varint(w.count.clamp(0, 5000))
+        .varint(0))
+}

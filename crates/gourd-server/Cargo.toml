@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 gourd-data.workspace = true
+gourd-plugin-types = { path = "../gourd-plugin-types" }
 gourd-protocol.workspace = true
 gourd-world.workspace = true
 anyhow.workspace = true
@@ -20,6 +21,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 md-5 = "0.10"
 uuid.workspace = true
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "runtime", "std"] }
 
 [[bin]]
 name = "gourd"
