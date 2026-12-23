@@ -162,6 +162,7 @@ fn events_and_commands() {
     say(&mut a, "ok from alias");
     a.command("t fail");
     say(&mut a, "wrong");
+    a.command("unop"); // some test servers make everyone an operator
     a.command("vip");
     say(&mut a, "permission");
     a.command("t grant");
@@ -421,6 +422,7 @@ fn examples_run() {
     say(&mut a, "First corner: 0 -61 0");
     a.click_block((2, -61, 2), 1);
     say(&mut a, "Second corner: 2 -61 2");
+    a.command("unop");
     a.command("region create home");
     say(&mut a, "permission");
     a.command("opme");
