@@ -8,6 +8,7 @@ pub mod commands;
 pub mod config;
 pub mod containers;
 pub mod crafting;
+pub mod crypto;
 pub mod entity;
 pub mod events;
 pub mod fluids;

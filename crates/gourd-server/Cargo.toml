@@ -20,6 +20,12 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 md-5 = "0.10"
 uuid.workspace = true
+aes = "0.8"
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+ureq = "3"
 
 [[bin]]
 name = "gourd"
