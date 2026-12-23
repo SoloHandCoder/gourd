@@ -1,0 +1,12 @@
+[package]
+name = "gourd-plugin"
+description = "Write plugins for the Gourd Minecraft server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gourd-plugin-macros = { path = "../gourd-plugin-macros" }
+gourd-plugin-types = { path = "../gourd-plugin-types" }
+serde.workspace = true
+serde_json.workspace = true

@@ -195,7 +195,7 @@ impl Terrain {
     }
 
     /// Per block biomes of the sections of a chunk.
-    fn biomes(&self, (cx, cz): ChunkPos, s: &mut Scratch) -> Vec<Cells> {
+    pub(crate) fn biomes(&self, (cx, cz): ChunkPos, s: &mut Scratch) -> Vec<Cells> {
         let n = self.dim.sections();
         let v = Vol { size: [6, n * 4 + 2, 6], min: [cx * 16 - 4, self.dim.min_y() - 4, cz * 16 - 4], step: [4; 3] };
         let cells = self.cells(&v, s);

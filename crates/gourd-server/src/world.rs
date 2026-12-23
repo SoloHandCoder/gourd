@@ -12,10 +12,26 @@ pub struct World {
     pub changed: HashSet<BlockPos>,
     /// Chunks whose light changed and must be resent.
     pub relit: HashSet<ChunkPos>,
+    /// Changed blocks whose light is not updated yet, see `light.rs`.
+    pub unlit: HashMap<ChunkPos, Vec<gourd_world::light::Change>>,
     /// Scheduled block ticks: due game time -> (position, block id).
     pub ticks: BTreeMap<u64, Vec<(BlockPos, u16)>>,
+    /// Furnaces, hoppers and brewing stands of loaded chunks, see `containers`.
+    pub machines: HashMap<ChunkPos, Vec<BlockPos>>,
+    /// What `ticks` holds, to find duplicates quickly.
+    pub scheduled: HashSet<(BlockPos, u16)>,
+    /// Scheduled fluid ticks.
+    pub fluid_ticks: crate::fluids::Schedule,
+    pub updates: crate::blocks::Updates,
+    /// Who is writing on which sign.
+    pub sign_editors: HashMap<BlockPos, EntityId>,
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
+    pub redstone: crate::redstone::Data,
+    /// Saved entities of types that don't exist in this version, kept for the next save.
+    pub unknown_entities: HashMap<ChunkPos, Vec<gourd_protocol::Nbt>>,
+    /// Chunks whose last save contained entities.
+    pub(crate) stored_entities: std::collections::HashSet<ChunkPos>,
 }
 
 impl World {
@@ -26,15 +42,42 @@ impl World {
             entities: HashMap::new(),
             changed: HashSet::new(),
             relit: HashSet::new(),
+            unlit: HashMap::new(),
             ticks: BTreeMap::new(),
+            machines: HashMap::new(),
+            scheduled: HashSet::new(),
+            fluid_ticks: Default::default(),
+            updates: Default::default(),
+            sign_editors: HashMap::new(),
             pending: HashSet::new(),
+            redstone: Default::default(),
+            unknown_entities: HashMap::new(),
+            stored_entities: Default::default(),
         }
     }
     pub fn chunk_at(&self, (x, _, z): BlockPos) -> Option<&Chunk> {
         self.chunks.get(&(x >> 4, z >> 4))
     }
+    /// For changing blocks or block entities: the chunk will be saved.
     pub fn chunk_at_mut(&mut self, (x, _, z): BlockPos) -> Option<&mut Chunk> {
-        self.chunks.get_mut(&(x >> 4, z >> 4))
+        let c = self.chunks.get_mut(&(x >> 4, z >> 4))?;
+        c.dirty = true;
+        Some(c)
+    }
+    /// Scheduled ticks in the given chunks as they are saved: position, block and delay.
+    pub fn ticks_in(&self, chunks: &HashSet<ChunkPos>, now: u64) -> HashMap<ChunkPos, Vec<(BlockPos, u16, i32)>> {
+        let mut out: HashMap<ChunkPos, Vec<_>> = HashMap::new();
+        for (due, list) in &self.ticks {
+            for &(p, block) in list.iter().filter(|(p, _)| chunks.contains(&(p.0 >> 4, p.2 >> 4))) {
+                out.entry((p.0 >> 4, p.2 >> 4)).or_default().push((p, block, due.saturating_sub(now) as i32));
+            }
+        }
+        // saved with the block they are in, which is enough to schedule them again
+        for (due, p) in self.fluid_ticks.iter().filter(|(_, p)| chunks.contains(&(p.0 >> 4, p.2 >> 4))) {
+            let block = gourd_data::info(self.get(p)).block;
+            out.entry((p.0 >> 4, p.2 >> 4)).or_default().push((p, block, due.saturating_sub(now) as i32));
+        }
+        out
     }
     /// Block state, air where nothing is loaded.
     pub fn get(&self, p: BlockPos) -> State {
@@ -48,10 +91,11 @@ impl World {
     }
     /// Changes a block and tells clients, without neighbour updates. Prefer `Server::set_block`.
     pub fn set_raw(&mut self, p: BlockPos, state: State) -> State {
-        let Some(c) = self.chunk_at_mut(p) else { return 0 };
+        let Some(c) = self.chunks.get_mut(&(p.0 >> 4, p.2 >> 4)) else { return 0 };
         let old = c.set(p.0, p.1, p.2, state);
         if old != state {
             self.changed.insert(p);
+            self.updates.count_random(p, self.dim, old, state);
         }
         old
     }

@@ -4,9 +4,13 @@ use gourd_data::packet::play_s2c as s2c;
 use gourd_protocol::Packet;
 use gourd_world::{Chunk, ChunkPos, Dim};
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 /// Chunks out to this many beyond the view distance stay loaded.
 const KEEP: i32 = 2;
+/// Ticks between autosaves, 5 minutes.
+const AUTOSAVE: u64 = 6000;
 
 fn in_view(center: ChunkPos, c: ChunkPos, dist: i32) -> bool {
     (c.0 - center.0).abs() <= dist && (c.1 - center.1).abs() <= dist
@@ -18,6 +22,12 @@ pub fn area(center: ChunkPos, dist: i32) -> Vec<ChunkPos> {
     v
 }
 
+/// Loads and generates chunks. Apart from the global pool, which the tick itself uses and must never wait for.
+static CHUNK_POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
+    rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("chunks {i}")).build().expect("threads can be started")
+});
+
 impl Server {
     /// Starts loading a chunk in the background unless it is loaded or on its way.
     pub fn request_chunk(&mut self, dim: Dim, pos: ChunkPos) {
@@ -26,12 +36,28 @@ impl Server {
             return;
         }
         let (tx, storage, generator) = (self.chunk_tx.clone(), self.storage.clone(), self.generator.clone());
-        rayon::spawn(move || {
+        let animals = self.config.spawn_mobs;
+        CHUNK_POOL.spawn(move || {
             let c = storage.load(dim, pos).unwrap_or_else(|e| {
                 tracing::error!("chunk {pos:?} in {} is damaged, regenerating: {e:#}", dim.name());
                 None
             });
-            let _ = tx.send(c.unwrap_or_else(|| generator.generate(dim, pos)));
+            // the server waits for the last chunk before it closes the storage
+            drop(storage);
+            let generate = || {
+                let mut c = generator.generate(dim, pos);
+                if animals {
+                    crate::mobs::populate(&mut c);
+                }
+                c
+            };
+            // a panic in this thread would end the whole server; the empty chunk is only saved if somebody builds there
+            let mut c = c.or_else(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(generate)).ok()).unwrap_or_else(|| {
+                tracing::error!("chunk {pos:?} in {} could not be generated and stays empty, please report this", dim.name());
+                Chunk::new(dim, pos)
+            });
+            gourd_world::light::prepare(&mut c);
+            let _ = tx.send(c);
         });
     }
     /// Loads a chunk right now.
@@ -46,31 +72,60 @@ impl Server {
     }
     fn add_chunk(&mut self, mut c: Chunk) {
         let (dim, pos) = (c.dim, c.pos);
-        let entities = std::mem::take(&mut c.entities);
+        let (entities, ticks) = (std::mem::take(&mut c.entities), std::mem::take(&mut c.ticks));
+        c.entities_live = true;
+        c.dirty |= !entities.is_empty(); // they may be gone or elsewhere at the next save
         let flows = std::mem::take(&mut c.flows);
         let w = self.world_mut(dim);
         w.pending.remove(&pos);
         w.chunks.insert(pos, c);
+        let relit = gourd_world::light::join(&mut w.chunks, pos);
+        w.relit.extend(relit);
+        for (p, block, delay) in ticks {
+            if gourd_data::info(self.block(dim, p)).block == block {
+                self.schedule_tick(dim, p, delay.max(0) as u64);
+                if gourd_data::info(self.block(dim, p)).fluid != 0 {
+                    crate::fluids::schedule(self, dim, p);
+                }
+            }
+        }
         self.load_entities(dim, pos, entities);
         for p in flows {
-            self.schedule_tick(dim, p, 1);
+            crate::fluids::schedule(self, dim, p);
         }
+        crate::containers::chunk_loaded(self, dim, pos);
     }
 
     pub fn tick_chunks(&mut self) {
-        while let Ok(c) = self.chunk_rx.try_recv() {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(15)
+            && let Ok(c) = self.chunk_rx.try_recv()
+        {
             self.add_chunk(c);
         }
+        crate::light::tick(self, Duration::from_millis(10));
+        self.send_block_changes();
         let ids: Vec<_> = self.players.keys().copied().collect();
         for id in ids {
             self.stream_chunks(id);
         }
-        self.send_block_changes();
         if self.tick % 100 == 0 {
             self.unload_chunks();
         }
-        if self.tick % 6000 == 5999 {
-            self.save_all();
+        if self.tick % AUTOSAVE == AUTOSAVE - 1 {
+            self.save_level();
+            self.save_players();
+            for dim in Dim::ALL {
+                self.mark_entity_chunks(dim);
+                let w = self.world(dim);
+                let changed: Vec<_> = w.chunks.values().filter(|c| c.dirty).map(|c| (dim, c.pos)).collect();
+                self.save_queue.extend(changed);
+            }
+        }
+        let some = self.save_queue.len().min(8);
+        let some = self.save_queue.split_off(self.save_queue.len() - some);
+        for dim in Dim::ALL {
+            self.save_chunks(dim, some.iter().filter(|c| c.0 == dim).map(|c| c.1).collect(), false);
         }
     }
 
@@ -94,7 +149,10 @@ impl Server {
         let window: Vec<ChunkPos> = p.wanted.iter().take(64).copied().collect();
         let (conn, budget) = (p.conn.clone(), (p.chunk_rate.ceil() as usize).clamp(1, 64));
         let w = self.world(dim);
-        let ready: Vec<ChunkPos> = window.iter().filter(|c| w.chunks.contains_key(c)).take(budget).copied().collect();
+        // Neighbours in view first, as their light still changes this chunk.
+        let around = |c: &ChunkPos| area(*c, 1).into_iter().filter(|c| in_view(center, *c, dist));
+        let ready: Vec<ChunkPos> = window.iter().filter(|c| around(c).all(|c| w.chunks.contains_key(&c))).take(budget).copied().collect();
+        let missing: Vec<ChunkPos> = window.iter().flat_map(around).filter(|c| !w.chunks.contains_key(c) && !w.pending.contains(c)).collect();
         if !ready.is_empty() {
             use rayon::prelude::*;
             let packets: Vec<_> = ready.par_iter().map(|c| w.chunks[c].to_packet().build()).collect();
@@ -106,7 +164,7 @@ impl Server {
             p.chunks.extend(ready);
             p.batches_in_flight += 1;
         }
-        for c in window {
+        for c in missing {
             self.request_chunk(dim, c);
         }
     }
@@ -139,8 +197,9 @@ impl Server {
                 }
             }
             for pos in w.relit.drain() {
-                let Some(c) = w.chunks.get(&pos) else { continue };
-                let b = c.write_light(Packet::new(s2c::LIGHT_UPDATE).varint(pos.0).varint(pos.1)).build();
+                let Some(c) = w.chunks.get_mut(&pos) else { continue };
+                let changed = std::mem::take(&mut c.light_changed);
+                let b = c.write_light(Packet::new(s2c::LIGHT_UPDATE).varint(pos.0).varint(pos.1), changed).build();
                 for p in self.players.values().filter(|p| p.body.dim == w.dim && p.chunks.contains(&pos)) {
                     p.conn.send_bytes(b.clone());
                 }
@@ -159,34 +218,98 @@ impl Server {
                 .filter(|c| !views.iter().any(|v| v.0 == dim && in_view(v.1, **c, v.2)) && !(dim == Dim::Overworld && in_view(spawn, **c, 1)))
                 .copied()
                 .collect();
+            if gone.is_empty() {
+                continue;
+            }
+            crate::light::tick(self, Duration::MAX);
+            for &pos in &gone {
+                self.store_entities(dim, pos);
+            }
+            self.save_chunks(dim, gone.clone(), true);
+            let w = self.world_mut(dim);
             for pos in gone {
-                let entities = self.unload_entities(dim, pos);
-                let mut c = self.worlds[i].chunks.remove(&pos).unwrap();
-                c.dirty |= !entities.is_empty();
-                c.entities = entities;
-                self.save_chunk(c);
+                w.chunks.remove(&pos);
+                w.stored_entities.remove(&pos);
             }
         }
     }
-    fn save_chunk(&self, c: Chunk) {
-        // Written on this thread so a chunk can never be loaded again before its save finished.
-        if c.dirty
-            && let Err(e) = self.storage.save(c.dim, &c)
-        {
-            tracing::error!("could not save chunk {:?}: {e:#}", c.pos);
+    /// Takes the entities out of the world and puts them into their chunk.
+    fn store_entities(&mut self, dim: Dim, pos: ChunkPos) {
+        let entities = self.unload_entities(dim, pos);
+        if let Some(c) = self.world_mut(dim).chunks.get_mut(&pos) {
+            c.dirty |= !entities.is_empty();
+            c.entities = entities;
+            c.entities_live = false;
         }
     }
-    /// Writes all chunks and players to disk.
-    pub fn save_all(&mut self) {
-        for w in &mut self.worlds {
-            for c in w.chunks.values_mut().filter(|c| c.dirty) {
-                match self.storage.save(w.dim, c) {
-                    Ok(()) => c.dirty = false,
-                    Err(e) => tracing::error!("could not save chunk {:?}: {e:#}", c.pos),
-                }
+    /// Hands changed chunks to the storage, which writes them in the background. Unless `now` is set, chunks whose light
+    /// is not up to date wait for the next autosave.
+    fn save_chunks(&mut self, dim: Dim, mut chunks: HashSet<ChunkPos>, now: bool) {
+        let (storage, time) = (self.storage.clone(), self.game_time);
+        let w = self.world_mut(dim);
+        chunks.retain(|c| w.chunks.get(c).is_some_and(|c| c.dirty) && (now || !w.unlit.contains_key(c)));
+        if chunks.is_empty() {
+            return;
+        }
+        let mut ticks = w.ticks_in(&chunks, time);
+        for pos in chunks {
+            let entities = self.chunk_entities(dim, pos);
+            let w = self.world_mut(dim);
+            let Some(c) = w.chunks.get_mut(&pos) else { continue };
+            let live = c.entities_live;
+            if live {
+                (c.entities, c.entities_live) = (entities, false);
+            }
+            if c.entities.is_empty() {
+                w.stored_entities.remove(&pos);
+            } else {
+                w.stored_entities.insert(pos);
+            }
+            c.ticks = ticks.remove(&pos).unwrap_or_default();
+            match storage.save(dim, c) {
+                Ok(()) => c.dirty = false,
+                Err(e) => tracing::error!("could not save chunk {pos:?}: {e:#}"),
+            }
+            c.ticks.clear();
+            if live {
+                c.entities.clear();
+                c.entities_live = true;
             }
         }
+    }
+    /// Entities move without touching blocks: chunks that have some now, or had some at the last save, must be saved.
+    fn mark_entity_chunks(&mut self, dim: Dim) {
+        let w = self.world_mut(dim);
+        let now: Vec<ChunkPos> = w.entities.values().map(|e| e.body.chunk()).chain(w.stored_entities.iter().copied()).collect();
+        for pos in now {
+            if let Some(c) = w.chunks.get_mut(&pos) {
+                c.dirty = true;
+            }
+        }
+    }
+    fn save_players(&mut self) {
         let ids: Vec<_> = self.players.keys().copied().collect();
         ids.into_iter().for_each(|id| self.save_player(id));
+    }
+    /// Writes everything to disk and waits for it. Entities stay in the world.
+    pub fn save_all(&mut self) {
+        crate::light::tick(self, Duration::MAX);
+        for dim in Dim::ALL {
+            self.mark_entity_chunks(dim);
+            self.save_chunks(dim, self.world(dim).chunks.keys().copied().collect(), true);
+        }
+        self.save_players();
+        self.save_level();
+        if let Err(e) = self.storage.flush() {
+            tracing::error!("the world is not saved completely: {e:#}");
+        }
+    }
+    /// The last save: also takes all entities out of the world.
+    pub(crate) fn save_and_close(&mut self) {
+        for dim in Dim::ALL {
+            let all: Vec<ChunkPos> = self.world(dim).chunks.keys().copied().collect();
+            all.into_iter().for_each(|pos| self.store_entities(dim, pos));
+        }
+        self.save_all();
     }
 }

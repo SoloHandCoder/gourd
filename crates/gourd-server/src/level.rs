@@ -1,0 +1,169 @@
+//! The world as a whole: which one is opened and how it is generated, `level.dat` and its companions.
+use crate::Config;
+use crate::server::Server;
+use anyhow::{Context, Result, bail, ensure};
+use gourd_data::{DATA_VERSION, VERSION};
+use gourd_protocol::{Nbt, compound};
+use gourd_world::{Anvil, BlockPos, Flat, Generator, NoStorage, Storage};
+use std::sync::Arc;
+
+/// What is known about the world before the server runs.
+pub struct Level {
+    pub seed: i64,
+    pub game_time: u64,
+    pub weather: crate::weather::Weather,
+    pub day_time: u64,
+    pub spawn: BlockPos,
+    pub generator: Arc<dyn Generator>,
+    pub storage: Arc<dyn Storage>,
+    /// The `Data` part of `level.dat`, so that what we do not use survives.
+    pub saved: Nbt,
+}
+
+/// Saved data in the form of vanilla: `data/minecraft/<name>.dat`. For weather, game rules, maps...
+pub fn read_data(storage: &dyn Storage, name: &str) -> Result<Option<Nbt>> {
+    Ok(storage.read_file(&data_path(name))?.and_then(|n| n.get("data").cloned()))
+}
+pub fn write_data(storage: &dyn Storage, name: &str, data: Nbt) -> Result<()> {
+    storage.write_file(&data_path(name), compound! { "data" => data, "DataVersion" => DATA_VERSION })
+}
+fn data_path(name: &str) -> String {
+    format!("data/minecraft/{name}.dat")
+}
+
+/// The seed the owner asked for, or a random one. Only for new worlds: existing ones keep theirs.
+fn new_seed(config: &Config) -> i64 {
+    gourd_worldgen::parse_seed(&config.seed).unwrap_or_else(rand::random)
+}
+fn generator(world_type: &str, seed: i64) -> Result<Arc<dyn Generator>> {
+    Ok(match world_type {
+        "flat" => Arc::new(Flat),
+        "normal" => Arc::new(gourd_worldgen::NormalGenerator::new(seed)),
+        t => bail!("unknown world_type {t:?}, expected normal or flat"),
+    })
+}
+
+/// Opens or creates the configured world. An existing world decides over `config.world_type` and the seed.
+pub fn open(config: &mut Config) -> Result<Level> {
+    if config.world_dir.is_empty() {
+        return create(config, Arc::new(NoStorage));
+    }
+    let anvil = Anvil::open(&config.world_dir)?;
+    let Some(file) = anvil.read_file("level.dat")? else {
+        ensure!(!anvil.has_chunks(), "{} contains a world but no level.dat", config.world_dir);
+        return create(config, Arc::new(anvil));
+    };
+    let saved = file.get("Data").context("level.dat has no Data")?.clone();
+    let version = saved.i64("DataVersion").unwrap_or(0);
+    ensure!(
+        version == DATA_VERSION as i64,
+        "{} was saved by {} version of Minecraft, Gourd needs {VERSION}. Open it there first, or choose another world_dir",
+        config.world_dir,
+        if version < DATA_VERSION as i64 { "an older" } else { "a newer" }
+    );
+    let generation = read_data(&anvil, "world_gen_settings")?;
+    let seed = generation.as_ref().and_then(|g| g.i64("seed")).context("the world has no seed")?;
+    let overworld = generation.as_ref().and_then(|g| g.get("dimensions")?.get("minecraft:overworld")?.get("generator")?.str("type"));
+    let world_type = if overworld.map(gourd_data::strip_ns) == Some("flat") { "flat" } else { "normal" };
+    if config.world_type != world_type {
+        tracing::warn!("the existing world is of type {world_type}, ignoring world_type = {:?}", config.world_type);
+        config.world_type = world_type.into();
+    }
+    let generator = generator(world_type, seed)?;
+    let spawn = saved.get("spawn").and_then(|s| match s.get("pos")? {
+        Nbt::IntArray(p) => Some((*p.first()?, *p.get(1)?, *p.get(2)?)),
+        _ => None,
+    });
+    let clocks = read_data(&anvil, "world_clocks")?;
+    let game_time = saved.i64("Time").unwrap_or(0).max(0) as u64;
+    Ok(Level {
+        seed,
+        weather: read_data(&anvil, "weather")?.map_or_else(Default::default, |n| crate::weather::Weather::from_nbt(&n)),
+        game_time,
+        day_time: clocks.and_then(|c| c.get("minecraft:overworld")?.i64("total_ticks")).map_or(game_time, |t| t.max(0) as u64),
+        spawn: spawn.unwrap_or_else(|| generator.spawn()),
+        generator,
+        storage: Arc::new(anvil),
+        saved,
+    })
+}
+
+fn create(config: &Config, storage: Arc<dyn Storage>) -> Result<Level> {
+    let seed = new_seed(config);
+    let generator = generator(&config.world_type, seed)?;
+    let noise = |settings: &str, biomes: Nbt| compound! { "type" => "minecraft:noise", "biome_source" => biomes, "settings" => settings };
+    let multi = |preset: &str| compound! { "type" => "minecraft:multi_noise", "preset" => preset };
+    let layer = |block: &str, height: i32| compound! { "block" => block, "height" => height };
+    let overworld = if config.world_type == "flat" {
+        let layers = vec![layer("minecraft:bedrock", 1), layer("minecraft:dirt", 2), layer("minecraft:grass_block", 1)];
+        let settings = compound! { "biome" => "minecraft:plains", "features" => false, "lakes" => false, "layers" => layers };
+        compound! { "type" => "minecraft:flat", "settings" => settings }
+    } else {
+        noise("minecraft:overworld", multi("minecraft:overworld"))
+    };
+    let dimension = |kind: &str, generator: Nbt| compound! { "type" => kind, "generator" => generator };
+    let settings = compound! {
+        "seed" => seed,
+        "generate_structures" => true,
+        "bonus_chest" => false,
+        "dimensions" => compound! {
+            "minecraft:overworld" => dimension("minecraft:overworld", overworld),
+            "minecraft:the_nether" => dimension("minecraft:the_nether", noise("minecraft:nether", multi("minecraft:nether"))),
+            "minecraft:the_end" => dimension("minecraft:the_end", noise("minecraft:end", compound! { "type" => "minecraft:the_end" })),
+        },
+    };
+    write_data(&*storage, "world_gen_settings", settings)?;
+    Ok(Level {
+        seed,
+        weather: Default::default(),
+        game_time: 0,
+        day_time: 1000,
+        spawn: generator.spawn(),
+        generator,
+        storage,
+        saved: Nbt::Compound(vec![]),
+    })
+}
+
+impl Server {
+    pub fn save_level(&mut self) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let (x, y, z) = self.spawn;
+        let difficulty = ["peaceful", "easy", "normal", "hard"][self.difficulty().clamp(0, 3) as usize];
+        let game_mode = self.default_gamemode() as i32;
+        let new = self.level.get("version").is_none();
+        let l = &mut self.level;
+        if new {
+            let name = std::path::Path::new(&self.config.world_dir).file_name().map_or("world".into(), |n| n.to_string_lossy().into_owned());
+            l.set("LevelName", name);
+            l.set("version", 19133);
+            l.set("initialized", true);
+            l.set("allowCommands", false);
+            l.set("WasModded", true);
+        }
+        l.set("DataVersion", DATA_VERSION);
+        l.set("Version", compound! { "Id" => DATA_VERSION, "Name" => VERSION, "Series" => "main", "Snapshot" => false });
+        l.set("Time", self.game_time as i64);
+        l.set("LastPlayed", now);
+        l.set("GameType", game_mode);
+        let mut spawn = l.get("spawn").cloned().unwrap_or(compound! { "dimension" => "minecraft:overworld", "yaw" => 0f32, "pitch" => 0f32 });
+        spawn.set("pos", vec![x, y, z]);
+        l.set("spawn", spawn);
+        let mut d = l.get("difficulty_settings").cloned().unwrap_or(compound! { "hardcore" => false, "locked" => false });
+        d.set("difficulty", difficulty);
+        l.set("difficulty_settings", d);
+
+        let file = compound! { "Data" => l.clone() };
+        let clocks = || -> Result<()> {
+            let mut c = read_data(&*self.storage, "world_clocks")?.unwrap_or(Nbt::Compound(vec![]));
+            let mut own = c.get("minecraft:overworld").cloned().unwrap_or(Nbt::Compound(vec![]));
+            own.set("total_ticks", self.day_time as i64);
+            c.set("minecraft:overworld", own);
+            write_data(&*self.storage, "world_clocks", c)?;
+            write_data(&*self.storage, "weather", self.weather.to_nbt())
+        };
+        if let Err(e) = self.storage.write_file("level.dat", file).and_then(|_| clocks()) {
+            tracing::error!("could not save level.dat: {e:#}");
+        }
+    }
+}

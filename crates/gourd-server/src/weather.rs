@@ -1,0 +1,151 @@
+//! Rain and thunder.
+use crate::entity::{Body, Kind, Vec3};
+use crate::server::Server;
+use crate::survival::{Cause, hurt, ignite};
+use gourd_data::{damage_type, entity, info, sound, state};
+use gourd_protocol::{Nbt, Packet, compound};
+use gourd_world::{BlockPos, Dim};
+
+#[derive(Clone, Debug, Default)]
+pub struct Weather {
+    pub rain: bool,
+    pub thunder: bool,
+    /// Ticks until rain and thunder switch, 0 picks a new time.
+    pub rain_time: u32,
+    pub thunder_time: u32,
+    /// Fade levels shown to clients, 0-1.
+    rain_level: f32,
+    thunder_level: f32,
+}
+impl Weather {
+    pub fn raining(&self) -> bool {
+        self.rain_level > 0.2
+    }
+    pub fn thundering(&self) -> bool {
+        self.rain_level * self.thunder_level > 0.9
+    }
+}
+
+impl Weather {
+    pub(crate) fn from_nbt(n: &Nbt) -> Self {
+        let on = |k| n.i64(k) == Some(1);
+        let time = |k| n.i64(k).unwrap_or(0).max(0) as u32;
+        let (rain, thunder) = (on("raining"), on("thundering"));
+        let level = |on| if on { 1.0 } else { 0.0 };
+        let (rain_time, thunder_time) = (time("rain_time"), time("thunder_time"));
+        Self { rain, thunder, rain_time, thunder_time, rain_level: level(rain), thunder_level: level(thunder) }
+    }
+    pub(crate) fn to_nbt(&self) -> Nbt {
+        compound! {
+            "clear_weather_time" => 0, "rain_time" => self.rain_time as i32, "thunder_time" => self.thunder_time as i32,
+            "raining" => self.rain, "thundering" => self.thunder
+        }
+    }
+}
+
+fn event(kind: u8, value: f32) -> Packet {
+    Packet::new(gourd_data::packet::play_s2c::GAME_EVENT).u8(kind).f32(value)
+}
+/// Changes the weather for `ticks`, or for a random time with 0.
+pub fn set(s: &mut Server, rain: bool, thunder: bool, ticks: u32) {
+    let w = &mut s.weather;
+    (w.rain, w.thunder, w.rain_time, w.thunder_time) = (rain, rain && thunder, ticks, ticks);
+}
+/// Tells a joining player about the current weather.
+pub fn send(s: &Server, p: &crate::player::Player) {
+    let w = &s.weather;
+    if p.body.dim == Dim::Overworld && w.raining() {
+        [event(1, 0.0), event(7, w.rain_level), event(8, w.thunder_level)].into_iter().for_each(|k| p.send(k));
+    }
+}
+
+pub fn tick(s: &mut Server) {
+    let mut w = s.weather.clone();
+    let was = w.raining();
+    let pick = |on: bool, on_time: std::ops::Range<u32>| rand::random_range(if on { on_time } else { 12000..180000 });
+    for (on, time, length) in [(&mut w.rain, &mut w.rain_time, 12000..24000), (&mut w.thunder, &mut w.thunder_time, 3600..15600)] {
+        match *time {
+            _ if !s.rules.advance_weather => {}
+            0 => *time = pick(*on, length),
+            1 => (*on, *time) = (!*on, 0),
+            _ => *time -= 1,
+        }
+    }
+    let fade = |level: f32, on: bool| (level + if on { 0.01 } else { -0.01 }).clamp(0.0, 1.0);
+    let old = (w.rain_level, w.thunder_level);
+    (w.rain_level, w.thunder_level) = (fade(old.0, w.rain), fade(old.1, w.thunder));
+    let mut news = vec![];
+    if was != w.raining() {
+        news.push(event(if was { 2 } else { 1 }, 0.0));
+    }
+    if old.0 != w.rain_level {
+        news.push(event(7, w.rain_level));
+    }
+    if old.1 != w.thunder_level {
+        news.push(event(8, w.thunder_level));
+    }
+    s.weather = w;
+    let outside = || s.players.values().filter(|p| p.body.dim == Dim::Overworld);
+    news.into_iter().map(Packet::build).for_each(|k| outside().for_each(|p| p.conn.send_bytes(k.clone())));
+    if s.weather.thundering() {
+        let near: Vec<BlockPos> = outside().map(|p| p.body.block_pos()).collect();
+        for (x, _, z) in near {
+            // about one strike per minute around each player
+            if rand::random_range(0..1200) == 0 {
+                let r = || rand::random_range(-96..=96);
+                let (x, z) = (x + r(), z + r());
+                let Some(c) = s.world(Dim::Overworld).chunk_at((x, 0, z)) else { continue };
+                let at = (x, c.surface(x, z), z);
+                if s.rains_on(Dim::Overworld, at) {
+                    lightning(s, Dim::Overworld, [x as f64 + 0.5, at.1 as f64, z as f64 + 0.5]);
+                }
+            }
+        }
+    }
+    // bolts only exist for a moment
+    for w in &mut s.worlds {
+        w.entities.values_mut().filter(|e| e.body.kind == entity::LIGHTNING_BOLT && e.body.age > 10).for_each(|e| e.removed = true);
+    }
+}
+
+/// Strikes a point: fire, damage and noise.
+pub fn lightning(s: &mut Server, dim: Dim, pos: Vec3) {
+    s.spawn(Body::new(entity::LIGHTNING_BOLT, dim, pos), Kind::Other);
+    s.sound(dim, pos, sound::ENTITY_LIGHTNING_BOLT_THUNDER, 3, 10000.0, 0.8 + rand::random::<f32>() * 0.2, None);
+    s.sound(dim, pos, sound::ENTITY_LIGHTNING_BOLT_IMPACT, 3, 2.0, 0.5 + rand::random::<f32>() * 0.2, None);
+    let p = crate::entity::block_pos(pos);
+    if s.difficulty() >= 2 && s.block(dim, p) == 0 && info(s.block(dim, (p.0, p.1 - 1, p.2))).face_sturdy(1) {
+        s.set_block(dim, p, state::FIRE);
+    }
+    for (id, at) in crate::projectile::living_near(s, dim, pos, 6.0) {
+        if (at[0] - pos[0]).abs() <= 3.0 && (at[2] - pos[2]).abs() <= 3.0 {
+            ignite(s, id, 160);
+            hurt(s, id, 5.0, Cause::new(damage_type::LIGHTNING_BOLT));
+        }
+    }
+}
+
+impl Server {
+    /// Does rain fall on this block right now?
+    pub fn rains_on(&self, dim: Dim, p: BlockPos) -> bool {
+        if dim != Dim::Overworld || !self.weather.raining() {
+            return false;
+        }
+        let Some(c) = self.world(dim).chunk_at(p) else { return false };
+        let biome = &gourd_data::BIOMES[gourd_data::name_of("worldgen/biome", c.biome(p.0, p.1, p.2))];
+        biome["has_precipitation"] != false && biome["temperature"].as_f64().is_none_or(|t| t >= 0.15) && p.1 >= c.surface(p.0, p.2)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thunder_needs_rain() {
+        let mut w = Weather { thunder_level: 1.0, ..Default::default() };
+        assert!(!w.thundering() && !w.raining());
+        w.rain_level = 1.0;
+        assert!(w.thundering() && w.raining());
+    }
+}

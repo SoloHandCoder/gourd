@@ -271,6 +271,24 @@ mod tests {
         }
     }
 
+    /// Their pillars are raised above the terrain the noise made.
+    #[test]
+    fn eroded_badlands() {
+        let g = NormalGenerator::new(1);
+        let (t, s) = (&g.dims[0].terrain, &mut Scratch::default());
+        let has = |c: &gourd_world::chunk::Cells| (0..4096).any(|i| c.get(i) == gourd_data::biome::ERODED_BADLANDS);
+        let mut found = 0;
+        for i in 0..60 * 60 {
+            let pos = ((i % 60 - 30) * 50, (i / 60 - 30) * 50);
+            *s = Scratch::default();
+            if t.climate(pos.0 * 16, pos.1 * 16, s)[0] > 0.5 && t.biomes(pos, s)[8..14].iter().any(has) {
+                (-1..=1).for_each(|d| drop(t.base((pos.0 + d, pos.1))));
+                found += 1;
+            }
+        }
+        assert!(found > 3, "{found}");
+    }
+
     #[test]
     fn spawn_is_dry_land() {
         for seed in [0, 1, 12345, -987654321] {

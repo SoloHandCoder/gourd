@@ -7,7 +7,7 @@ use crate::net::{ClientInfo, Conn, write_profile};
 use crate::server::Server;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{entity, metadata};
-use gourd_protocol::{Packet, Text};
+use gourd_protocol::{ItemStack, Packet, Text};
 use gourd_world::{ChunkPos, Dim};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -42,11 +42,27 @@ pub struct Player {
     /// 0 for normal players, 4 for operators.
     pub op_level: i32,
     pub flying: bool,
+    /// Allowed to fly in any game mode, set by plugins.
+    pub fly_allowed: bool,
+    /// `leave` is at work; stops plugins from starting it again.
+    pub leaving: bool,
+    /// Factors, 1 is normal.
+    pub fly_speed: f32,
+    pub walk_speed: f32,
     pub sneaking: bool,
     pub sprinting: bool,
+    /// Movement keys: 1 forward, 2 back, 4 left, 8 right, 16 jump, 32 sneak, 64 sprint.
+    pub input: u8,
     pub inventory: Inventory,
     /// Open container, see `containers.rs`.
     pub menu: Option<crate::containers::Menu>,
+    /// What the client knows about its slots.
+    pub sync: crate::containers::Sync,
+    pub ender_chest: Vec<ItemStack>,
+    /// Decides what enchanting tables offer; changes with every enchantment.
+    pub enchant_seed: i32,
+    /// Trade with a villager, see `mobs/trade.rs`.
+    pub trade: Option<crate::mobs::trade::Session>,
     /// Health, hunger, experience, effects: see `survival.rs`.
     pub vitals: crate::survival::Vitals,
     /// On the death screen.
@@ -55,6 +71,8 @@ pub struct Player {
     pub digging: Option<(gourd_world::BlockPos, u64)>,
     /// Latency in milliseconds.
     pub ping: i32,
+    /// What was last read or written, see `playerdata.rs`.
+    pub saved: gourd_protocol::Nbt,
 
     // chunk streaming
     pub view_distance: i32,
@@ -89,13 +107,16 @@ impl Player {
     pub fn can_be_hurt(&self) -> bool {
         matches!(self.gamemode, GameMode::Survival | GameMode::Adventure) && !self.dead
     }
+    pub fn may_fly(&self) -> bool {
+        self.fly_allowed || matches!(self.gamemode, GameMode::Creative | GameMode::Spectator)
+    }
     pub fn send_abilities(&self) {
-        let fly = matches!(self.gamemode, GameMode::Creative | GameMode::Spectator);
+        let fly = self.may_fly();
         let flags = (!matches!(self.gamemode, GameMode::Survival | GameMode::Adventure)) as u8
             | (self.flying as u8) << 1
             | (fly as u8) << 2
             | (self.creative() as u8) << 3;
-        self.send(Packet::new(s2c::PLAYER_ABILITIES).u8(flags).f32(0.05).f32(0.1));
+        self.send(Packet::new(s2c::PLAYER_ABILITIES).u8(flags).f32(0.05 * self.fly_speed).f32(0.1 * self.walk_speed));
     }
     /// The part shared by login and respawn packets.
     pub fn spawn_info(&self, p: Packet, flat: bool) -> Packet {
@@ -123,9 +144,6 @@ impl Server {
         if let Some(old) = self.players.values().find(|p| p.profile.uuid == profile.uuid).map(|p| p.body.id) {
             self.kick(old, Text::translate("multiplayer.disconnect.duplicate_login", []));
         }
-        if self.players.len() >= self.config.max_players {
-            return refuse(Text::translate("multiplayer.disconnect.server_full", []));
-        }
         let spawn = self.spawn;
         let mut body = Body::new(entity::PLAYER, Dim::Overworld, [spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5]);
         body.uuid = profile.uuid;
@@ -136,16 +154,26 @@ impl Server {
             info,
             body,
             gamemode: self.default_gamemode(),
-            op_level: 0,
+            op_level: self.level_of(profile.uuid),
             flying: false,
+            fly_allowed: false,
+            leaving: false,
+            fly_speed: 1.0,
+            walk_speed: 1.0,
             sneaking: false,
             sprinting: false,
+            input: 0,
             inventory: Inventory::default(),
             menu: None,
+            sync: Default::default(),
+            ender_chest: vec![ItemStack::EMPTY; 27],
+            enchant_seed: rand::random(),
+            trade: None,
             vitals: Default::default(),
             dead: false,
             digging: None,
             ping: 0,
+            saved: gourd_protocol::Nbt::Compound(vec![]),
             view_distance: self.config.view_distance,
             chunks: HashSet::new(),
             wanted: vec![],
@@ -172,14 +200,15 @@ impl Server {
             .varint(self.config.view_distance)
             .varint(self.config.simulation_distance)
             .bool(false) // reduced debug info
-            .bool(true) // death screen
+            .bool(!self.rules.immediate_respawn) // death screen
             .bool(false); // limited crafting
         p.send(p.spawn_info(login, self.config.world_type == "flat").bool(self.config.online_mode).bool(false));
         p.send(Packet::new(s2c::CHANGE_DIFFICULTY).varint(self.difficulty()).bool(false));
         p.send_abilities();
         p.send(Packet::new(s2c::SET_HELD_SLOT).varint(p.inventory.selected as i32));
         self.players.insert(id, p);
-        self.net.online.store(self.players.len(), Ordering::Relaxed);
+        self.access.known.insert(name.to_lowercase(), Some((&self.players[&id].profile).into()));
+        self.update_status();
         self.broadcast(Self::player_info([&self.players[&id]]));
         self.players[&id].send(Self::player_info(self.players.values()));
         self.send_world_info(id);
@@ -189,6 +218,9 @@ impl Server {
         };
         self.teleport(id, pos, yaw, pitch);
         self.send_inventory(id);
+        for p in crate::crafting::JOIN_PACKETS.iter() {
+            self.players[&id].conn.send_bytes(p.clone());
+        }
         crate::commands::send_tree(self, id);
         crate::survival::send_all(self, id);
         let mut e = Event::Join { player: id, message: Some(Text::translate("multiplayer.player.joined", [name.into()]).color("yellow")) };
@@ -205,8 +237,9 @@ impl Server {
             Packet::new(s2c::INITIALIZE_BORDER).f64(0.0).f64(0.0).f64(5.9999968E7).f64(5.9999968E7).varlong(0).varint(29999984).varint(5).varint(15),
         );
         p.send(self.time_packet());
-        p.send(Packet::new(s2c::SET_DEFAULT_SPAWN_POSITION).string("minecraft:overworld").pos(self.spawn).f32(0.0).f32(0.0));
+        p.send(self.spawn_packet());
         p.send(Packet::new(s2c::GAME_EVENT).u8(13).f32(0.0)); // chunks are coming
+        crate::weather::send(self, p);
     }
 
     /// Tab list entries with every field.
@@ -226,17 +259,21 @@ impl Server {
 
     /// Removes a player whose connection ended.
     pub fn leave(&mut self, id: EntityId) {
-        if !self.players.contains_key(&id) {
-            return;
+        match self.players.get_mut(&id) {
+            Some(p) if !p.leaving => p.leaving = true,
+            _ => return,
         }
         crate::containers::close(self, id);
+        crate::mobs::trade::close(self, id);
+        crate::mobs::dismount(self, id);
         let name = self.players[&id].profile.name.clone();
         let mut e = Event::Quit { player: id, message: Some(Text::translate("multiplayer.player.left", [name.clone().into()]).color("yellow")) };
         self.fire(&mut e);
+        crate::sleep::wake(self, id);
         self.save_player(id);
-        let p = self.players.remove(&id).unwrap();
+        let Some(p) = self.players.remove(&id) else { return };
         self.conns.remove(&p.conn.id);
-        self.net.online.store(self.players.len(), Ordering::Relaxed);
+        self.update_status();
         for w in p.body.seen_by.iter().filter_map(|w| self.players.get(w)) {
             w.send(Packet::new(s2c::REMOVE_ENTITIES).varint(1).varint(id));
         }
@@ -248,7 +285,7 @@ impl Server {
     }
 
     pub fn kick(&mut self, id: EntityId, reason: Text) {
-        if let Some(p) = self.players.get(&id) {
+        if let Some(p) = self.players.get(&id).filter(|p| !p.leaving) {
             tracing::info!("{} was kicked: {}", p.profile.name, reason.to_plain());
             p.send(disconnect_packet(&reason));
             p.conn.close();
@@ -258,6 +295,12 @@ impl Server {
 
     /// Moves a player within its dimension. Movement packets are ignored until the client confirms.
     pub fn teleport(&mut self, id: EntityId, pos: Vec3, yaw: f32, pitch: f32) {
+        let Some(p) = self.players.get_mut(&id) else { return };
+        if let Some(v) = p.body.vehicle.take()
+            && let Some(v) = self.body_mut(v)
+        {
+            v.passengers.retain(|p| *p != id);
+        }
         let Some(p) = self.players.get_mut(&id) else { return };
         let t = p.next_teleport;
         p.next_teleport += 1;
@@ -310,7 +353,7 @@ impl Server {
     pub fn set_gamemode(&mut self, id: EntityId, mode: GameMode) {
         let Some(p) = self.players.get_mut(&id) else { return };
         p.gamemode = mode;
-        p.flying = mode == GameMode::Spectator || p.flying && mode == GameMode::Creative;
+        p.flying = mode == GameMode::Spectator || p.flying && p.may_fly();
         p.send(Packet::new(s2c::GAME_EVENT).u8(3).f32(mode as i32 as f32));
         p.send_abilities();
         let uuid = p.profile.uuid;
@@ -355,15 +398,10 @@ impl Server {
         }
     }
 
-    /// Reason to refuse a login (bans, whitelist), if any.
-    fn may_join(&self, _profile: &Profile, _addr: std::net::SocketAddr) -> Option<Text> {
-        None // TODO(commands): ban list and whitelist
-    }
-    /// Restores saved state (position, inventory...) into a joining player.
-    fn load_player(&mut self, _p: &mut Player) {
-        // TODO(storage)
-    }
-    pub fn save_player(&mut self, _id: EntityId) {
-        // TODO(storage)
+    /// Player count and names for the server list.
+    fn update_status(&self) {
+        const SAMPLE: usize = 12;
+        self.net.online.store(self.players.len(), Ordering::Relaxed);
+        *self.net.sample.lock().unwrap() = self.players.values().take(SAMPLE).map(|p| (p.profile.name.clone(), p.profile.uuid)).collect();
     }
 }

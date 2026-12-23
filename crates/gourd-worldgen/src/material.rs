@@ -347,6 +347,10 @@ impl<'a> Painter<'a> {
     }
     fn vein(&mut self, v: &Vein) -> Option<State> {
         let (g, volume) = (self.g, &self.volume);
+        // badlands pillars rise above the volume, where no vein reaches
+        if self.y - volume.min[1] >= volume.size[1] as i32 {
+            return None;
+        }
         let i = volume.index((self.x & 15) as usize, (self.y - volume.min[1]) as usize, (self.z & 15) as usize);
         let s = &mut *self.s;
         let (density, richness) = self.veins[v.slot].get_or_insert_with(|| (g.sample(v.density, volume, s), g.sample(v.richness, volume, s)));

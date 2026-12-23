@@ -58,10 +58,34 @@ for n in static["item"]:
 save("items.json", {n: {strip(k): v for k, v in c.items()} for n, c in items.items()})
 save("recipes.json", tree("recipe"))
 save("loot_tables.json", tree("loot_table"))
+save("dispense_behaviors.json", tree("dispense_behavior"))
 save("damage_types.json", tree("damage_type"))
 save("enchantments.json", tree("enchantment"))
 save("biomes.json", tree("worldgen/biome"))
 save("dimension_types.json", tree("dimension_type"))
+
+# Animal variants: {registry: {variant: biome, "#biome tag" or null for no condition}}
+variants = {}
+for r in SYNCED:
+    if r.endswith("_variant") and any("spawn_conditions" in v for v in tree(r).values()):
+        cond = lambda v: next((c["condition"].get("biomes") for c in v["spawn_conditions"] if "condition" in c), None)
+        variants[r] = {n: cond(v) for n, v in tree(r).items()}
+save("variants.json", variants)
+
+# Villager trades: {profession or wandering_trader: [[how many offers, [trades]] per level or set]}
+trade, trade_tags = tree("villager_trade"), tree("tags/villager_trade")
+
+
+def trades(ref):
+    if not ref.startswith("#"):
+        return [trade[strip(ref)]]
+    return [t for v in trade_tags[strip(ref[1:])]["values"] for t in trades(v)]
+
+
+sets = {}
+for path, t in tree("trade_set").items():
+    sets.setdefault(path.split("/")[0], []).append([t["amount"], trades(t["trades"])])
+save("trades.json", sets)
 # Everything the world generator interprets. Namespaces are dropped to keep it small.
 wg = {k: tree("worldgen/" + k) for k in ("noise", "material_rule", "material_condition", "carver", "feature", "placed_feature", "block_state_provider", "processor_list")}
 wg["density_function"] = {k: v for k, v in tree("worldgen/density_function").items() if not k.startswith(("overworld_amplified", "overworld_large"))}
@@ -217,8 +241,27 @@ with zipfile.ZipFile(glob.glob(os.path.join(gen, "../versions/*/server-*.jar"))[
 root_tag = 10, {"states": (9, [(8, s.encode()) for s in states]), "templates": (10, templates)}
 with open(os.path.join(out, "structures.nbt.gz"), "wb") as f:
     f.write(gzip.compress(b"\n\0\0" + write_nbt(root_tag), 9, mtime=0))
-for f in ("blocks.json", "entities.json", "serializers.json"):
+for f in ("blocks.json", "entities.json", "serializers.json", "instruments.json"):
     save(f, json.load(open(os.path.join(ex, f))))
+
+# block states a tool or honeycomb turns into others: item -> [{from: to, ...}] with sound, particle and conditions
+transforms = {}
+for tool, entries in tree("block_transformer").items():
+    transforms[tool] = []
+    for e in entries:
+        blocks_to, need_air = {}, False
+        for r in e["block_state_provider"]["rules"]:
+            cond = r["if_true"].get("predicates") or [r["if_true"]]
+            need_air |= len(cond) > 1
+            key = cond[0].get("blocks") or "#" + cond[0]["tag"]
+            to = r["then"].get("source", r["then"])["id"]
+            for k in key if isinstance(key, list) else [key]:
+                blocks_to[k.replace("minecraft:", "")] = strip(to)
+        transforms[tool].append({"blocks": blocks_to, "need_air": need_air, "sound": strip(e["sound"]), "particle": e.get("particle", ""),
+                                 "not_below": "down" in e.get("disallowed_faces", []), "loot": strip(e.get("loot", ""))})
+sound_sets = {n: {strip(k): strip(v) if isinstance(v, str) else v for k, v in s.items()} for n, s in tree("block_sound_set").items()}
+save("block_extra.json", {"sound_sets": sound_sets, "transforms": transforms,
+                          "blocks": {k: v for k, v in json.load(open(os.path.join(ex, "block_extra.json"))).items() if v}})
 
 packets = json.load(open(os.path.join(gen, "reports/packets.json")))
 blocks = json.load(open(os.path.join(ex, "blocks.json")))["blocks"]

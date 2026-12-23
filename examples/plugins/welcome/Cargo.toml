@@ -1,0 +1,12 @@
+[package]
+name = "welcome"
+description = "Greets players, with a config file"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gourd-plugin.workspace = true
