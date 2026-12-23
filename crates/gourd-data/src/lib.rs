@@ -1,7 +1,9 @@
 //! Static Minecraft data: blocks, states, items, entities, registries, tags.
 //!
 //! Everything comes from `data/*.json`, produced by `tools/extract`. Tables are parsed once on first use.
+mod extra;
 mod generated;
+pub use extra::*;
 pub use generated::*;
 
 use serde_json::Value;
