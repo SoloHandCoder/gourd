@@ -17,19 +17,37 @@ pub enum Mod {
     If(Test),
     Count(IntP),
     EveryLayer(IntP),
-    Scan { dir: Dir, target: Test, allowed: Test, steps: i32 },
+    Scan {
+        dir: Dir,
+        target: Test,
+        allowed: Test,
+        steps: i32,
+    },
     Fixed(Vec<BlockPos>),
     Height(HeightP),
     Heightmap(Height),
     Spread,
-    NoiseCount { factor: f64, offset: f64, ratio: f64 },
-    NoiseThreshold { level: f64, below: i32, above: i32 },
+    NoiseCount {
+        factor: f64,
+        offset: f64,
+        ratio: f64,
+    },
+    NoiseThreshold {
+        level: f64,
+        below: i32,
+        above: i32,
+    },
     Offset(IntP, IntP, IntP),
     Chance(f32),
     OneOf(Vec<Mod>),
     Relative(Height, i32, i32),
     WaterDepth(i32),
-    Cuboid { xz: IntP, y: IntP, edges: bool, interior: bool },
+    Cuboid {
+        xz: IntP,
+        y: IntP,
+        edges: bool,
+        interior: bool,
+    },
 }
 
 impl Mod {
@@ -50,16 +68,18 @@ impl Mod {
                 steps: num("max_steps")? as i32,
             },
             "fixed_placement" => Mod::Fixed(
-                j["positions"].as_array()?.iter().filter_map(|p| Some((p[0].as_i64()? as i32, p[1].as_i64()? as i32, p[2].as_i64()? as i32))).collect(),
+                j["positions"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|p| Some((p[0].as_i64()? as i32, p[1].as_i64()? as i32, p[2].as_i64()? as i32)))
+                    .collect(),
             ),
             "height_range" => Mod::Height(HeightP::parse(&j["height"], l.heights)?),
             "heightmap" => Mod::Heightmap(heightmap()?),
             "in_square" => Mod::Spread,
-            "noise_based_count" => Mod::NoiseCount {
-                factor: num("noise_factor")?,
-                offset: num("noise_offset").unwrap_or(0.0),
-                ratio: num("noise_to_count_ratio")?,
-            },
+            "noise_based_count" => {
+                Mod::NoiseCount { factor: num("noise_factor")?, offset: num("noise_offset").unwrap_or(0.0), ratio: num("noise_to_count_ratio")? }
+            }
             "noise_threshold_count" => {
                 Mod::NoiseThreshold { level: num("noise_level")?, below: num("below_noise")? as i32, above: num("above_noise")? as i32 }
             }
@@ -72,12 +92,9 @@ impl Mod {
                 Mod::Relative(heightmap()?, bound("min_inclusive", i32::MIN), bound("max_inclusive", i32::MAX))
             }
             "surface_water_depth_filter" => Mod::WaterDepth(num("max_water_depth")? as i32),
-            "cuboid" => Mod::Cuboid {
-                xz: int("xz_size")?,
-                y: int("y_size")?,
-                edges: j["include_edges"] != false,
-                interior: j["include_interior"] != false,
-            },
+            "cuboid" => {
+                Mod::Cuboid { xz: int("xz_size")?, y: int("y_size")?, edges: j["include_edges"] != false, interior: j["include_interior"] != false }
+            }
             _ => return None,
         })
     }

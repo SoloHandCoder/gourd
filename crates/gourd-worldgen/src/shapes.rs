@@ -112,10 +112,7 @@ pub fn parse(j: &Value, l: &Loader) -> Made {
 
 fn blue_ice(w: &mut Region, r: &mut Rng, p: BlockPos) -> bool {
     let water = info(state::WATER).block;
-    if p.1 > w.heights.sea - 1
-        || !w.is(p, water) && !w.is(below(p), water)
-        || !(1..6).any(|d| w.get(step(p, d, 1)) == state::PACKED_ICE)
-    {
+    if p.1 > w.heights.sea - 1 || !w.is(p, water) && !w.is(below(p), water) || !(1..6).any(|d| w.get(step(p, d, 1)) == state::PACKED_ICE) {
         return false;
     }
     w.set(p, state::BLUE_ICE);
@@ -164,12 +161,7 @@ fn grow_chorus(w: &mut Region, r: &mut Rng, p: BlockPos, start: BlockPos, depth:
         for _ in 0..r.int(4) + (depth == 0) as i32 {
             let d = random_horizontal(r);
             let q = step(top, d, 1);
-            if (q.0 - start.0).abs() < 8
-                && (q.2 - start.2).abs() < 8
-                && w.is_air(q)
-                && w.is_air(below(q))
-                && open(w, q, Some(d ^ 1))
-            {
+            if (q.0 - start.0).abs() < 8 && (q.2 - start.2).abs() < 8 && w.is_air(q) && w.is_air(below(q)) && open(w, q, Some(d ^ 1)) {
                 branched = true;
                 connect_chorus(w, q);
                 connect_chorus(w, top);
@@ -548,11 +540,8 @@ fn iceberg(block: State, w: &mut Region, r: &mut Rng, p: BlockPos) -> bool {
     for x in -a..a {
         for z in -a..a {
             for y in 0..over {
-                let radius = if ellipse {
-                    ((1.0 - (y * y) as f32 / over as f32) * width as f32 / 2.0).ceil() as i32
-                } else {
-                    radius_round(r, y, over, width)
-                };
+                let radius =
+                    if ellipse { ((1.0 - (y * y) as f32 / over as f32) * width as f32 / 2.0).ceil() as i32 } else { radius_round(r, y, over, width) };
                 if ellipse || x < radius {
                     b.block(w, r, over, (x, y, z), radius, b.a);
                 }
@@ -637,7 +626,7 @@ impl crate::features::Feature for Fungus {
         if r.int(12) == 0 {
             height *= 2;
         }
-        if p.1 + height + 1 >= w.heights.max - w.heights.min + 1 {
+        if p.1 + height + 1 > w.heights.max - w.heights.min {
             return false;
         }
         let huge = r.float() < 0.06;

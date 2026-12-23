@@ -99,7 +99,6 @@ pub struct Diff {
 
 pub struct Region<'a> {
     pub center: ChunkPos,
-    pub seed: i64,
     /// Generated part of the dimension.
     pub heights: Heights,
     /// Lowest block and one above the highest block that can exist.
@@ -114,16 +113,17 @@ pub struct Region<'a> {
     pub mobs: Vec<Nbt>,
     /// Fluids that should start to flow.
     pub flows: Vec<BlockPos>,
+    /// Remembers written places while it is there.
+    pub record: Option<Vec<BlockPos>>,
     /// Randomness for blocks that decide on their own shape.
     pub random: Rng,
 }
 
 impl<'a> Region<'a> {
-    pub fn new(center: ChunkPos, seed: i64, heights: Heights, min: i32, bases: &'a [Arc<Base>; 9], random: Rng) -> Self {
+    pub fn new(center: ChunkPos, heights: Heights, min: i32, bases: &'a [Arc<Base>; 9], random: Rng) -> Self {
         let sections = bases[0].states.len();
         Self {
             center,
-            seed,
             heights,
             min,
             end: min + sections as i32 * 16,
@@ -134,6 +134,7 @@ impl<'a> Region<'a> {
             entities: HashMap::new(),
             mobs: vec![],
             flows: vec![],
+            record: None,
             random,
         }
     }
@@ -172,6 +173,10 @@ impl<'a> Region<'a> {
     pub fn sturdy(&self, p: BlockPos, face: Dir) -> bool {
         info(self.get(p)).face_sturdy(face)
     }
+    /// Can vines and the like cling to this side? Unlike for other blocks, leaves are good enough.
+    pub fn clings(&self, p: BlockPos, face: Dir) -> bool {
+        self.sturdy(p, face) || info(self.get(p)).is(flag::FULL_COLLISION)
+    }
     /// Does it hide everything behind it?
     pub fn opaque(&self, p: BlockPos) -> bool {
         let i = info(self.get(p));
@@ -194,6 +199,9 @@ impl<'a> Region<'a> {
     }
     pub fn set(&mut self, p: BlockPos, s: State) -> bool {
         let Some((c, i)) = self.cell(p) else { return false };
+        if let Some(v) = &mut self.record {
+            v.push(p);
+        }
         let old = self.cells[c].get(i);
         if old == s {
             return true;
@@ -262,12 +270,14 @@ impl<'a> Region<'a> {
                 }
             }
         }
+        let chunk = |p: BlockPos| (((p.2 >> 4) - self.center.1 + 1) * 3 + (p.0 >> 4) - self.center.0 + 1) as usize;
         for (p, e) in self.entities {
-            let c = (((p.2 >> 4) - self.center.1 + 1) * 3 + (p.0 >> 4) - self.center.0 + 1) as usize;
-            out[c].entities.push((p, e));
+            out[chunk(p)].entities.push((p, e));
+        }
+        for p in self.flows {
+            out[chunk(p)].flows.push(p);
         }
         out[4].mobs = self.mobs;
-        out[4].flows = self.flows;
         for d in &mut out {
             d.entities.sort_by_key(|e| e.0);
         }

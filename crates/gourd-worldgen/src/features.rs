@@ -40,13 +40,17 @@ pub fn parse(j: &Value, l: &Loader) -> Made {
             make(move |w, r, p| simple_block(&to, w, r, p))
         }
         "block_column" => {
-            let layers =
-                j["layers"].as_array()?.iter().map(|l| Some((IntP::parse(&l["height"])?, Pick::parse(&l["provider"], h)?))).collect::<Option<Vec<_>>>()?;
+            let layers = j["layers"]
+                .as_array()?
+                .iter()
+                .map(|l| Some((IntP::parse(&l["height"])?, Pick::parse(&l["provider"], h)?)))
+                .collect::<Option<Vec<_>>>()?;
             let (dir, allowed, tip) = (dir_of(j["direction"].as_str()?)?, test("allowed_placement")?, j["prioritize_tip"] == true);
             make(move |w, r, p| column(&layers, dir, &allowed, tip, w, r, p))
         }
         "random_selector" => {
-            let options = j["features"].as_array()?.iter().map(|e| Some((float(&e["chance"]), l.placed(&e["feature"])?))).collect::<Option<Vec<_>>>()?;
+            let options =
+                j["features"].as_array()?.iter().map(|e| Some((float(&e["chance"]), l.placed(&e["feature"])?))).collect::<Option<Vec<_>>>()?;
             let default = l.placed(&j["default"])?;
             make(move |w, r, p| options.iter().find(|o| r.float() < o.0).map_or(&default, |o| &o.1).place(w, r, p))
         }
@@ -82,10 +86,9 @@ pub fn parse(j: &Value, l: &Loader) -> Made {
                     return false;
                 }
                 let around = [WEST, EAST, NORTH, SOUTH, DOWN].map(|d| step(p, d, 1));
-                let fits = around.iter().filter(|q| valid.has(w.get(**q))).count() == rocks
-                    && around.iter().filter(|q| w.is_air(**q)).count() == holes;
-                if fits {
-                    w.set(p, fluid);
+                let fits =
+                    around.iter().filter(|q| valid.has(w.get(**q))).count() == rocks && around.iter().filter(|q| w.is_air(**q)).count() == holes;
+                if fits && w.set(p, fluid) {
                     w.flows.push(p);
                 }
                 fits
@@ -621,10 +624,10 @@ struct Growth {
 }
 
 /// The multi-face block with one more face, if that face has something to hold on to.
-fn with_face(w: &Region, block: State, p: BlockPos, d: Dir) -> Option<State> {
+pub fn with_face(w: &Region, block: State, p: BlockPos, d: Dir) -> Option<State> {
     let old = w.get(p);
     let same = info(old).block == info(block).block;
-    if same && prop_on(old, NAMES[d]) || !w.sturdy(step(p, d, 1), d ^ 1) {
+    if same && prop_on(old, NAMES[d]) || !w.clings(step(p, d, 1), d ^ 1) {
         return None;
     }
     let s = if same { old } else { with(block, "waterlogged", if w.water_source(p) { "true" } else { "false" }) };

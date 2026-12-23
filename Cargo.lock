@@ -226,6 +226,7 @@ dependencies = [
  "gourd-data",
  "gourd-protocol",
  "gourd-world",
+ "gourd-worldgen",
  "md-5",
  "rand",
  "rayon",

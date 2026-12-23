@@ -1,6 +1,6 @@
 //! Trees: trunk shapes, crowns, roots and what grows on them.
-use crate::blocks::{Pick, Set};
-use crate::features::{Feature, Made};
+use crate::blocks::{Pick, Set, survives};
+use crate::features::{Feature, Made, is_double_plant};
 use crate::placement::{Loader, Placed};
 use crate::providers::{IntP, float};
 use crate::region::*;
@@ -795,11 +795,8 @@ struct Mangrove {
 impl Mangrove {
     fn parse(j: &Value, l: &Loader) -> Option<Self> {
         let (m, a) = (&j["mangrove_root_placement"], &j["above_root_placement"]);
-        let above = if a.is_null() {
-            None
-        } else {
-            Some((Pick::parse(&a["above_root_provider"], l.heights)?, float(&a["above_root_placement_chance"])))
-        };
+        let above =
+            if a.is_null() { None } else { Some((Pick::parse(&a["above_root_provider"], l.heights)?, float(&a["above_root_placement_chance"]))) };
         Some(Self {
             offset: IntP::parse(&j["trunk_offset_y"])?,
             root: Pick::parse(&j["root_provider"], l.heights)?,
@@ -915,29 +912,37 @@ impl Feature for Tree {
             return false;
         }
         let grown = Grown::new(&logs, &leaves, &roots);
+        w.record = Some(vec![]);
         for d in &self.decorators {
             d.place(w, r, &grown);
         }
-        settle_leaves(w, &grown);
+        let added = w.record.take().unwrap_or_default();
+        settle(w, &grown, &added);
         true
     }
 }
 
-/// Writes the distance to the trunk into the leaves; without it they would wither.
-fn settle_leaves(w: &mut Region, g: &Grown) {
-    let own: HashSet<BlockPos> = g.leaves.iter().copied().collect();
-    let mut seen: HashSet<BlockPos> = g.logs.iter().copied().collect();
+/// Writes the distance to the trunk into the leaves, without it they would wither, and lets plants around the tree react to it.
+fn settle(w: &mut Region, g: &Grown, added: &[BlockPos]) {
+    let solid = || g.logs.iter().chain(&g.roots).chain(added).copied();
+    let bound = |f: fn(&BlockPos) -> i32| {
+        let all = solid().chain(g.leaves.iter().copied());
+        all.fold((i32::MAX, i32::MIN), |(lo, hi), p| (lo.min(f(&p)), hi.max(f(&p))))
+    };
+    let (x, y, z) = (bound(|p| p.0), bound(|p| p.1), bound(|p| p.2));
+    let inside = |p: BlockPos| (x.0..=x.1).contains(&p.0) && (y.0..=y.1).contains(&p.1) && (z.0..=z.1).contains(&p.2);
+    let mut seen: HashSet<BlockPos> = solid().collect();
     let mut edge = g.logs.clone();
     for distance in 1..7 {
         let mut next = vec![];
         for p in edge {
             for d in 0..6 {
                 let q = step(p, d, 1);
-                if seen.contains(&q) {
+                if !inside(q) || seen.contains(&q) {
                     continue;
                 }
                 let s = w.get(q);
-                if prop(s, "distance").is_some() && prop_int(s, "distance") >= distance && (own.contains(&q) || w.tag(q, "leaves")) {
+                if prop(s, "distance").is_some() && prop_int(s, "distance") >= distance {
                     w.set(q, with(s, "distance", &distance.to_string()));
                     seen.insert(q);
                     next.push(q);
@@ -946,6 +951,45 @@ fn settle_leaves(w: &mut Region, g: &Grown) {
         }
         edge = next;
     }
+    seen.extend(&g.leaves);
+    for p in solid().chain(g.leaves.iter().copied()) {
+        for d in 0..6 {
+            let q = step(p, d, 1);
+            if !seen.contains(&q) {
+                reshape(w, p, d);
+                reshape(w, q, d ^ 1);
+            }
+        }
+    }
+}
+
+/// What a plant does when the block in direction `d` changed.
+fn reshape(w: &mut Region, p: BlockPos, d: Dir) {
+    let s = w.get(p);
+    if info(s).is(flag::AIR) || info(s).collision != 0 || info(s).block == info(state::WATER).block {
+        return;
+    }
+    if info(s).block != info(state::VINE).block {
+        let half = is_double_plant(s).then(|| prop(s, "half")).flatten();
+        let headless = half == Some("lower") && !w.is(above(p), info(s).block);
+        if headless || !survives(w, s, p) {
+            w.set(p, if w.water(p) { state::WATER } else { state::AIR });
+        }
+        return;
+    }
+    if d == DOWN {
+        return;
+    }
+    let over = w.get(above(p));
+    let hangs = |f: Dir| info(over).block == info(s).block && prop_on(over, NAMES[f]);
+    let mut new = s;
+    for f in [UP, NORTH, EAST, SOUTH, WEST] {
+        if prop_on(s, NAMES[f]) && !w.clings(step(p, f, 1), f ^ 1) && !(f != UP && hangs(f)) {
+            new = with(new, NAMES[f], "false");
+        }
+    }
+    let holds = [UP, NORTH, EAST, SOUTH, WEST].iter().any(|f| prop_on(new, NAMES[*f]));
+    w.set(p, if holds { new } else { state::AIR });
 }
 
 /// A finished tree for the decorators; lists are ordered from the bottom up.
@@ -1044,10 +1088,7 @@ impl Decorator {
                     let y = r.range(y - height, y + height);
                     let q = (x, y + 1, r.range(z0 - radius, z1 + radius));
                     let ground = below(q);
-                    if (w.is_air(q) || w.is(q, info(state::VINE).block))
-                        && w.opaque(ground)
-                        && w.height(Height::MotionNoLeaves, q.0, q.2) <= q.1
-                    {
+                    if (w.is_air(q) || w.is(q, info(state::VINE).block)) && w.opaque(ground) && w.height(Height::MotionNoLeaves, q.0, q.2) <= q.1 {
                         let s = block.get(w, r, q);
                         w.set(q, s);
                     }
@@ -1199,8 +1240,7 @@ fn beehive(chance: f32, w: &mut Region, r: &mut Rng, g: &Grown) {
         Some(leaf) => (leaf.1 - 1).max(first.1 + 1),
         None => (first.1 + 1 + r.int(3)).min(last.1),
     };
-    let mut spots: Vec<BlockPos> =
-        g.logs.iter().filter(|p| p.1 == y).flat_map(|p| [EAST, SOUTH, WEST].map(|d| step(*p, d, 1))).collect();
+    let mut spots: Vec<BlockPos> = g.logs.iter().filter(|p| p.1 == y).flat_map(|p| [EAST, SOUTH, WEST].map(|d| step(*p, d, 1))).collect();
     r.shuffle(&mut spots);
     let Some(p) = spots.into_iter().find(|p| w.is_air(*p) && w.is_air(step(*p, SOUTH, 1))) else { return };
     w.set(p, with(state::BEE_NEST, "facing", "south"));

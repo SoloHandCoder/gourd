@@ -96,7 +96,7 @@ impl<'a> Aquifer<'a> {
         let mut a =
             Self { g, c, sea, min, size, centers: vec![None; n], fluids: vec![None; n], surface: HashMap::new(), top: i32::MIN, flowing: false };
         if let Some(c) = c {
-            let (x0, z0) = (min[0] * 16 >> 2, min[2] * 16 >> 2);
+            let (x0, z0) = ((min[0] * 16) >> 2, (min[2] * 16) >> 2);
             let (x1, z1) = ((max[0] * 16 + 9) >> 2, (max[2] * 16 + 9) >> 2);
             let v = Vol { size: [(x1 - x0 + 1) as usize, 1, (z1 - z0 + 1) as usize], min: [x0 * 4, 0, z0 * 4], step: [4, 1, 4] };
             let r = g.sample(c.surface, &v, s);

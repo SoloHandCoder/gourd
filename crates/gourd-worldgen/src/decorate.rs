@@ -120,7 +120,7 @@ impl Decorations {
         let center = bases[4].pos;
         let origin = (center.0 * 16, t.heights.min, center.1 * 16);
         let random = t.graph.random.id("worldgen_region_random").positional().at(origin.0, 0, origin.2);
-        let mut w = Region::new(center, t.seed, t.heights, t.dim.min_y(), bases, random);
+        let mut w = Region::new(center, t.heights, t.dim.min_y(), bases, random);
         let mut r = Rng::decoration();
         let seed = r.set_decoration_seed(t.seed, origin.0, origin.2);
         let mut kinds: Vec<u16> = bases.iter().flat_map(|b| b.kinds.iter().copied()).collect();
@@ -185,7 +185,8 @@ pub fn finish(t: &Terrain, base: &Base, own: &Diff, others: [&Diff; 8]) -> Chunk
         }
     }
     c.entities = own.mobs.clone();
-    c.flows = base.flows.iter().chain(&own.flows).copied().filter(|(x, y, z)| info(c.get(*x, *y, *z)).fluid_source()).collect();
+    let flows = std::iter::once(own).chain(others).flat_map(|d| &d.flows);
+    c.flows = base.flows.iter().chain(flows).copied().filter(|(x, y, z)| info(c.get(*x, *y, *z)).fluid_source()).collect();
     if t.dim == gourd_world::Dim::Overworld {
         freeze(&mut c, t.heights.sea);
     }

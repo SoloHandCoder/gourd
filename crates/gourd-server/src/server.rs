@@ -6,6 +6,7 @@ use crate::player::{GameMode, Player};
 use crate::world::World;
 use gourd_protocol::{Packet, Text};
 use gourd_world::{BlockPos, Chunk, Dim, Flat, Generator, NoStorage, Storage};
+use gourd_worldgen::NormalGenerator;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -48,8 +49,18 @@ impl Server {
         let (net_tx, net_rx) = tokio::sync::mpsc::unbounded_channel();
         let net = Arc::new(NetShared::new(config.clone(), net_tx));
         let (chunk_tx, chunk_rx) = mpsc::channel();
-        // TODO(worldgen, storage): pick by config.world_type / config.world_dir
-        let generator: Arc<dyn Generator> = Arc::new(Flat);
+        // TODO(storage): keep the seed in level.dat, pick the storage by config.world_dir
+        let seed = gourd_worldgen::parse_seed(&config.seed).unwrap_or_else(rand::random);
+        let generator: Arc<dyn Generator> = match config.world_type.as_str() {
+            "flat" => Arc::new(Flat),
+            other => {
+                if other != "normal" {
+                    tracing::warn!("unknown world_type {other:?}, using \"normal\"");
+                }
+                tracing::info!("world seed is {seed}");
+                Arc::new(NormalGenerator::new(seed))
+            }
+        };
         let storage: Arc<dyn Storage> = Arc::new(NoStorage);
         let stop = Arc::new(AtomicBool::new(false));
         let (line_tx, console) = mpsc::channel();

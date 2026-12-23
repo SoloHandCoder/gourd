@@ -47,10 +47,14 @@ impl Server {
     fn add_chunk(&mut self, mut c: Chunk) {
         let (dim, pos) = (c.dim, c.pos);
         let entities = std::mem::take(&mut c.entities);
+        let flows = std::mem::take(&mut c.flows);
         let w = self.world_mut(dim);
         w.pending.remove(&pos);
         w.chunks.insert(pos, c);
         self.load_entities(dim, pos, entities);
+        for p in flows {
+            self.schedule_tick(dim, p, 1);
+        }
     }
 
     pub fn tick_chunks(&mut self) {

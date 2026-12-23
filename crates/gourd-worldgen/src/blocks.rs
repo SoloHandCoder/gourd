@@ -128,9 +128,7 @@ impl Test {
             Test::Below(h) => p.1 < w.height(*h, p.0, p.2),
             Test::Between(lo, hi) => (*lo..=*hi).contains(&p.1),
             Test::Biomes(b) => b.contains(&w.biome(p)),
-            Test::Volume(lo, hi, t) => {
-                (lo.0..=hi.0).all(|x| (lo.1..=hi.1).all(|y| (lo.2..=hi.2).all(|z| t.check(w, add(p, x, y, z)))))
-            }
+            Test::Volume(lo, hi, t) => (lo.0..=hi.0).all(|x| (lo.1..=hi.1).all(|y| (lo.2..=hi.2).all(|z| t.check(w, add(p, x, y, z))))),
         }
     }
 }
@@ -150,12 +148,18 @@ pub fn survives(w: &Region, s: State, p: BlockPos) -> bool {
             block_of(ground).id == b.id && prop(ground, "half") == Some("lower")
         }
         "SmallDripleafBlock" => on("supports_small_dripleaf") || w.water_source(p) && on("supports_vegetation"),
-        "TallSeagrassBlock" => {
-            info(ground).face_sturdy(UP) && !on("cannot_support_seagrass") && info(w.get(p)).fluid_amount() == 8 && w.water(p)
-        }
+        "TallSeagrassBlock" => info(ground).face_sturdy(UP) && !on("cannot_support_seagrass") && info(w.get(p)).fluid_amount() == 8 && w.water(p),
         "SeagrassBlock" => info(ground).face_sturdy(UP) && !on("cannot_support_seagrass"),
-        "SaplingBlock" | "TallGrassBlock" | "FlowerBlock" | "EyeblossomBlock" | "BushBlock" | "DoublePlantBlock" | "TallFlowerBlock"
-        | "FlowerBedBlock" | "SweetBerryBushBlock" | "FireflyBushBlock" => on("supports_vegetation"),
+        "SaplingBlock"
+        | "TallGrassBlock"
+        | "FlowerBlock"
+        | "EyeblossomBlock"
+        | "BushBlock"
+        | "DoublePlantBlock"
+        | "TallFlowerBlock"
+        | "FlowerBedBlock"
+        | "SweetBerryBushBlock"
+        | "FireflyBushBlock" => on("supports_vegetation"),
         "WitherRoseBlock" => on("supports_wither_rose"),
         "AzaleaBlock" => on("supports_azalea"),
         "DryVegetationBlock" | "ShortDryGrassBlock" | "TallDryGrassBlock" => on("supports_dry_vegetation"),
@@ -170,9 +174,7 @@ pub fn survives(w: &Region, s: State, p: BlockPos) -> bool {
                 on("supports_mangrove_propagule")
             }
         }
-        "LilyPadBlock" => {
-            info(w.get(p)).fluid == 0 && (on("supports_lily_pad") || info(ground).fluid_kind() == 1 && info(ground).fluid_source())
-        }
+        "LilyPadBlock" => info(w.get(p)).fluid == 0 && (on("supports_lily_pad") || info(ground).fluid_kind() == 1 && info(ground).fluid_source()),
         "MushroomBlock" => center(ground, UP),
         "BambooStalkBlock" | "BambooSaplingBlock" => on("supports_bamboo"),
         "CactusBlock" => {
@@ -230,16 +232,16 @@ pub fn survives(w: &Region, s: State, p: BlockPos) -> bool {
             let behind = w.get(step(p, tip ^ 1, 1));
             info(behind).face_sturdy(tip) || block_of(behind).id == b.id && prop(behind, "vertical_direction") == prop(s, "vertical_direction")
         }
-        "KelpBlock" | "KelpPlantBlock" => {
-            !on("cannot_support_kelp") && (block_of(ground).class.starts_with("Kelp") || info(ground).face_sturdy(UP))
-        }
+        "KelpBlock" | "KelpPlantBlock" => !on("cannot_support_kelp") && (block_of(ground).class.starts_with("Kelp") || info(ground).face_sturdy(UP)),
         "TwistingVinesBlock" | "TwistingVinesPlantBlock" => block_of(ground).class.starts_with("TwistingVines") || info(ground).face_sturdy(UP),
         "WeepingVinesBlock" | "WeepingVinesPlantBlock" | "CaveVinesBlock" | "CaveVinesPlantBlock" => {
             let top = w.get(above(p));
             block_of(top).class[..5] == b.class[..5] || info(top).face_sturdy(DOWN)
         }
         "HangingMossBlock" => block_of(w.get(above(p))).id == b.id || w.sturdy(above(p), DOWN),
-        "ChorusFlowerBlock" | "ChorusPlantBlock" => on("supports_chorus_plant") || on("supports_chorus_flower") || block_of(ground).class == "ChorusPlantBlock",
+        "ChorusFlowerBlock" | "ChorusPlantBlock" => {
+            on("supports_chorus_plant") || on("supports_chorus_flower") || block_of(ground).class == "ChorusPlantBlock"
+        }
         "CocoaBlock" => block_in_tag(w.get(step(p, facing(), 1)), "supports_cocoa"),
         "CropBlock" | "CarrotBlock" | "PotatoBlock" | "BeetrootBlock" | "TorchflowerCropBlock" | "PitcherCropBlock" => on("supports_crops"),
         "StemBlock" | "AttachedStemBlock" => on("supports_stem_crops"),
@@ -257,8 +259,23 @@ pub enum Pick {
     Int(Box<Pick>, String, IntP),
     Rules(Vec<(Test, Pick)>, Option<Box<Pick>>),
     Noise(Arc<Stack>, f64, Vec<State>),
-    DualNoise { fast: Arc<Stack>, scale: f64, slow: Arc<Stack>, slow_scale: f64, variety: [f64; 2], states: Vec<State> },
-    Threshold { noise: Arc<Stack>, scale: f64, threshold: f32, chance: f32, default: State, low: Vec<State>, high: Vec<State> },
+    DualNoise {
+        fast: Arc<Stack>,
+        scale: f64,
+        slow: Arc<Stack>,
+        slow_scale: f64,
+        variety: [f64; 2],
+        states: Vec<State>,
+    },
+    Threshold {
+        noise: Arc<Stack>,
+        scale: f64,
+        threshold: f32,
+        chance: f32,
+        default: State,
+        low: Vec<State>,
+        high: Vec<State>,
+    },
     /// Takes over the properties of the block it replaces.
     Copy(Box<Pick>),
 }
@@ -272,9 +289,7 @@ impl Pick {
         let Some(ty) = j["type"].as_str() else { return Some(Pick::One(state_of(j)?)) };
         let source = |k: &str| Some(Box::new(Self::parse(&j[k], h)?));
         let states = |k: &str| j[k].as_array()?.iter().map(state_of).collect::<Option<Vec<_>>>();
-        let noise = |k: &str| {
-            Some(Arc::new(Stack::normal(&j[k], &mut Rng::legacy(j["seed"].as_i64()?))))
-        };
+        let noise = |k: &str| Some(Arc::new(Stack::normal(&j[k], &mut Rng::legacy(j["seed"].as_i64()?))));
         let scale = |k: &str| float(&j[k]) as f64;
         Some(match ty {
             "simple" => Pick::One(state_of(&j["state"])?),

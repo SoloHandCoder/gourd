@@ -1,4 +1,6 @@
 //! World generation driven by the official data: the same seed gives the same landscape as the original game.
+#![allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::type_complexity)]
+
 mod aquifer;
 mod biome;
 mod blocks;
@@ -14,6 +16,7 @@ mod placement;
 mod providers;
 mod region;
 mod rng;
+mod sculk;
 mod shapes;
 mod terrain;
 mod tree;
@@ -100,12 +103,8 @@ impl World {
 
 impl NormalGenerator {
     pub fn new(seed: i64) -> Self {
-        let dims = Dim::ALL.map(|d| World {
-            terrain: Terrain::new(d, seed),
-            decorations: OnceLock::new(),
-            bases: Cache::new(400),
-            diffs: Cache::new(600),
-        });
+        let dims =
+            Dim::ALL.map(|d| World { terrain: Terrain::new(d, seed), decorations: OnceLock::new(), bases: Cache::new(400), diffs: Cache::new(600) });
         Self { dims }
     }
 
@@ -157,12 +156,72 @@ impl Generator for NormalGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gourd_data::{block_of, info, prop, state};
+
+    fn blocks(c: &Chunk) -> Vec<u16> {
+        c.sections.iter().flat_map(|s| (0..4096).map(|i| s.states.get(i))).collect()
+    }
 
     #[test]
     fn features_are_known() {
         let g = NormalGenerator::new(1);
-        for w in &g.dims {
-            println!("{:?}", w.decorations().missing(&w.terrain));
+        let missing: Vec<_> = g.dims.iter().flat_map(|w| w.decorations().missing(&w.terrain)).collect();
+        assert_eq!(missing, ["rooted_sulfur_spring", "fossil_upper", "fossil_lower", "desert_well"]);
+    }
+
+    #[test]
+    fn order_does_not_matter() {
+        for (dim, at) in [(Dim::Overworld, (5, -3)), (Dim::Nether, (0, 2)), (Dim::End, (70, 3))] {
+            let (a, b) = (NormalGenerator::new(12345), NormalGenerator::new(12345));
+            let first = a.generate(dim, at);
+            for (dx, dz) in [(1, 1), (-1, 0), (2, 0), (0, -1)] {
+                b.generate(dim, (at.0 + dx, at.1 + dz));
+            }
+            let later = b.generate(dim, at);
+            assert!(blocks(&first) == blocks(&later), "{dim:?}");
+            assert_eq!(first.block_entities.len(), later.block_entities.len());
         }
+    }
+
+    /// Plants made of two halves must stay whole at chunk borders and nothing may hang in the air.
+    #[test]
+    fn borders_are_clean() {
+        let g = NormalGenerator::new(12345);
+        for cx in 0..5 {
+            for cz in -6..-1 {
+                let c = g.generate(Dim::Overworld, (cx, cz));
+                for x in cx * 16..cx * 16 + 16 {
+                    for z in cz * 16..cz * 16 + 16 {
+                        for y in -60..200 {
+                            let s = c.get(x, y, z);
+                            if features::is_double_plant(s) {
+                                let other = c.get(x, if prop(s, "half") == Some("lower") { y + 1 } else { y - 1 }, z);
+                                assert_eq!(block_of(other).name, block_of(s).name, "at {x} {y} {z}");
+                            }
+                            if s == state::SHORT_GRASS {
+                                assert!(info(c.get(x, y - 1, z)).collision != 0, "at {x} {y} {z}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spawn_is_dry_land() {
+        for seed in [0, 1, 12345, -987654321] {
+            let g = NormalGenerator::new(seed);
+            let (x, y, z) = g.spawn();
+            let c = g.generate(Dim::Overworld, (x >> 4, z >> 4));
+            assert!(info(c.get(x, y - 1, z)).collision != 0 && y > 62, "{seed}: {x} {y} {z}");
+            assert!((y..y + 2).all(|y| info(c.get(x, y, z)).collision == 0 && info(c.get(x, y, z)).fluid == 0), "{seed}: {x} {y} {z}");
+            println!("{seed}: {x} {y} {z} {}", gourd_data::name_of("worldgen/biome", c.biome(x, y, z)));
+        }
+    }
+
+    #[test]
+    fn seeds() {
+        assert_eq!((parse_seed(""), parse_seed("-12"), parse_seed("gourd")), (None, Some(-12), Some(rng::java_hash("gourd") as i64)));
     }
 }

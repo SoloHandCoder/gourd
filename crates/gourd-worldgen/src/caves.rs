@@ -74,7 +74,12 @@ pub fn parse(j: &Value, l: &Loader) -> Made {
         "large_speleothem" => {
             let limits = &j["column_radius"];
             Some(Arc::new(Large {
-                stone: Stone { base: state_of(&j["base_block"])?, tip: state::AIR, replaceable: Set::parse(&j["replaceable_blocks"])?, attached: false },
+                stone: Stone {
+                    base: state_of(&j["base_block"])?,
+                    tip: state::AIR,
+                    replaceable: Set::parse(&j["replaceable_blocks"])?,
+                    attached: false,
+                },
                 range: num("floor_to_ceiling_search_range").unwrap_or(30),
                 radius: (limits["min_inclusive"].as_i64()? as i32, limits["max_inclusive"].as_i64()? as i32),
                 ratio: float(&j["max_column_radius_to_cave_height_ratio"]),
@@ -86,14 +91,15 @@ pub fn parse(j: &Value, l: &Loader) -> Made {
             }))
         }
         "underwater_magma" => {
-            let (range, n, chance) = (num("floor_search_range")?, num("placement_radius_around_floor")?, or("placement_probability_per_valid_position", 0.0));
+            let (range, n, chance) =
+                (num("floor_search_range")?, num("placement_radius_around_floor")?, or("placement_probability_per_valid_position", 0.0));
             make(move |w, r, p| magma(range, n, chance, w, r, p))
         }
         "vines" => make(|w, _, p| {
             if !w.is_air(p) {
                 return false;
             }
-            let Some(d) = (1..6).find(|d| w.sturdy(step(p, *d, 1), d ^ 1)) else { return false };
+            let Some(d) = (1..6).find(|d| w.clings(step(p, *d, 1), d ^ 1)) else { return false };
             w.set(p, with(state::VINE, NAMES[d], "true"))
         }),
         "stepped_column_cluster" => Some(Arc::new(Columns {
@@ -156,8 +162,14 @@ pub fn parse(j: &Value, l: &Loader) -> Made {
             make(move |w, r, p| coral_tree(&piece, w, r, p))
         }
         "sculk_patch" => {
-            let charge = num("charge_count")? * num("amount_per_charge")?;
-            make(move |w, r, p| sculk(charge, w, r, p))
+            let patch = crate::sculk::Patch {
+                charges: num("charge_count")?,
+                charge: num("amount_per_charge")?,
+                attempts: num("spread_attempts")?,
+                growth_rounds: num("growth_rounds")?,
+                spread_rounds: num("spread_rounds")?,
+            };
+            Some(Arc::new(patch))
         }
         "crevasse" => Some(Arc::new(Crevasse {
             width: num("max_width")? as f32,
@@ -500,7 +512,11 @@ impl Cluster {
         let s = w.get(p);
         let wet = |p: BlockPos| w.tag(p, "base_stone_overworld") || w.water(p);
         let other = |b: State| info(s).block != info(b).block;
-        !is_water(s) && other(self.stone.base) && other(self.stone.tip) && !w.water(above(p)) && [NORTH, EAST, SOUTH, WEST, DOWN].iter().all(|d| wet(step(p, *d, 1)))
+        !is_water(s)
+            && other(self.stone.base)
+            && other(self.stone.tip)
+            && !w.water(above(p))
+            && [NORTH, EAST, SOUTH, WEST, DOWN].iter().all(|d| wet(step(p, *d, 1)))
     }
     #[allow(clippy::too_many_arguments)]
     fn column(&self, w: &mut Region, r: &mut Rng, p: BlockPos, at: (i32, i32), wetness: f32, chance: f64, height: i32, density: f32) {
@@ -692,13 +708,8 @@ impl Feature for Large {
         }
         let max = ((room as f32 * self.ratio) as i32).clamp(self.radius.0, self.radius.1);
         let radius = r.range(self.radius.0, max);
-        let mut cone = |y: i32, dir: Dir, blunt: &FloatP| Cone {
-            root: (p.0, y, p.2),
-            dir,
-            radius,
-            blunt: blunt.get(r) as f64,
-            scale: self.scale.get(r) as f64,
-        };
+        let mut cone =
+            |y: i32, dir: Dir, blunt: &FloatP| Cone { root: (p.0, y, p.2), dir, radius, blunt: blunt.get(r) as f64, scale: self.scale.get(r) as f64 };
         let mut cones = [cone(ceiling - 1, DOWN, &self.blunt[0]), cone(floor + 1, UP, &self.blunt[1])];
         let mut wind = Wind { y: 0, speed: (0.0, 0.0), max: 0 };
         if cones.iter().all(|c| c.radius >= self.wind_radius && c.blunt >= self.wind_blunt) {
@@ -723,11 +734,7 @@ fn magma(range: i32, n: i32, chance: f32, w: &mut Region, r: &mut Rng, p: BlockP
         for y in -n..=n {
             for x in -n..=n {
                 let q = (p.0 + x, floor + y, p.2 + z);
-                if r.float() < chance
-                    && !open(w.get(q))
-                    && w.opaque(below(q))
-                    && HORIZONTAL.iter().all(|d| w.opaque(step(q, *d, 1)))
-                {
+                if r.float() < chance && !open(w.get(q)) && w.opaque(below(q)) && HORIZONTAL.iter().all(|d| w.opaque(step(q, *d, 1))) {
                     any |= w.set(q, state::MAGMA_BLOCK);
                 }
             }
@@ -876,50 +883,6 @@ fn coral_tree(piece: &Placed, w: &mut Region, r: &mut Rng, p: BlockPos) -> bool 
             if j == 0 || run >= 2 && r.float() < 0.25 {
                 q = step(q, *d, 1);
                 run = 0;
-            }
-        }
-    }
-    true
-}
-
-/// Sculk creeps over the rock around the start, with veins at its edge.
-fn sculk(charge: i32, w: &mut Region, r: &mut Rng, p: BlockPos) -> bool {
-    if !open(w.get(p)) || !(0..6).any(|d| info(w.get(step(p, d, 1))).is(flag::SOLID)) {
-        return false;
-    }
-    let bare = |w: &Region, q: BlockPos| (0..6).any(|d| open(w.get(step(q, d, 1))));
-    let mut edge: Vec<BlockPos> = (0..6).map(|d| step(p, d, 1)).filter(|q| w.tag(*q, "sculk_replaceable_world_gen")).collect();
-    let mut left = charge / 2;
-    while left > 0 && !edge.is_empty() {
-        let i = r.int(edge.len() as i32) as usize;
-        let q = edge.swap_remove(i);
-        left -= 1;
-        if !w.tag(q, "sculk_replaceable_world_gen") || !bare(w, q) {
-            continue;
-        }
-        w.set(q, state::SCULK);
-        for x in -1..=1 {
-            for y in -1..=1 {
-                for z in -1..=1 {
-                    let n = add(q, x, y, z);
-                    if (x.abs() + y.abs() + z.abs()) < 3 && w.tag(n, "sculk_replaceable_world_gen") && bare(w, n) {
-                        edge.push(n);
-                    }
-                }
-            }
-        }
-    }
-    for q in edge {
-        if !w.tag(q, "sculk_replaceable_world_gen") {
-            continue;
-        }
-        for d in 0..6 {
-            let n = step(q, d, 1);
-            let old = w.get(n);
-            let vein = info(old).block == info(state::SCULK_VEIN).block;
-            if (info(old).is(flag::AIR) || vein || w.water_source(n) && is_water(old)) && w.sturdy(q, d) && r.int(2) == 0 {
-                let s = if vein { old } else { with(state::SCULK_VEIN, "waterlogged", if is_water(old) { "true" } else { "false" }) };
-                w.set(n, with(s, NAMES[d ^ 1], "true"));
             }
         }
     }
@@ -1116,4 +1079,3 @@ impl Spike {
         ]));
     }
 }
-
