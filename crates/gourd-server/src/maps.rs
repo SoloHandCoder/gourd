@@ -643,11 +643,9 @@ pub fn explore(s: &mut Server, dim: Dim, from: BlockPos, loot: &mut Vec<ItemStac
 pub fn explorer_map(s: &mut Server, item: &mut ItemStack, dim: Dim, target: BlockPos, scale: u8, decoration: &str) {
     let mut m = Map::around(dim, (target.0, target.2), scale, true, true);
     let (size, corner) = (1 << m.scale, (m.x - (64 << m.scale), m.z - (64 << m.scale)));
-    let w = s.world(dim);
-    m.colors = draw::sketch(|x, y| {
-        let (x, z) = (corner.0 + x * size, corner.1 + y * size);
-        w.chunk_at((x, 0, z)).map(|c| c.biome(x, 63, z)).or_else(|| s.generator.biome(dim, (x, 63, z)))
-    });
+    if let Some(biomes) = s.generator.biome_map(dim, (corner.0, 63, corner.1), size, SIZE as usize) {
+        m.colors = draw::sketch(&biomes);
+    }
     let id = add(s, m);
     item.set_component(component::MAP_ID, Packet::raw().varint(id));
     let kind = name_of("map_decoration_type", kind(gourd_data::strip_ns(decoration)));

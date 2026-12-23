@@ -8,7 +8,15 @@ const D: Dim = Dim::Overworld;
 
 /// A server without network activity and a 9x9 chunk stone floor up to y = 63.
 fn world() -> Server {
-    let c = Config { address: "127.0.0.1:0".into(), online_mode: false, world_dir: String::new(), plugin_dir: String::new(), ..Config::default() };
+    let c = Config {
+        address: "127.0.0.1:0".into(),
+        online_mode: false,
+        world_dir: String::new(),
+        plugin_dir: String::new(),
+        world_type: "flat".into(),
+        spawn_mobs: false,
+        ..Config::default()
+    };
     let mut s = Server::start(c).unwrap();
     s.worlds.iter_mut().for_each(|w| w.chunks.clear());
     for (x, z) in (-4..=4).flat_map(|x| (-4..=4).map(move |z| (x, z))) {

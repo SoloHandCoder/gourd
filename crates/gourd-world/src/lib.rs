@@ -53,9 +53,10 @@ pub trait Generator: Send + Sync {
         let _ = (dim, what, from, radius);
         None
     }
-    /// The biome generation puts somewhere, if it can tell without making the chunk.
-    fn biome(&self, dim: Dim, pos: BlockPos) -> Option<u16> {
-        let _ = (dim, pos);
+    /// The biomes generation puts at `size` x `size` places from `corner` on, `step` blocks apart, by z, then x.
+    /// `None` if it can't tell without making the chunks.
+    fn biome_map(&self, dim: Dim, corner: BlockPos, step: i32, size: usize) -> Option<Vec<u16>> {
+        let _ = (dim, corner, step, size);
         None
     }
 }

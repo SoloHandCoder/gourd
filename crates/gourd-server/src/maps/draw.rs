@@ -94,10 +94,9 @@ impl Patch {
     }
 }
 
-/// The sketch on a fresh explorer map: coasts in brown and striped water. Unknown land stays blank.
-pub fn sketch(biome: impl Fn(i32, i32) -> Option<u16>) -> Vec<u8> {
-    let wet: Vec<bool> =
-        (0..SIZE * SIZE).map(|i| biome(i % SIZE, i / SIZE).is_some_and(|b| in_tag("worldgen/biome", "water_on_map_outlines", b))).collect();
+/// The sketch on a fresh explorer map: coasts in brown and striped water. `biomes` has one for every pixel.
+pub fn sketch(biomes: &[u16]) -> Vec<u8> {
+    let wet: Vec<bool> = biomes.iter().map(|b| in_tag("worldgen/biome", "water_on_map_outlines", *b)).collect();
     let is_wet = |x: i32, y: i32| wet[(y * SIZE + x) as usize];
     let mut out = vec![0; (SIZE * SIZE) as usize];
     for (x, y) in (1..SIZE - 1).flat_map(|y| (1..SIZE - 1).map(move |x| (x, y))) {
@@ -164,7 +163,8 @@ mod tests {
     }
     #[test]
     fn coasts() {
-        let map = sketch(|x, _| Some(if x < 20 { biome::OCEAN } else { biome::PLAINS }));
+        let land: Vec<u16> = (0..SIZE * SIZE).map(|i| if i % SIZE < 20 { biome::OCEAN } else { biome::PLAINS }).collect();
+        let map = sketch(&land);
         let at = |x: usize, y: usize| map[y * 128 + x];
         assert_eq!((at(20, 50), at(19, 50), at(40, 50), at(5, 51)), (BROWN * 4 + LOWEST, ORANGE * 4 + LOW, 0, 0));
         assert_eq!(at(5, 50) / 4, ORANGE);
