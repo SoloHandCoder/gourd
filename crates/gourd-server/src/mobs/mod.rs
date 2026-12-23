@@ -5,6 +5,7 @@
 //! entities or blocks is collected as an [`Act`] and carried out afterwards in `acts.rs`.
 mod acts;
 mod ai;
+mod fangs;
 mod interact;
 mod looks;
 mod motion;
@@ -191,6 +192,7 @@ pub fn tick(s: &mut Server) {
     acts::run(s, acts);
     vehicle::tick(s);
     trade::tick(s);
+    fangs::tick(s);
     orbs::tick(s);
     spawning::tick(s);
 }
@@ -202,5 +204,7 @@ fn sync_state(b: &mut Body, m: &mut Mob) {
         looks::sync(b, m);
     }
     b.meta.set(md::LIVING_ENTITY_DATA_HEALTH_ID, |p| p.f32(m.health));
-    b.meta.set_bit(md::MOB_DATA_MOB_FLAGS_ID, 2, m.target.is_some());
+    if b.ty().supers.contains(&"Mob") {
+        b.meta.set_bit(md::MOB_DATA_MOB_FLAGS_ID, 2, m.target.is_some());
+    }
 }

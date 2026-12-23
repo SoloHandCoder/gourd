@@ -123,7 +123,8 @@ pub fn move_vehicle(s: &mut Server, player: EntityId, pos: Vec3, yaw: f32, pitch
     }
     let id = b.id;
     if let Some(b) = s.body_mut(id) {
-        b.vel = std::array::from_fn(|i| pos[i] - b.pos[i]);
+        // velocity would be sent back to the rider's client, which adds it to its own
+        b.vel = [0.0; 3];
         (b.pos, b.yaw, b.head_yaw, b.pitch, b.on_ground) = (pos, yaw, yaw, pitch.clamp(-90.0, 90.0), on_ground);
         b.fall_distance = 0.0;
     }

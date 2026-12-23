@@ -15,6 +15,11 @@ pub struct Context<'a> {
     pub killed_by_player: bool,
     pub on_fire: bool,
     pub luck: f32,
+    /// `gourd_data::entity` types of the victim and its killer, and the victim's size (slimes) or age (babies).
+    pub entity: Option<u16>,
+    pub killer: Option<u16>,
+    pub size: i32,
+    pub baby: bool,
 }
 /// Rolls a loot table (`blocks/stone`, `entities/zombie`, `chests/simple_dungeon`).
 pub fn roll(_table: &str, _ctx: Context) -> Vec<gourd_protocol::ItemStack> {

@@ -187,6 +187,7 @@ dependencies = [
  "gourd-protocol",
  "gourd-server",
  "gourd-world",
+ "serde_json",
 ]
 
 [[package]]

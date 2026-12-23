@@ -102,7 +102,7 @@ impl Brain<'_> {
     }
     /// True once per `every` ticks, at a different time for every mob.
     pub fn each(&self, every: u32) -> bool {
-        (self.b.age + self.b.id as u32) % every == 0
+        (self.b.age + self.b.id as u32).is_multiple_of(every)
     }
     fn despawns(&mut self) -> bool {
         let d = self.s.player_distance(self.b.pos);
@@ -619,7 +619,7 @@ impl Brain<'_> {
         } else if shot == Shot::Bow && d < range * 0.6 {
             // circle and back off a little
             let to = physics::normalize([t.pos[0] - self.b.pos[0], 0.0, t.pos[2] - self.b.pos[2]]);
-            let side = if (self.b.age / 60 + self.b.id as u32) % 2 == 0 { 0.5 } else { -0.5 };
+            let side = if (self.b.age / 60 + self.b.id as u32).is_multiple_of(2) { 0.5 } else { -0.5 };
             let back = if d < range * 0.25 { -0.5 } else { 0.0 };
             self.wish.dir = [to[0] * back - to[2] * side, 0.0, to[2] * back + to[0] * side];
             self.wish.speed = speed;

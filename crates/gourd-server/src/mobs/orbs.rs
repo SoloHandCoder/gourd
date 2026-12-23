@@ -1,9 +1,8 @@
-//! Experience orbs, and evoker fangs because they are just as simple.
+//! Experience orbs.
 use crate::entity::{Body, EntityId, Kind, Vec3, distance};
 use crate::physics;
 use crate::server::Server;
-use crate::survival::{Cause, hurt};
-use gourd_data::{damage_type, entity as e, metadata as md, packet::play_s2c as s2c, sound};
+use gourd_data::{entity as e, metadata as md, packet::play_s2c as s2c, sound};
 use gourd_protocol::Packet;
 use gourd_world::Dim;
 
@@ -33,20 +32,12 @@ pub fn spawn_orb(s: &mut Server, dim: Dim, pos: Vec3, vel: Vec3, orb: Orb) -> En
 
 pub fn tick(s: &mut Server) {
     let mut taken = vec![];
-    let mut bites = vec![];
     for w in &mut s.worlds {
-        let ids: Vec<EntityId> =
-            w.entities.iter().filter(|(_, e)| matches!(e.kind, Kind::Orb(_) | Kind::Fangs(_)) && !e.removed).map(|e| *e.0).collect();
+        let ids: Vec<EntityId> = w.entities.iter().filter(|(_, e)| matches!(e.kind, Kind::Orb(_)) && !e.removed).map(|e| *e.0).collect();
         for id in ids {
             let mut entity = w.entities.remove(&id).expect("listed above");
             let b = &mut entity.body;
             match entity.kind {
-                Kind::Fangs(owner) => {
-                    if b.age == 8 {
-                        bites.push((id, owner, b.dim, b.pos));
-                    }
-                    entity.removed = b.age > 22;
-                }
                 Kind::Orb(orb) if w.chunks.contains_key(&b.chunk()) => {
                     let players = s.players.values().filter(|p| p.body.dim == b.dim && !p.dead && p.gamemode != crate::player::GameMode::Spectator);
                     let near = players.map(|p| (distance(p.body.pos, b.pos), p)).filter(|p| p.0 < 8.0).min_by(|a, b| a.0.total_cmp(&b.0));
@@ -78,15 +69,5 @@ pub fn tick(s: &mut Server) {
         let Some(b) = s.body(player) else { continue };
         s.sound(b.dim, b.pos, sound::ENTITY_EXPERIENCE_ORB_PICKUP, 7, 0.1, rand::random_range(0.55..1.25), None);
         crate::survival::add_xp(s, player, points);
-    }
-    for (id, owner, dim, pos) in bites {
-        s.send_watchers(id, Packet::new(s2c::ENTITY_EVENT).i32(id).u8(4), false);
-        s.sound(dim, pos, sound::ENTITY_EVOKER_FANGS_ATTACK, 5, 1.0, 1.0, None);
-        let players = s.players.values().map(|p| &p.body);
-        let hit = players.chain(s.world(dim).entities.values().filter(|e| e.mob().is_some()).map(|e| &e.body));
-        let hit = hit.filter(|b| b.id != owner && b.dim == dim && distance(b.pos, pos) < 0.9).map(|b| b.id);
-        for target in hit.collect::<Vec<_>>() {
-            hurt(s, target, 6.0, Cause { kind: damage_type::INDIRECT_MAGIC, attacker: Some(owner), direct: Some(id) });
-        }
     }
 }

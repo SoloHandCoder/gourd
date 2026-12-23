@@ -207,6 +207,12 @@ fn boats_carry_players() {
     t.bot.send(Packet::new(c2s::MOVE_VEHICLE).f64(me[0] + 4.0).f64(FLOOR).f64(me[2]).f32(90.0).f32(0.0).bool(true));
     t.sync();
     assert!((t.pos(t.me)[0] - me[0] - 4.0).abs() < 0.5, "{:?}", t.pos(t.me));
+    // the client that steers must not get its own movement back
+    let pushed = t.bot.log.iter().any(|(id, d)| {
+        let mut r = Reader::new(d);
+        *id == s2c::SET_ENTITY_MOTION && r.varint().unwrap() == boat && r.u8().unwrap() != 0
+    });
+    assert!(!pushed);
     // away from it by sneaking
     t.bot.send(Packet::new(c2s::PLAYER_INPUT).u8(32));
     t.sync();
@@ -300,6 +306,14 @@ fn everything_alive_survives_a_minute() {
     let mut t = Sim::new(|c| c.gamemode = "creative".into());
     let kinds: Vec<u16> = (0..gourd_data::entity_types().len() as u16).filter(|k| Mob::new(*k).is_some()).collect();
     assert!(kinds.len() > 85, "{}", kinds.len());
+    // clients disconnect when a kind gets a field it doesn't have
+    let types: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../data/entities.json")).unwrap();
+    let check = |b: &gourd_server::entity::Body| {
+        let known = types[b.kind as usize]["metadata"].as_array().unwrap();
+        for (i, s) in b.meta.fields() {
+            assert!(known.iter().any(|f| f[0] == i && f[1] == s), "{} has no field {i} of type {s}", b.ty().name);
+        }
+    };
     let mut ids = vec![];
     for (i, k) in kinds.iter().enumerate() {
         ids.push(t.spawn(*k, (i % 10) as f64 * 4.0 - 20.0, (i / 10) as f64 * 4.0 - 20.0));
@@ -310,6 +324,7 @@ fn everything_alive_survives_a_minute() {
         t.bot.idle(1).unwrap();
         for id in &ids {
             if let Some(b) = t.s.body(*id) {
+                check(b);
                 assert!(b.pos.iter().all(|c| c.is_finite()) && b.pos[1] > FLOOR - 0.01 || b.kind == e::VEX, "{} at {:?}", b.ty().name, b.pos);
                 assert!(distance(b.pos, [0.0, -60.0, 0.0]) < 200.0, "{} ran to {:?}", b.ty().name, b.pos);
             }

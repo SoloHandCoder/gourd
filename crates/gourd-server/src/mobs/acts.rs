@@ -1,7 +1,7 @@
 //! What mobs do to others, carried out after all of them decided.
 use super::table::{Shot, Target, def};
-use super::{Look, looks, orbs, spawn_mob, spawn_with};
-use crate::entity::{Body, EntityId, Kind, Vec3, distance};
+use super::{Look, drop_xp, fangs, looks, spawn_mob, spawn_with};
+use crate::entity::{EntityId, Kind, Vec3, distance};
 use crate::physics;
 use crate::server::Server;
 use crate::survival::{self, Cause, hurt};
@@ -71,7 +71,7 @@ fn act(s: &mut Server, id: EntityId, a: Act) {
                 survival::add_effect(s, t, effect::MINING_FATIGUE, 2, 6000);
             }
         }
-        Act::Fangs(t) => fangs(s, id, t),
+        Act::Fangs(t) => fangs::summon(s, id, t),
         Act::SummonVexes => {
             s.sound(dim, pos, sound::ENTITY_EVOKER_CAST_SPELL, 5, 1.0, 1.0, None);
             let target = s.mob(id).and_then(|m| m.target);
@@ -218,51 +218,19 @@ fn shoot(s: &mut Server, id: EntityId, shot: Shot, target: EntityId) {
     }
     let vel: Vec3 = dir.map(|d| (d + random_range(-1.0..=1.0) * spread) * speed);
     cry(s, id, sound, if shot == Shot::Ghast { 5.0 } else { 1.0 });
-    let made = crate::combat::shoot(s, Some(id), kind, dim, from, vel, damage);
-    if shot == Shot::Potion
-        && let Some(p) = made.and_then(|p| s.body_mut(p))
-    {
-        // poison from afar, slowness when they run, otherwise harming
-        let potion = if flat > 8.0 {
-            "slowness"
-        } else if random_range(0..3) == 0 {
-            "poison"
-        } else {
-            "harming"
+    let mut item = ItemStack::EMPTY;
+    if shot == Shot::Potion {
+        // slowness when they are far, otherwise poison or harming
+        let potion = match random_range(0..3) {
+            _ if flat > 8.0 => "slowness",
+            0 => "poison",
+            _ => "harming",
         };
-        let mut i = ItemStack::new(item::SPLASH_POTION, 1);
-        let id = gourd_data::id_of("potion", potion).unwrap_or(0);
-        i.set_component(gourd_data::component::POTION_CONTENTS, Packet::raw().bool(true).varint(id as i32).bool(false).varint(0).bool(false));
-        p.meta.set(gourd_data::metadata::THROWABLE_ITEM_PROJECTILE_DATA_ITEM_STACK, |k| k.item(&i));
+        let potion = gourd_data::id_of("potion", potion).unwrap_or(0) as i32;
+        item = ItemStack::new(item::SPLASH_POTION, 1);
+        item.set_component(gourd_data::component::POTION_CONTENTS, Packet::raw().bool(true).varint(potion).bool(false).varint(0).bool(false));
     }
-}
-
-/// A line of fangs towards the target, or a circle when it is close.
-fn fangs(s: &mut Server, id: EntityId, target: EntityId) {
-    let (Some(b), Some(t)) = (s.body(id), s.body(target)) else { return };
-    let (dim, from, to) = (b.dim, b.pos, t.pos);
-    let angle = (to[2] - from[2]).atan2(to[0] - from[0]);
-    let spots: Vec<(f64, f64)> = if distance(from, to) < 3.0 {
-        (0..5).map(|i| (angle + i as f64 * 1.2566, 1.5)).chain((0..8).map(|i| (angle + i as f64 * 0.7854, 2.5))).collect()
-    } else {
-        (0..16).map(|i| (angle, 1.25 * (i + 1) as f64)).collect()
-    };
-    cry(s, id, sound::ENTITY_EVOKER_CAST_SPELL, 1.0);
-    for (a, d) in spots {
-        let (x, z) = (from[0] + a.cos() * d, from[2] + a.sin() * d);
-        let w = s.world(dim);
-        let floor = (-3..=3).map(|y| (from[1].max(to[1]).floor() as i32 - y, y)).find_map(|(y, _)| {
-            let p = (x.floor() as i32, y, z.floor() as i32);
-            (!physics::is_free(w, gourd_data::Aabb { min: [x - 0.1, y as f64 - 0.9, z - 0.1], max: [x + 0.1, y as f64 - 0.01, z + 0.1] })
-                && w.get(p) == 0)
-                .then_some(y)
-        });
-        if let Some(y) = floor {
-            let mut fang = Body::new(e::EVOKER_FANGS, dim, [x, y as f64, z]);
-            fang.yaw = a.to_degrees() as f32;
-            s.spawn(fang, Kind::Fangs(id));
-        }
-    }
+    crate::combat::shoot_item(s, Some(id), kind, dim, from, vel, damage, item);
 }
 
 fn breed(s: &mut Server, a: EntityId, b: EntityId) {
@@ -288,7 +256,7 @@ fn breed(s: &mut Server, a: EntityId, b: EntityId) {
         (m.tame, m.owner, m.persistent) = (tame, owner, true);
         m.make_baby();
     });
-    orbs::drop_xp(s, dim, pos, random_range(1..=7));
+    drop_xp(s, dim, pos, random_range(1..=7));
 }
 /// Wool colour of a lamb: the dyes mixed if there is a recipe for it, else one of the parents'.
 fn mix(a: u8, b: u8) -> u8 {
@@ -422,7 +390,7 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
     let by_player = by_player || m.hit_by_player.is_some_and(|a| b.age - a < 100);
     let on_fire = b.meta.get(gourd_data::metadata::ENTITY_DATA_SHARED_FLAGS_ID).and_then(|mut r| r.u8().ok()).unwrap_or(0) & 1 != 0;
     // saddles, armour and what it picked up
-    let gear: Vec<ItemStack> = b.gear.iter().cloned().collect();
+    let gear: Vec<ItemStack> = b.gear.to_vec();
     let worn: Vec<ItemStack> = b.equipment.iter().filter(|i| !i.is_empty() && by_player && random_range(0..1000) < 85).cloned().collect();
     super::dismount(s, id);
     for p in s.body(id).map_or(vec![], |b| b.passengers.clone()) {
@@ -454,13 +422,18 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
         return;
     }
     let tool = cause.attacker.and_then(|a| s.body(a)).map(|a| a.equipment[0].clone());
-    let ctx = crate::loot::Context { tool: tool.as_ref(), killed_by_player: by_player, on_fire, ..Default::default() };
-    let mut loot = vec![];
-    match kind {
-        e::SLIME if size > 1 => {}
-        e::MAGMA_CUBE if size == 1 => {}
-        _ => loot = crate::loot::roll(gourd_data::entity_type(kind).loot, ctx),
-    }
+    let killer = cause.attacker.and_then(|a| s.body(a)).map(|a| a.kind);
+    let ctx = crate::loot::Context {
+        tool: tool.as_ref(),
+        killed_by_player: by_player,
+        on_fire,
+        entity: Some(kind),
+        killer,
+        size,
+        baby,
+        ..Default::default()
+    };
+    let mut loot = crate::loot::roll(gourd_data::entity_type(kind).loot, ctx);
     if kind == e::SHEEP && !look.sheared {
         // the table asks for the colour, which loot contexts don't know
         loot.retain(|i| !gourd_data::in_tag("item", "wool", i.id));
@@ -480,7 +453,7 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
             _ if small => base * 5 / 2,
             _ => base,
         };
-        orbs::drop_xp(s, dim, pos, amount);
+        drop_xp(s, dim, pos, amount);
     }
 }
 

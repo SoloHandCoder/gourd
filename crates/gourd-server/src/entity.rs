@@ -30,6 +30,10 @@ impl Metadata {
     pub fn get(&self, (index, _): (u8, u8)) -> Option<Reader<'_>> {
         self.values.get(&index).map(|v| Reader::new(&v.1))
     }
+    /// All fields that were ever set.
+    pub fn fields(&self) -> impl Iterator<Item = (u8, u8)> {
+        self.values.iter().map(|(i, v)| (*i, v.0))
+    }
     /// Sets or clears one bit of a byte field such as the shared flags.
     pub fn set_bit(&mut self, field: (u8, u8), bit: u8, on: bool) {
         let old = self.get(field).and_then(|mut r| r.u8().ok()).unwrap_or(0);

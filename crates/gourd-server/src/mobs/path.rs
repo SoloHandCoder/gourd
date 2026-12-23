@@ -221,7 +221,7 @@ pub fn find(v: &View, w: &Walker, from: BlockPos, to: BlockPos, near: f64, budge
             } else if n.1 != p.1 {
                 continue;
             }
-            let g = g + cost * if i < 4 { 1.0 } else { 1.4142 };
+            let g = g + cost * if i < 4 { 1.0 } else { std::f64::consts::SQRT_2 };
             if seen.get(&n).is_none_or(|s| g < s.0) {
                 seen.insert(n, (g, p));
                 open.push((key(g + estimate(n, to)), n));
