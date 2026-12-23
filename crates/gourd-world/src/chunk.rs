@@ -182,6 +182,8 @@ pub struct Chunk {
     pub ticks: Vec<(BlockPos, u16, i32)>,
     /// Data from vanilla that is kept but not used (structures...).
     pub extra: Vec<(String, Nbt)>,
+    /// Fluids of a new chunk that should start to flow when it is loaded.
+    pub flows: Vec<BlockPos>,
     /// Changed since it was last saved.
     pub dirty: bool,
 
@@ -216,6 +218,7 @@ impl Chunk {
             entities_live: false,
             ticks: vec![],
             extra: vec![],
+            flows: vec![],
             dirty: false,
             lit: false,
             sky_open: Box::new([0; 256]),

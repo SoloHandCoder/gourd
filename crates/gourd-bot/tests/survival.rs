@@ -129,6 +129,7 @@ fn digging_takes_time_and_drops() {
     a.idle(400).unwrap();
     a.dig(3, (1, -60, 0), 1);
     assert_eq!(b.wait_block((1, -60, 0)).unwrap(), 0);
+    a.move_to([1.2, -60.0, 0.5], true); // the item may pop off to the far side
     assert_eq!(wait_item(&mut a, item::COBBLESTONE), 1);
     // far too fast: nothing happens at first, the server finishes in its own time
     a.dig(0, (0, -60, 1), 1);

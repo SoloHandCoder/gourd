@@ -43,16 +43,12 @@ fn data_path(name: &str) -> String {
 
 /// The seed the owner asked for, or a random one. Only for new worlds: existing ones keep theirs.
 fn new_seed(config: &Config) -> i64 {
-    match config.seed.trim() {
-        "" => rand::random(),
-        // like Java's String.hashCode for text
-        t => t.parse().unwrap_or_else(|_| t.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32)) as i64),
-    }
+    gourd_worldgen::parse_seed(&config.seed).unwrap_or_else(rand::random)
 }
-fn generator(world_type: &str, _seed: i64) -> Result<Arc<dyn Generator>> {
+fn generator(world_type: &str, seed: i64) -> Result<Arc<dyn Generator>> {
     Ok(match world_type {
         "flat" => Arc::new(Flat),
-        "normal" => Arc::new(Flat), // TODO(worldgen): NormalGenerator::new(seed)
+        "normal" => Arc::new(gourd_worldgen::NormalGenerator::new(seed)),
         t => bail!("unknown world_type {t:?}, expected normal or flat"),
     })
 }

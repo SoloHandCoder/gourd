@@ -4,6 +4,7 @@ use gourd_data::packet::play_s2c as s2c;
 use gourd_protocol::{Nbt, Packet, compound};
 use gourd_world::{Chunk, ChunkPos, Dim};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 /// Chunks out to this many beyond the view distance stay loaded.
@@ -35,6 +36,12 @@ pub fn area(center: ChunkPos, dist: i32) -> Vec<ChunkPos> {
     v
 }
 
+/// Loads and generates chunks. Apart from the global pool, which the tick itself uses and must never wait for.
+static CHUNK_POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1));
+    rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("chunks {i}")).build().expect("threads can be started")
+});
+
 impl Server {
     /// Starts loading a chunk in the background unless it is loaded or on its way.
     pub fn request_chunk(&mut self, dim: Dim, pos: ChunkPos) {
@@ -44,19 +51,24 @@ impl Server {
         }
         let (tx, storage, generator) = (self.chunk_tx.clone(), self.storage.clone(), self.generator.clone());
         let animals = self.config.spawn_mobs;
-        rayon::spawn(move || {
+        CHUNK_POOL.spawn(move || {
             let c = storage.load(dim, pos).unwrap_or_else(|e| {
                 tracing::error!("chunk {pos:?} in {} is damaged, regenerating: {e:#}", dim.name());
                 None
             });
             // the server waits for the last chunk before it closes the storage
             drop(storage);
-            let mut c = c.unwrap_or_else(|| {
+            let generate = || {
                 let mut c = generator.generate(dim, pos);
                 if animals {
                     crate::mobs::populate(&mut c);
                 }
                 c
+            };
+            // a panic in this thread would end the whole server; the empty chunk is only saved if somebody builds there
+            let mut c = c.or_else(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(generate)).ok()).unwrap_or_else(|| {
+                tracing::error!("chunk {pos:?} in {} could not be generated and stays empty, please report this", dim.name());
+                Chunk::new(dim, pos)
             });
             gourd_world::light::prepare(&mut c);
             let _ = tx.send(c);
@@ -77,6 +89,7 @@ impl Server {
         let (entities, ticks) = (std::mem::take(&mut c.entities), std::mem::take(&mut c.ticks));
         c.entities_live = true;
         c.dirty |= !entities.is_empty(); // they may be gone or elsewhere at the next save
+        let flows = std::mem::take(&mut c.flows);
         let w = self.world_mut(dim);
         w.pending.remove(&pos);
         w.chunks.insert(pos, c);
@@ -91,6 +104,9 @@ impl Server {
             }
         }
         self.load_entities(dim, pos, entities);
+        for p in flows {
+            crate::fluids::schedule(self, dim, p);
+        }
         crate::containers::chunk_loaded(self, dim, pos);
     }
 
