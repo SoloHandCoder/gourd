@@ -378,7 +378,7 @@ pub fn tick(s: &mut Server) {
             s.send_watchers(id, Packet::new(s2c::ENTITY_EVENT).i32(id).u8(17), false);
         }
     }
-    if now % 20 == 0 {
+    if now.is_multiple_of(20) {
         let loaded = |h: &Hologram| s.world(h.dim).loaded(block_pos(h.pos));
         let lost: Vec<EntityId> = s.plugins.ui.holograms.iter().filter(|(id, h)| s.body(**id).is_none() && loaded(h)).map(|h| *h.0).collect();
         for id in lost {
