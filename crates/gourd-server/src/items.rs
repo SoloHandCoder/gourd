@@ -1,5 +1,6 @@
 //! Dropped items.
 use crate::entity::{Body, EntityId, Kind, Vec3};
+use crate::events::Event;
 use crate::server::Server;
 use crate::stats::component;
 use gourd_data::{block_of, entity, in_tag, info, metadata, packet::play_s2c as s2c};
@@ -130,7 +131,7 @@ fn pick_up(s: &mut Server, dim: Dim, cells: &HashMap<(i32, i32, i32), Vec<Entity
     let players: Vec<EntityId> =
         s.players.values().filter(|p| p.body.dim == dim && !p.dead && p.gamemode != crate::player::GameMode::Spectator).map(|p| p.body.id).collect();
     for player in players {
-        let (x, y, z) = s.players[&player].body.block_pos();
+        let Some((x, y, z)) = s.players.get(&player).map(|p| p.body.block_pos()) else { continue };
         let mut taken_any = false;
         let around = (-2..=2).flat_map(|dx| (-2..=2).flat_map(move |dz| (-1..=2).map(move |dy| (x + dx, y + dy, z + dz))));
         for id in around.filter_map(|c| cells.get(&c)).flatten() {
@@ -140,6 +141,14 @@ fn pick_up(s: &mut Server, dim: Dim, cells: &HashMap<(i32, i32, i32), Vec<Entity
             if e.removed || it.delay > 0 || !crate::xp::touches(&p.body, e.body.pos) {
                 continue;
             }
+            let item = it.item.clone();
+            if p.inventory.clone().add(item.clone()).count == item.count || !s.allowed(Event::PickupItem { player, item, cancelled: false }) {
+                continue;
+            }
+            // plugins may have changed anything
+            let Some(e) = s.worlds[dim as usize].entities.get_mut(id).filter(|e| !e.removed) else { continue };
+            let Some(p) = s.players.get_mut(&player) else { break };
+            let Kind::Item(it) = &mut e.kind else { continue };
             let before = it.item.count;
             let rest = p.inventory.add(it.item.clone());
             let taken = before - rest.count;

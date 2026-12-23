@@ -1,0 +1,12 @@
+[package]
+name = "magic-items"
+description = "A grappling hook and an explosive bow"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gourd-plugin.workspace = true

@@ -76,7 +76,9 @@ fn wait_item(b: &mut Bot, want: u16) -> i32 {
     log.iter().find_map(|(id, d)| found(*id, d)).unwrap_or_else(|| b.wait_for(|id, d| found(id, d)).unwrap())
 }
 fn mob(s: &mut Server, kind: u16, pos: [f64; 3], health: f32) -> i32 {
-    s.spawn(Body::new(kind, Dim::Overworld, pos), Kind::Mob(Box::new(Mob { health })))
+    let mut m = Mob::new(kind).unwrap();
+    m.health = health;
+    s.spawn(Body::new(kind, Dim::Overworld, pos), Kind::Mob(Box::new(m)))
 }
 
 #[test]

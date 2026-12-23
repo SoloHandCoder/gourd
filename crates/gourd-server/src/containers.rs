@@ -399,7 +399,9 @@ fn finish(s: &mut Server, id: EntityId) {
     let mut loose = vec![std::mem::take(&mut p.inventory.cursor)];
     loose.extend(p.inventory.slots[1..5].iter_mut().map(std::mem::take));
     p.inventory.slots[0] = ItemStack::EMPTY;
-    if let Some(m) = p.menu.take()
+    let menu = p.menu.take();
+    let custom = menu.as_ref().filter(|m| m.kind == Kind::Custom).map(|m| m.menu_id);
+    if let Some(m) = menu
         && m.kind.loose() > 0
     {
         if m.kind == Kind::Beacon {
@@ -419,6 +421,9 @@ fn hand_back(s: &mut Server, id: EntityId, loose: Vec<ItemStack>) {
         s.drop_from_player(id, rest);
     }
     sync(s, id);
+    if let Some(menu) = custom {
+        s.fire(&mut Event::MenuClose { player: id, menu });
+    }
 }
 
 /// Moves lids and plays sounds after a player opened, or before they close, a window.

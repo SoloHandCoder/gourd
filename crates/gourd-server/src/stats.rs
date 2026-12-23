@@ -197,7 +197,7 @@ pub fn attribute(b: &Body, attribute: u16) -> f64 {
 }
 /// Unmodified value of an attribute.
 pub fn base(b: &Body, attribute: u16) -> f64 {
-    b.ty().attributes.get(gourd_data::name_of("attribute", attribute)).copied().unwrap_or(0.0)
+    b.attribute(gourd_data::name_of("attribute", attribute))
 }
 /// Same as [`attribute`], for several attributes with one list of modifiers.
 pub fn value(b: &Body, attribute: u16, all: &[Modifier]) -> f64 {

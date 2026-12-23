@@ -14,7 +14,7 @@ use serde_json::Value;
 pub fn block_broken(s: &mut Server, player: EntityId, dim: Dim, pos: BlockPos, state: State) {
     let Some(p) = s.players.get(&player) else { return };
     let tool = p.inventory.held().clone();
-    if p.creative() || !can_harvest(&tool, state) {
+    if p.creative() || !s.rules.block_drops || !can_harvest(&tool, state) {
         return;
     }
     let luck = crate::effects::luck(&p.body);
@@ -81,7 +81,9 @@ pub fn roll(table: &str, ctx: Context) -> Vec<ItemStack> {
 }
 /// Drops a block's loot without a player (explosions, water, lost support).
 pub fn drop_block(s: &mut Server, dim: Dim, pos: BlockPos, state: State) {
-    drop_with(s, dim, pos, state, Context { block: state, ..Default::default() });
+    if s.rules.block_drops {
+        drop_with(s, dim, pos, state, Context { block: state, ..Default::default() });
+    }
 }
 fn drop_with(s: &mut Server, dim: Dim, pos: BlockPos, state: State, ctx: Context) {
     let table = block_of(state).loot;

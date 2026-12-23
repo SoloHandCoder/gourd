@@ -319,6 +319,7 @@ fn trees() {
 #[test]
 fn fire_and_portals() {
     let mut s = world();
+    s.rules.fire_spread_radius_around_player = -1;
     // netherrack burns for ever, stone does not
     put(&mut s, (0, 63, 0), "netherrack");
     assert!(super::fire::ignite(&mut s, D, (0, 64, 0)) && super::fire::ignite(&mut s, D, (5, 64, 0)));

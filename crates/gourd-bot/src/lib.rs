@@ -17,6 +17,24 @@ pub struct TestServer {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
+/// Offline, flat, creative, without mobs, and in memory only.
+pub fn test_config() -> Config {
+    Config {
+        address: "127.0.0.1:0".into(),
+        online_mode: false,
+        world_type: "flat".into(),
+        gamemode: "creative".into(),
+        view_distance: 3,
+        simulation_distance: 3,
+        world_dir: String::new(), // empty means nothing is saved
+        plugin_dir: String::new(),
+        seed: "1".into(),
+        default_op_level: 4, // bots may use every command
+        spawn_mobs: false,   // tests want to know who is there
+        ..Config::default()
+    }
+}
+
 impl TestServer {
     /// Offline, flat, creative and in-memory by default; adjust with `change`.
     pub fn start(change: impl FnOnce(&mut Config)) -> Self {
@@ -34,19 +52,7 @@ impl TestServer {
         Self { addr, stop, thread: Some(thread) }
     }
     pub fn config() -> Config {
-        Config {
-            address: "127.0.0.1:0".into(),
-            online_mode: false,
-            world_type: "flat".into(),
-            gamemode: "creative".into(),
-            view_distance: 3,
-            simulation_distance: 3,
-            world_dir: String::new(), // empty means nothing is saved
-            plugin_dir: String::new(),
-            default_op_level: 4, // bots may use every command
-            seed: "1".into(),
-            ..Config::default()
-        }
+        test_config()
     }
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);

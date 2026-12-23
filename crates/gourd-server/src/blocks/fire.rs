@@ -91,6 +91,11 @@ pub fn tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if !forever && !near_fuel(s.world(dim), p) {
         return;
     }
+    let reach = s.rules.fire_spread_radius_around_player as f64;
+    let near = |q: &crate::player::Player| q.body.dim == dim && crate::entity::distance(q.body.pos, super::center(p)) <= reach;
+    if reach == 0.0 || reach > 0.0 && !s.players.values().any(near) {
+        return;
+    }
     for f in 0..6 {
         burn(s, dim, offset(p, f), if f < 2 { 250 } else { 300 }, age);
     }

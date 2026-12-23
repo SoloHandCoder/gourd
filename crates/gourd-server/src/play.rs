@@ -1,7 +1,6 @@
 //! Dispatches packets of players in the world.
 use crate::entity::EntityId;
 use crate::events::Event;
-use crate::player::GameMode;
 use crate::server::Server;
 use anyhow::{Result, ensure};
 use gourd_data::packet::play_c2s as c2s;
@@ -48,12 +47,22 @@ impl Server {
             }
             c2s::PLAYER_ABILITIES => {
                 let fly = r.u8()? & 2 != 0;
-                p.flying = fly && matches!(p.gamemode, GameMode::Creative | GameMode::Spectator);
+                let allowed = p.may_fly();
+                if fly != p.flying && (!allowed || !self.allowed(Event::ToggleFlight { player: id, flying: fly, cancelled: false })) {
+                    self.players.get(&id).into_iter().for_each(|p| p.send_abilities());
+                } else if let Some(p) = self.players.get_mut(&id) {
+                    p.flying = fly;
+                }
             }
             c2s::PLAYER_INPUT => {
                 let i = r.u8()?;
-                p.sneaking = i & 32 != 0;
-                p.body.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 1, p.sneaking);
+                p.input = i;
+                let was = std::mem::replace(&mut p.sneaking, i & 32 != 0);
+                let sneak = p.sneaking;
+                p.body.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 1, sneak);
+                if sneak != was {
+                    self.fire(&mut Event::Sneak { player: id, sneaking: sneak });
+                }
             }
             c2s::PLAYER_COMMAND => {
                 r.varint()?;
@@ -61,7 +70,8 @@ impl Server {
             }
             c2s::PUNCH => {
                 p.vitals.swing = 0;
-                self.send_watchers(id, Packet::new(s2c::SWING_ANIMATION).varint(id).varint(0).varint(1).varint(6), false)
+                self.send_watchers(id, Packet::new(s2c::SWING_ANIMATION).varint(id).varint(0).varint(1).varint(6), false);
+                self.fire(&mut Event::Swing { player: id });
             }
             c2s::CHAT => {
                 let m = r.string(256)?.to_owned();
@@ -91,6 +101,7 @@ impl Server {
                 ensure!(s < 9, "bad hotbar slot");
                 p.inventory.selected = s as usize;
                 self.held_item_changed(id);
+                self.fire(&mut Event::HotbarChange { player: id, slot: s as u8 });
             }
             c2s::SET_CREATIVE_MODE_SLOT => {
                 let (slot, item) = (r.i16()?, ItemStack::read_delimited(&mut r)?);
@@ -121,8 +132,24 @@ impl Server {
             }
             c2s::ATTACK => {
                 let target = r.varint()?;
-                crate::combat::player_attack(self, id, target);
+                if !crate::mobs::attack_vehicle(self, id, target) {
+                    crate::combat::player_attack(self, id, target);
+                }
             }
+            c2s::MOVE_VEHICLE => {
+                let (pos, yaw, pitch) = ([r.f64()?, r.f64()?, r.f64()?], r.f32()?, r.f32()?);
+                crate::mobs::move_vehicle(self, id, pos, yaw, pitch, r.bool()?);
+            }
+            c2s::PADDLE_BOAT => {
+                let (left, right) = (r.bool()?, r.bool()?);
+                crate::mobs::paddle(self, id, left, right);
+            }
+            c2s::SELECT_TRADE => {
+                let i = r.varint()?;
+                crate::mobs::trade::select(self, id, i);
+            }
+            c2s::CONTAINER_CLICK if p.trade.is_some() => crate::mobs::trade::click(self, id, &mut r)?,
+            c2s::CONTAINER_CLOSE if p.trade.is_some() => crate::mobs::trade::close(self, id),
             c2s::CLIENT_COMMAND => {
                 if r.varint()? == 0 {
                     crate::survival::respawn(self, id);
@@ -135,6 +162,10 @@ impl Server {
             | c2s::BUNDLE_ITEM_SELECTED
             | c2s::PLACE_RECIPE
             | c2s::RENAME_ITEM => {
+                if packet == c2s::CONTAINER_CLICK && !crate::plugins::allow_click(self, id, Reader::new(r.data))? {
+                    self.send_inventory(id);
+                    return Ok(());
+                }
                 crate::containers::packet(self, id, packet, &mut r)?;
             }
             _ => {} // everything else is optional or purely informational
@@ -148,7 +179,8 @@ impl Server {
             return Ok(());
         }
         let from = p.body.pos;
-        let to = pos.unwrap_or(from);
+        // passengers go where their vehicle goes
+        let to = pos.filter(|_| p.body.vehicle.is_none()).unwrap_or(from);
         let (yaw, pitch) = rot.unwrap_or((p.body.yaw, p.body.pitch));
         ensure!(to.iter().all(|c| c.is_finite() && c.abs() < 3.2E7) && yaw.is_finite() && pitch.is_finite(), "invalid movement");
         if crate::entity::distance(from, to) > 100.0 {

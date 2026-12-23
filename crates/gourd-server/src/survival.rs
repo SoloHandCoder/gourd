@@ -214,6 +214,15 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     {
         return false;
     }
+    let r = &s.rules;
+    if s.players.contains_key(&target)
+        && (is_fire && !r.fire_damage
+            || cause.is("is_fall") && !r.fall_damage
+            || cause.is("is_drowning") && !r.drowning_damage
+            || cause.is("is_freezing") && !r.freeze_damage)
+    {
+        return false;
+    }
     let mut amount = amount;
     let by_player = cause.attacker.is_some_and(|a| s.players.contains_key(&a));
     if let Some(p) = s.players.get(&target) {
@@ -433,6 +442,7 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     let cause = Cause { attacker: cause.attacker.or(recent.filter(|_| !s.players.contains_key(&id))), ..cause };
     let message = death_message(s, id, cause, recent);
     s.fire(&mut Event::Death { entity: id, killer: cause.attacker.or(recent) });
+    let rules = s.rules.clone();
     let Some(p) = s.players.get_mut(&id) else {
         if is_living(s, id) {
             crate::mobs::died(s, id, cause);
@@ -447,12 +457,22 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     p.body.meta.set(metadata::ENTITY_DATA_POSE, |m| m.varint(7));
     let (dim, eye) = (p.body.dim, p.body.eye());
     let xp = (p.vitals.xp_level * 7).min(100);
-    (p.vitals.xp_level, p.vitals.xp_progress, p.vitals.xp_total) = (0, 0.0, 0);
+    if !rules.keep_inventory {
+        (p.vitals.xp_level, p.vitals.xp_progress, p.vitals.xp_total) = (0, 0.0, 0);
+    }
+    // event 11: whether the client skips the death screen
+    p.send(Packet::new(s2c::GAME_EVENT).u8(11).f32(rules.immediate_respawn as i32 as f32));
     p.send(Packet::new(s2c::PLAYER_COMBAT_KILL).varint(id).text(&message));
     crate::using::stop(s, id);
     crate::containers::close(s, id);
     effects::clear(s, id, None);
     s.entity_event(id, 3);
+    if rules.show_death_messages {
+        s.broadcast_message(message);
+    }
+    if rules.keep_inventory {
+        return;
+    }
     let p = s.players.get_mut(&id).unwrap();
     let mut items: Vec<ItemStack> = p.inventory.slots[1..].iter_mut().map(std::mem::take).collect();
     items.push(std::mem::take(&mut p.inventory.cursor));
@@ -462,7 +482,6 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
         s.drop_item(dim, [eye[0], eye[1] - 0.3, eye[2]], [-angle.sin() * speed, 0.2, angle.cos() * speed], i, 40);
     }
     crate::xp::spawn(s, dim, [eye[0], eye[1] - 1.0, eye[2]], xp);
-    s.broadcast_message(message);
 }
 
 /// Name of an entity as used in messages.
@@ -573,7 +592,7 @@ pub fn eat(s: &mut Server, id: EntityId, food: i32, saturation: f32) {
 }
 /// Hunger, natural healing and starvation.
 fn tick_food(s: &mut Server, id: EntityId) {
-    let difficulty = s.difficulty();
+    let (difficulty, heals) = (s.difficulty(), s.rules.natural_health_regeneration);
     let (age, max) = s.players.get(&id).map_or((0, 20.0), |p| (p.body.age, max_health(&p.body)));
     let Some(p) = s.players.get_mut(&id) else { return };
     let v = &mut p.vitals;
@@ -586,7 +605,7 @@ fn tick_food(s: &mut Server, id: EntityId) {
         }
     }
     v.food_timer += 1;
-    let hurt_now = v.health < max;
+    let hurt_now = heals && v.health < max;
     if v.food >= 20 && v.saturation > 0.0 && hurt_now {
         if v.food_timer >= 10 {
             v.food_timer = 0;
@@ -999,7 +1018,13 @@ pub fn respawn(s: &mut Server, id: EntityId) {
     let at = point.and_then(|r| Some((r.dim, crate::sleep::respawn_place(s, r)?)));
     let (x, y, z) = s.spawn;
     let (dim, pos) = at.unwrap_or((Dim::Overworld, [x as f64 + 0.5, y as f64, z as f64 + 0.5]));
-    let p = s.players.get_mut(&id).unwrap();
+    let mut e = Event::Respawn { player: id, place: None };
+    s.fire(&mut e);
+    let (dim, pos, yaw, pitch) = match e {
+        Event::Respawn { place: Some(place), .. } => place,
+        _ => (dim, pos, 0.0, 0.0),
+    };
+    let Some(p) = s.players.get_mut(&id).filter(|p| p.dead) else { return };
     p.vitals = Vitals { respawn: at.and(point), ..Default::default() };
     p.dead = false;
     p.sprinting = false;
@@ -1019,7 +1044,7 @@ pub fn respawn(s: &mut Server, id: EntityId) {
     }
     set_health(s, id, health);
     s.respawn_packet(id, 0);
-    s.teleport(id, pos, 0.0, 0.0);
+    s.teleport(id, pos, yaw, pitch);
 }
 
 /// Kills any living entity without regard to armour or game mode.

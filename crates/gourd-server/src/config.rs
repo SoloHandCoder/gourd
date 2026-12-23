@@ -22,7 +22,11 @@ pub struct Config {
     pub seed: String,
     pub world_dir: String,
     pub plugin_dir: String,
+    /// Reload a plugin when its file changes. Handy while writing one.
+    pub plugin_auto_reload: bool,
     pub pvp: bool,
+    /// Animals and monsters appear by themselves.
+    pub spawn_mobs: bool,
     pub whitelist: bool,
     /// Packets of at least this many bytes are compressed; -1 turns compression off.
     pub compression_threshold: i32,
@@ -60,7 +64,9 @@ impl Default for Config {
             seed: String::new(),
             world_dir: "world".into(),
             plugin_dir: "plugins".into(),
+            plugin_auto_reload: false,
             pvp: true,
+            spawn_mobs: true,
             whitelist: false,
             compression_threshold: 256,
             prevent_proxy_connections: false,
