@@ -1,5 +1,5 @@
 """Packs the generator + extractor output into data/*.json and generated Rust constants."""
-import glob, json, os, re, sys
+import glob, json, os, re, sys, zipfile
 
 ver, gen, ex, root = sys.argv[1:5]
 data = os.path.join(gen, "data/minecraft")
@@ -131,3 +131,10 @@ for st, dirs in packets.items():
 o.append("}")
 os.makedirs(os.path.join(root, "crates/gourd-data/src"), exist_ok=True)
 open(os.path.join(root, "crates/gourd-data/src/generated.rs"), "w").write("\n".join(o) + "\n")
+
+# English for what the server prints itself: console, log, remote console.
+LANG = """argument. arguments. attribute.name. block.minecraft. chat.type. command commands. death. effect.minecraft. enchantment.minecraft.
+entity.minecraft. gameMode. item.minecraft. multiplayer. parsing. slot. snbt. team."""
+with zipfile.ZipFile(os.path.join(os.path.dirname(os.path.normpath(ex)), "client.jar")) as jar:
+    lang = json.loads(jar.read("assets/minecraft/lang/en_us.json"))
+save("lang.json", {k: v for k, v in sorted(lang.items()) if k.startswith(tuple(LANG.split())) and not re.match(r"(block|item)\..*\..*\.", k)})

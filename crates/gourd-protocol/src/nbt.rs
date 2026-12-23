@@ -2,6 +2,7 @@
 use crate::Reader;
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
+use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Nbt {
@@ -26,6 +27,13 @@ macro_rules! from {
 from!(i8 => Byte, bool => Byte, i16 => Short, i32 => Int, i64 => Long, f32 => Float, f64 => Double,
     String => String, &str => String, Vec<Nbt> => List, Vec<i32> => IntArray, Vec<i64> => LongArray);
 
+impl From<Uuid> for Nbt {
+    fn from(u: Uuid) -> Self {
+        let u = u.as_u128();
+        Nbt::IntArray((0..4).rev().map(|i| (u >> (32 * i)) as i32).collect())
+    }
+}
+
 /// `compound! { "x" => 1, "name" => "foo" }`
 #[macro_export]
 macro_rules! compound {
@@ -39,6 +47,12 @@ impl Nbt {
             _ => None,
         }
     }
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Nbt> {
+        match self {
+            Nbt::Compound(c) => c.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
     /// Sets a key on a compound; does nothing on other values.
     pub fn set(&mut self, key: &str, value: impl Into<Nbt>) {
         if let Nbt::Compound(c) = self {
@@ -48,12 +62,12 @@ impl Nbt {
             }
         }
     }
-    /// Any numeric value as f64.
     pub fn remove(&mut self, key: &str) {
         if let Nbt::Compound(v) = self {
             v.retain(|(k, _)| k != key);
         }
     }
+    /// Any numeric value as f64.
     pub fn as_f64(&self) -> Option<f64> {
         Some(match self {
             Nbt::Byte(v) => *v as f64,
@@ -77,6 +91,12 @@ impl Nbt {
     }
     pub fn as_list(&self) -> &[Nbt] {
         if let Nbt::List(l) = self { l } else { &[] }
+    }
+    /// Entity and account ids are saved as four ints.
+    pub fn as_uuid(&self) -> Option<Uuid> {
+        let Nbt::IntArray(a) = self else { return None };
+        let [a, b, c, d] = a[..].try_into().ok()?;
+        Some(Uuid::from_u128([a, b, c, d].iter().fold(0, |u, i: &i32| u << 32 | *i as u32 as u128)))
     }
     // shorthands for `get(key)` + conversion
     pub fn f64(&self, key: &str) -> Option<f64> {
@@ -189,6 +209,24 @@ impl Nbt {
             Value::String(s) => Nbt::String(s.clone()),
             Value::Array(a) => Nbt::List(a.iter().map(Nbt::from_json).collect()),
             Value::Object(o) => Nbt::Compound(o.iter().map(|(k, v)| (k.clone(), Nbt::from_json(v))).collect()),
+        }
+    }
+    /// The reverse of `from_json`: bytes 0 and 1 are booleans.
+    pub fn to_json(&self) -> Value {
+        match self {
+            Nbt::Byte(b @ 0..=1) => (*b == 1).into(),
+            Nbt::Byte(v) => (*v).into(),
+            Nbt::Short(v) => (*v).into(),
+            Nbt::Int(v) => (*v).into(),
+            Nbt::Long(v) => (*v).into(),
+            Nbt::Float(v) => (*v).into(),
+            Nbt::Double(v) => (*v).into(),
+            Nbt::String(s) => s.as_str().into(),
+            Nbt::ByteArray(a) => a.iter().map(|b| *b as i8).collect(),
+            Nbt::IntArray(a) => a.iter().copied().collect(),
+            Nbt::LongArray(a) => a.iter().copied().collect(),
+            Nbt::List(l) => l.iter().map(Nbt::to_json).collect(),
+            Nbt::Compound(c) => Value::Object(c.iter().map(|(k, v)| (k.clone(), v.to_json())).collect()),
         }
     }
 }
@@ -305,5 +343,8 @@ mod tests {
         assert_eq!(Nbt::read_network(&mut Reader::new(&b)).unwrap(), Some(n.clone()));
         assert!(Nbt::read_file(&n.write_file()[..20]).is_err());
         assert_eq!(n.i64("a"), Some(2));
+        let id = Uuid::from_u128(0x1234_5678_9ABC_DEF0_0000_0001_FFFF_FFFF);
+        assert_eq!(Nbt::from(id), Nbt::IntArray(vec![0x12345678, 0x9ABCDEF0u32 as i32, 1, -1]));
+        assert_eq!(Nbt::from(id).as_uuid(), Some(id));
     }
 }

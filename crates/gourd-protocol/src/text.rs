@@ -87,20 +87,60 @@ impl Text {
     pub fn to_nbt(&self) -> Nbt {
         Nbt::from_json(&self.0)
     }
+    /// From saved data; the text is taken as it is.
+    pub fn from_nbt(n: &Nbt) -> Self {
+        match n.to_json() {
+            Value::Object(o) => Text(o.into()),
+            Value::String(s) => Text::plain(s),
+            Value::Array(_) => {
+                let mut parts = n.as_list().iter().map(Text::from_nbt);
+                let first = parts.next().unwrap_or("".into());
+                parts.fold(first, Text::append)
+            }
+            v => Text::plain(v.to_string()),
+        }
+    }
     pub fn to_json(&self) -> String {
         self.0.to_string()
     }
-    /// Readable plain text for logs. Translations show their key.
+    /// Readable plain text for logs, in English.
     pub fn to_plain(&self) -> String {
+        /// Puts the arguments in place of `%s` and `%2$s`.
+        fn fill(format: &str, with: &[Value], out: &mut String) {
+            let (mut rest, mut next) = (format, 0);
+            while let Some((before, after)) = rest.split_once('%') {
+                *out += before;
+                let digits = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
+                let index = after[..digits].parse::<usize>().ok().filter(|_| after[digits..].starts_with("$s"));
+                rest = if let Some(i) = index {
+                    with.get(i.wrapping_sub(1)).into_iter().for_each(|w| go(w, out));
+                    &after[digits + 2..]
+                } else if let Some(after) = after.strip_prefix('s') {
+                    with.get(next).into_iter().for_each(|w| go(w, out));
+                    next += 1;
+                    after
+                } else {
+                    out.push('%');
+                    after.strip_prefix('%').unwrap_or(after)
+                };
+            }
+            *out += rest;
+        }
         fn go(v: &Value, out: &mut String) {
             if let Some(s) = v.as_str().or(v["text"].as_str()) {
                 *out += s;
             }
             if let Some(k) = v["translate"].as_str() {
-                *out += k;
-                for w in v["with"].as_array().into_iter().flatten() {
-                    out.push(' ');
-                    go(w, out);
+                let with = v["with"].as_array().map_or(&[][..], |w| w);
+                match gourd_data::LANG[k].as_str().or(v["fallback"].as_str()) {
+                    Some(format) => fill(format, with, out),
+                    None => {
+                        *out += k;
+                        for w in with {
+                            out.push(' ');
+                            go(w, out);
+                        }
+                    }
                 }
             }
             for e in v["extra"].as_array().into_iter().flatten() {
@@ -113,16 +153,10 @@ impl Text {
     }
 }
 
-impl From<&str> for Text {
-    fn from(s: &str) -> Self {
-        Text::plain(s)
-    }
+macro_rules! from {
+    ($($t:ty)*) => { $( impl From<$t> for Text { fn from(v: $t) -> Self { Text::plain(v.to_string()) } } )* };
 }
-impl From<String> for Text {
-    fn from(s: String) -> Self {
-        Text::plain(s)
-    }
-}
+from!(&str &String String i32 i64 u64 usize f32 f64);
 
 #[cfg(test)]
 mod tests {
@@ -134,5 +168,12 @@ mod tests {
         assert_eq!(t.to_plain(), "a red bold b & c");
         assert_eq!(t.0["extra"][1]["color"], "red");
         assert_eq!(t.0["extra"][2]["bold"], true);
+    }
+    #[test]
+    fn translations() {
+        let name = || Text::plain("Bob");
+        assert_eq!(Text::translate("multiplayer.player.joined", [name()]).to_plain(), "Bob joined the game");
+        assert_eq!(Text::translate("argument.range.swapped", []).to_plain(), "Min cannot be bigger than max");
+        assert_eq!(Text::translate("no.such.key", [name()]).to_plain(), "no.such.key Bob");
     }
 }
