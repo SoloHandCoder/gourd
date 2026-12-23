@@ -6,7 +6,7 @@ use crate::providers::{HeightP, Heights, Weighted};
 use crate::region::{DOWN, SOUTH, STEP, add};
 use crate::rng::Rng;
 use crate::structure::{Context, Part, Piece, Plan, Site};
-use crate::template::{Bounds, Joint, Options, Process, Template, Turn, turn};
+use crate::template::{Bounds, Joint, Options, Pose, Process, Template, Turn, turn};
 use gourd_world::BlockPos;
 use serde_json::Value;
 use std::cell::RefCell;
@@ -273,8 +273,8 @@ impl Element {
         match self {
             Element::Empty => {}
             Element::Single { template, steps } => {
-                let o = Options { turn, steps, clip: w.clip, water, center: w.center, shared: false, seed: w.t.seed };
-                template.place(w, r, at, &o)
+                let o = Options { steps, clip: w.clip, water, center: w.center, shared: false, seed: w.t.seed, known: true, mobs: true };
+                template.place(w, r, Pose::new(at, turn), &o)
             }
             Element::List(v) => v.iter().for_each(|e| e.build(w, r, at, turn, water)),
             Element::Feature(f) => w.features.extend(f.iter().map(|f| (f.clone(), at))),

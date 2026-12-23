@@ -112,8 +112,8 @@ impl<'p, 's> Pen<'p, 's> {
         if info(s).fluid != 0 {
             self.w.flows.push(p);
         }
-        if connects(s) {
-            self.w.joints.push(p);
+        if crate::connect::connects(s) {
+            self.w.join(p);
         }
     }
     pub fn put(&mut self, x: i32, y: i32, z: i32, s: State) {
@@ -237,11 +237,6 @@ impl<'p, 's> Pen<'p, 's> {
     }
 }
 
-/// Blocks whose shape depends on what is next to them.
-fn connects(s: State) -> bool {
-    matches!(block_of(s).class, "FenceBlock" | "IronBarsBlock" | "TorchBlock" | "WallTorchBlock" | "LadderBlock")
-}
-
 /// Air, fluids and the like.
 pub fn soft(s: State) -> bool {
     let i = info(s);
@@ -281,8 +276,22 @@ pub fn mob(kind: &str, (x, y, z): BlockPos) -> Nbt {
     compound! { "id" => format!("minecraft:{kind}"), "Pos" => pos }
 }
 
-fn reorient(w: &Site, p: BlockPos) -> State {
-    let solid = |d: Dir| w.opaque(step(p, d, 1));
+/// A mob that never disappears.
+pub fn resident(kind: &str, p: BlockPos) -> Nbt {
+    let mut m = mob(kind, p);
+    m.set("PersistenceRequired", Nbt::Byte(1));
+    m
+}
+
+/// Whether a block hides everything behind it.
+pub fn opaque(s: State) -> bool {
+    let i = info(s);
+    i.is(flag::CAN_OCCLUDE) && i.occlusion == info(state::STONE).occlusion
+}
+
+/// A chest that turns away from walls.
+pub fn reorient(w: &impl Place, p: BlockPos) -> State {
+    let solid = |d: Dir| opaque(w.get(step(p, d, 1)));
     let facing = |d: Dir| with(state::CHEST, "facing", crate::region::NAMES[d]);
     if HORIZONTAL.iter().any(|d| info(w.get(step(p, *d, 1))).block == info(state::CHEST).block) {
         return state::CHEST;

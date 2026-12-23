@@ -17,3 +17,8 @@ pub fn state_of(j: &Value) -> Option<State> {
     }
     Some(s)
 }
+
+/// The usual state of a block given by name.
+pub fn state_named(name: &str) -> State {
+    gourd_data::block_by_name(name).map_or(0, |b| b.default)
+}

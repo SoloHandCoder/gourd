@@ -5,7 +5,7 @@ use crate::placement::{Loader, Placed};
 use crate::providers::{IntP, Weighted, float};
 use crate::region::*;
 use crate::rng::Rng;
-use crate::template::{Options, Process, Template, Turn, turn};
+use crate::template::{Options, Pose, Process, Template, Turn, turn};
 use gourd_data::{State, block_of, flag, info, prop, prop_on, state, with};
 use gourd_world::BlockPos;
 use serde_json::Value;
@@ -69,7 +69,12 @@ pub fn parse(j: &Value, l: &Loader) -> Made {
                 let o = turn((-(template.size[0] / 2), 0, -(template.size[2] / 2)), t);
                 let at = add(p, o.0, o.1, o.2);
                 let clip = w.reach(16);
-                template.place(w, r, at, &Options { turn: t, steps: &steps, clip, water: true, center: at, shared: true, seed });
+                template.place(
+                    w,
+                    r,
+                    Pose::new(at, t),
+                    &Options { steps: &steps, clip, water: true, center: at, shared: true, seed, known: true, mobs: true },
+                );
                 true
             })
         }
@@ -99,7 +104,12 @@ pub fn parse(j: &Value, l: &Loader) -> Made {
                 }
                 let clip = w.reach(16);
                 for (template, steps) in [&bones[i], &ores[i]].into_iter().zip(&steps) {
-                    template.place(w, r, at, &Options { turn: t, steps, clip, water: true, center: at, shared: true, seed });
+                    template.place(
+                        w,
+                        r,
+                        Pose::new(at, t),
+                        &Options { steps, clip, water: true, center: at, shared: true, seed, known: true, mobs: true },
+                    );
                 }
                 true
             })

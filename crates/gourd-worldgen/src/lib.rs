@@ -6,6 +6,7 @@ mod biome;
 mod blocks;
 mod carver;
 mod caves;
+mod connect;
 mod data;
 mod decorate;
 mod density;
@@ -17,11 +18,14 @@ mod material;
 mod mineshaft;
 mod noise;
 mod placement;
+mod portal;
 mod providers;
 mod region;
 mod rng;
+mod ruins;
 mod sculk;
 mod shapes;
+mod sketch;
 mod stronghold;
 mod structure;
 mod template;
@@ -116,7 +120,32 @@ impl World {
     fn chunk(&self, (x, z): ChunkPos) -> Chunk {
         let own = self.diff((x, z));
         let others = AROUND.map(|(dx, dz)| (self.diff((x + dx, z + dz)), ((1 - dz) * 3 + 1 - dx) as usize));
-        decorate::finish(&self.terrain, &self.base((x, z)), &own[4], std::array::from_fn(|i| &others[i].0[others[i].1]))
+        let base = self.base((x, z));
+        let mut c = decorate::finish(&self.terrain, &base, &own[4], std::array::from_fn(|i| &others[i].0[others[i].1]));
+        self.connect(&mut c, &base.extras.joints);
+        c
+    }
+    /// Joins fences and the like of structures with what is next to them, also in other chunks.
+    fn connect(&self, c: &mut Chunk, joints: &[BlockPos]) {
+        for &p in joints {
+            let get = |(x, y, z): BlockPos| {
+                let (pos, y_in) = ((x >> 4, z >> 4), y - self.terrain.dim.min_y());
+                if pos == c.pos {
+                    c.get(x, y, z)
+                } else if (0..self.terrain.dim.height()).contains(&y_in) {
+                    self.base(pos).states[(y_in >> 4) as usize].get(((y_in & 15) << 8 | (z & 15) << 4 | x & 15) as usize)
+                } else {
+                    gourd_data::state::AIR
+                }
+            };
+            let old = get(p);
+            if connect::connects(old) {
+                let new = connect::settle(old, p, &get);
+                if new != old {
+                    c.set(p.0, p.1, p.2, new);
+                }
+            }
+        }
     }
 }
 

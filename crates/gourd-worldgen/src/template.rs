@@ -22,6 +22,8 @@ pub trait Place {
     fn ground(&self, x: i32, z: i32) -> i32;
     fn set_entity(&mut self, p: BlockPos, be: BlockEntity);
     fn add_mob(&mut self, p: BlockPos, mob: Nbt);
+    /// The block should connect to its neighbours when everything is built.
+    fn join(&mut self, _: BlockPos) {}
 }
 
 impl Place for Region<'_> {
@@ -44,6 +46,42 @@ impl Place for Region<'_> {
 
 /// Clockwise quarter turns around the origin.
 pub type Turn = i32;
+
+/// Where a template goes and how it is turned.
+#[derive(Clone, Copy, Debug)]
+pub struct Pose {
+    pub at: BlockPos,
+    pub turn: Turn,
+    pub flip: Flip,
+    /// Turns are around this place of the template.
+    pub pivot: BlockPos,
+}
+
+impl Pose {
+    pub fn new(at: BlockPos, turn: Turn) -> Self {
+        Self { at, turn, flip: Flip::None, pivot: (0, 0, 0) }
+    }
+    pub fn around(self, pivot: BlockPos) -> Self {
+        Self { pivot, ..self }
+    }
+    /// From places in the template to those in the world.
+    pub fn to(&self, (x, y, z): BlockPos) -> BlockPos {
+        let (x, z) = match self.flip {
+            Flip::None => (x, z),
+            Flip::NorthSouth => (x, -z),
+            Flip::WestEast => (-x, z),
+        };
+        let (px, _, pz) = self.pivot;
+        let q = turn((x - px, y, z - pz), self.turn);
+        add(self.at, q.0 + px, q.1, q.2 + pz)
+    }
+    pub fn state(&self, s: State) -> State {
+        turn_state(flip_state(s, self.flip), self.turn)
+    }
+    pub fn bounds(&self, [x, y, z]: [i32; 3]) -> Bounds {
+        Bounds::of(self.to((0, 0, 0)), self.to((x - 1, y - 1, z - 1)))
+    }
+}
 
 pub fn turn(p: BlockPos, t: Turn) -> BlockPos {
     match t & 3 {
@@ -225,6 +263,8 @@ pub struct Template {
     blocks: Vec<(BlockPos, u16, Option<u16>)>,
     extra: Vec<Extra>,
     pub joints: Vec<Joint>,
+    /// Places with a name, where the code of a structure adds something.
+    pub marks: Vec<(BlockPos, String)>,
     mobs: Vec<Mob>,
 }
 
@@ -262,7 +302,7 @@ impl Template {
         let t = Arc::new(match LIBRARY.raw.get(name) {
             Some(raw) => Self::read(raw)?,
             // one wall of ancient cities doesn't exist in the original either, but takes part in the draw
-            None => Self { size: [0; 3], palettes: vec![], blocks: vec![], extra: vec![], joints: vec![], mobs: vec![] },
+            None => Self { size: [0; 3], palettes: vec![], blocks: vec![], extra: vec![], joints: vec![], marks: vec![], mobs: vec![] },
         });
         m.insert(name.into(), t.clone());
         Some(t)
@@ -278,7 +318,7 @@ impl Template {
             .map(|p| if let Nbt::IntArray(p) = p { p.iter().map(|s| LIBRARY.states[*s as usize]).collect() } else { vec![] })
             .collect();
         let place = |i: i32| (i / size[2] % size[0], i / size[2] / size[0], i % size[2]);
-        let (mut extra, mut joints, mut spots) = (vec![], vec![], HashMap::new());
+        let (mut extra, mut joints, mut marks, mut spots) = (vec![], vec![], vec![], HashMap::new());
         for e in j.get("extra").map_or(&[][..], |e| e.as_list()) {
             let nbt = e.get("nbt")?;
             let text = |k: &str| strip_ns(nbt.str(k).unwrap_or("empty")).to_string();
@@ -291,6 +331,9 @@ impl Template {
             let becomes = nbt.str("final_state").unwrap_or("air");
             let becomes = if strip_ns(becomes).starts_with("structure_void") { None } else { gourd_data::parse_state(becomes) };
             extra.push(Extra { kind: gourd_data::id_of("block_entity_type", strip_ns(nbt.str("id")?))?, nbt: kept, becomes });
+            if nbt.str("mode") == Some("DATA") {
+                marks.push((place(e.i64("at")? as i32), nbt.str("metadata").unwrap_or_default().to_string()));
+            }
             if extra.last()?.kind == gourd_data::block_entity::JIGSAW {
                 joints.push((
                     e.i64("at")? as i32,
@@ -343,26 +386,26 @@ impl Template {
                 Some(Mob { pos: three(e.get("pos")), at: (at[0], at[1], at[2]), nbt: e.get("nbt")?.clone() })
             })
             .collect();
-        Some(Self { size, palettes, blocks, extra, joints, mobs })
+        Some(Self { size, palettes, blocks, extra, joints, marks, mobs })
     }
 
     /// The place it takes when its first corner is put at `at`.
     pub fn bounds(&self, at: BlockPos, t: Turn) -> Bounds {
-        Bounds::of((0, 0, 0), turn((self.size[0] - 1, self.size[1] - 1, self.size[2] - 1), t)).shift(at)
+        Pose::new(at, t).bounds(self.size)
     }
 
-    pub fn place(&self, w: &mut impl Place, r: &mut Rng, at: BlockPos, o: &Options) {
+    pub fn place(&self, w: &mut impl Place, r: &mut Rng, pose: Pose, o: &Options) {
+        let at = pose.at;
+        if self.blocks.is_empty() {
+            return;
+        }
         // features draw from the same numbers everywhere, structures from the position
         let version = if o.shared { r.int(self.palettes.len() as i32) } else { at_random(at).int(self.palettes.len() as i32) };
         let palette = &self.palettes[version as usize];
-        let to = |p: BlockPos| {
-            let q = turn(p, o.turn);
-            add(at, q.0, q.1, q.2)
-        };
         let whole = o.steps.iter().any(|p| matches!(p, Process::Capped(..)));
         let mut items: Vec<(BlockPos, Item)> = vec![];
         for (rel, s, extra) in &self.blocks {
-            let p = to(*rel);
+            let p = pose.to(*rel);
             if !whole && !o.clip.has(p) {
                 continue;
             }
@@ -406,7 +449,7 @@ impl Template {
                 continue;
             }
             let was = info(w.get(i.at));
-            let mut s = *turned.entry(i.state).or_insert_with(|| turn_state(i.state, o.turn));
+            let mut s = *turned.entry(i.state).or_insert_with(|| pose.state(i.state));
             if o.water {
                 if info(s).fluid_source() && info(s).fluid_kind() != 0 {
                     locked.push(i.at);
@@ -420,6 +463,9 @@ impl Template {
             }
             if !w.set(i.at, s) {
                 continue;
+            }
+            if !o.known && crate::connect::connects(s) {
+                w.join(i.at);
             }
             let (kind, mut nbt) = match i.data {
                 Data::None => continue,
@@ -459,10 +505,10 @@ impl Template {
                 !wet
             });
         }
-        for m in &self.mobs {
-            let block = to(m.at);
+        for m in self.mobs.iter().filter(|_| o.mobs) {
+            let block = pose.to(m.at);
             if o.clip.has(block) {
-                w.add_mob(block, m.turned(at, block, o.turn));
+                w.add_mob(block, m.turned(&pose, block));
             }
         }
     }
@@ -502,21 +548,26 @@ impl Template {
             Process::Protect(s) => return (!s.has(w.get(i.at))).then_some(i),
             Process::Settle(offset) => i.at.1 = w.ground(i.at.0, i.at.2) + offset + rel.1,
             Process::Capped(..) => {}
+            Process::Own(f) => i.state = f(&mut at_random(i.at), i.state, w.get(i.at)),
         }
         Some(i)
     }
 }
 
 impl Mob {
-    fn turned(&self, origin: BlockPos, block: BlockPos, t: Turn) -> Nbt {
-        let [x, y, z] = self.pos;
-        // turning is about the middle of the first block
+    /// Mirrored buildings have no mobs.
+    fn turned(&self, pose: &Pose, block: BlockPos) -> Nbt {
+        let ([x, y, z], origin, t) = (self.pos, pose.at, pose.turn);
+        let (px, pz) = (pose.pivot.0 as f64, pose.pivot.2 as f64);
+        let (x, z) = (x - px, z - pz);
+        // turning is about the middle of a block
         let (x, z) = match t & 3 {
             0 => (x, z),
             1 => (1.0 - z, x),
             2 => (1.0 - x, 1.0 - z),
             _ => (z, 1.0 - x),
         };
+        let (x, z) = (x + px, z + pz);
         let mut nbt = self.nbt.clone();
         let at = [origin.0 as f64 + x, origin.1 as f64 + y, origin.2 as f64 + z];
         nbt.set("Pos", Nbt::List(at.map(Nbt::Double).to_vec()));
@@ -542,6 +593,11 @@ fn slots(kind: u16) -> (usize, bool) {
         be::CAMPFIRE => (4, false),
         _ => (0, false),
     }
+}
+
+/// Whether a block entity rolls its items when it is opened.
+pub fn has_loot(kind: u16) -> bool {
+    slots(kind).1
 }
 
 fn items_of(nbt: &Nbt, slots: usize) -> Vec<ItemStack> {
@@ -572,8 +628,8 @@ struct Item {
     data: Data,
 }
 
+#[derive(Clone, Copy)]
 pub struct Options<'a> {
-    pub turn: Turn,
     pub steps: &'a [Process],
     /// Nothing is built outside.
     pub clip: Bounds,
@@ -584,6 +640,10 @@ pub struct Options<'a> {
     /// Take random numbers from the generator that is passed in.
     pub shared: bool,
     pub seed: i64,
+    /// All blocks are already connected to each other like they should be.
+    pub known: bool,
+    /// Whether to add the mobs that were saved with it.
+    pub mobs: bool,
 }
 
 /// Changes blocks while a template is placed.
@@ -596,6 +656,8 @@ pub enum Process {
     Capped(Box<Process>, IntP),
     /// Follows the ground, for streets.
     Settle(i32),
+    /// Anything else.
+    Own(Box<dyn Fn(&mut Rng, State, State) -> State + Send + Sync>),
 }
 
 pub struct Change {
@@ -652,6 +714,14 @@ impl Process {
 }
 
 impl Change {
+    /// Replaces a block, sometimes or always.
+    pub fn simple(from: State, chance: f32, output: State) -> Self {
+        let input = if chance < 1.0 { Rule::Random(Set::of(&[from]), chance) } else { Rule::Set(Set::of(&[from])) };
+        Self { input, there: Rule::Always, distance: None, output, loot: None }
+    }
+    pub fn with_loot(self, table: &str) -> Self {
+        Self { loot: Some(table.into()), ..self }
+    }
     fn parse(j: &Value) -> Option<Self> {
         let d = &j["position_predicate"];
         let distance = match d["predicate_type"].as_str() {

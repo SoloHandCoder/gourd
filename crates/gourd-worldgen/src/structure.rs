@@ -3,19 +3,22 @@
 //! A structure depends on nothing but the seed and the bare terrain. Its pieces are put into the bare chunks they touch before
 //! those are decorated, so that all chunks around see the same building.
 use crate::Cache;
+use crate::aquifer::SOLID;
 use crate::data::WG;
 use crate::density::Scratch;
 use crate::fortress::Fortress;
 use crate::jigsaw::{Jigsaw, Pools};
 use crate::mineshaft::Mineshaft;
 use crate::placement::{Loader, Placed};
-use crate::providers::float;
+use crate::portal::Portal;
+use crate::providers::{HeightP, float};
 use crate::region::Height;
 use crate::rng::Rng;
+use crate::ruins::{Igloo, NetherFossil, OceanRuin, Shipwreck, Treasure};
 use crate::stronghold::Stronghold;
 use crate::template::Bounds;
 use crate::terrain::{Base, Terrain};
-use gourd_data::{State, flag, info, state};
+use gourd_data::{State, state};
 use gourd_protocol::Nbt;
 use gourd_world::chunk::{BlockEntity, Cells};
 use gourd_world::{BlockPos, ChunkPos};
@@ -40,6 +43,10 @@ pub trait Plan: Send + Sync {
 /// Something that can be built, chunk by chunk and in any order.
 pub trait Part: Send + Sync {
     fn build(&self, w: &mut Site, r: &mut Rng);
+    /// How far it changes things outside of its box.
+    fn reach(&self) -> i32 {
+        0
+    }
     /// Height of the ground above the lowest block, `None` when the part follows the ground.
     fn ground(&self) -> Option<i32> {
         Some(0)
@@ -88,6 +95,16 @@ impl<'a> Context<'a> {
     }
     pub fn floor(&self, x: i32, z: i32) -> i32 {
         self.tops(x, z)[1]
+    }
+    /// Lowest ground at the corners of an area; sizes may be negative.
+    pub fn lowest(&self, x: i32, z: i32, [w, d]: [i32; 2]) -> i32 {
+        [(x, z), (x, z + d), (x + w, z), (x + w, z + d)].iter().map(|c| self.surface(c.0, c.1) - 1).min().unwrap_or(0)
+    }
+    /// Blocks of the bare terrain without its surface: stone, fluids and air.
+    pub fn column(&self, x: i32, z: i32) -> Vec<State> {
+        let mut c = self.t.column_at(x, z, &mut self.scratch.borrow_mut());
+        c.iter_mut().filter(|s| **s == SOLID).for_each(|s| *s = state::STONE);
+        c
     }
     /// The middle of the chunk.
     pub fn middle(&self) -> (i32, i32) {
@@ -219,6 +236,12 @@ fn biomes_of(j: &Value) -> Vec<u16> {
 /// Builds everything but the placement, for one type of structure.
 fn plan(j: &Value, t: &Terrain, pools: &Arc<Pools>) -> Option<Box<dyn Plan>> {
     Some(match j["type"].as_str()? {
+        "buried_treasure" => Box::new(Treasure),
+        "shipwreck" => Box::new(Shipwreck { beached: j["is_beached"] == true }),
+        "ocean_ruin" => Box::new(OceanRuin::parse(j)?),
+        "igloo" => Box::new(Igloo),
+        "nether_fossil" => Box::new(NetherFossil { height: HeightP::parse(&j["height"], t.heights)? }),
+        "ruined_portal" => Box::new(Portal::parse(j)?),
         "mineshaft" => Box::new(Mineshaft { mesa: j["mineshaft_type"] == "mesa" }),
         "fortress" => Box::new(Fortress),
         "stronghold" => Box::new(Stronghold),
@@ -409,7 +432,7 @@ impl Structures {
             let mut own = Rng::legacy(0);
             own.set_large_feature_seed(t.seed, at.0, at.1);
             if let Some(pieces) = plan.lay_out(&Context::new(t, at, &kind.biomes), &mut own) {
-                let Some(bounds) = pieces.iter().map(|p| p.bounds).reduce(|a, b| a.join(&b)) else { continue };
+                let Some(bounds) = pieces.iter().map(|p| p.bounds.grow(p.part.reach())).reduce(|a, b| a.join(&b)) else { continue };
                 let bounds = if kind.adapt == Adapt::None { bounds } else { bounds.grow(BEARD) };
                 return Some(Start { kind: kind.clone(), chunk: at, pieces, bounds });
             }
@@ -465,7 +488,7 @@ impl Structures {
         starts.sort_by_key(|s| (s.kind.step, s.kind.index));
         let mut r = Rng::decoration();
         let seed = r.set_decoration_seed(t.seed, clip.min[0], clip.min[2]);
-        let mut w = Site { t, clip, center: (0, 0, 0), features: vec![], flows: vec![], joints: vec![], base, out: Extras::default() };
+        let mut w = Site { t, clip, center: (0, 0, 0), features: vec![], flows: vec![], joints: vec![], key: (0, 0), base, out: Extras::default() };
         let mut last = None;
         for s in starts {
             let key = (s.kind.step, s.kind.index);
@@ -474,10 +497,11 @@ impl Structures {
                 r.set_feature_seed(seed, key.1, key.0);
                 last = Some(key);
             }
+            w.key = key;
             let b = s.pieces[0].bounds;
             let middle = |a: usize| b.min[a] + (b.max[a] - b.min[a] + 1) / 2;
             w.center = (middle(0), b.min[1], middle(2));
-            for p in s.pieces.iter().filter(|p| p.bounds.touches(&clip)) {
+            for p in s.pieces.iter().filter(|p| p.bounds.grow(p.part.reach()).touches(&clip)) {
                 p.part.build(&mut w, &mut r);
             }
             if let Some(p) = &s.kind.plan {
@@ -541,6 +565,8 @@ pub struct Site<'a> {
     pub flows: Vec<BlockPos>,
     /// Blocks whose connections are worked out at the end.
     pub joints: Vec<BlockPos>,
+    /// Step and number of the kind of structure that is being built.
+    key: (usize, usize),
     base: &'a mut Base,
     out: Extras,
 }
@@ -549,10 +575,19 @@ impl Site<'_> {
     fn cell(&self, p: BlockPos) -> Option<(usize, usize)> {
         self.clip.has(p).then(|| (((p.1 - self.clip.min[1]) >> 4) as usize, ((p.1 & 15) << 8 | (p.2 & 15) << 4 | p.0 & 15) as usize))
     }
-    /// Whether it hides everything behind it.
-    pub fn opaque(&self, p: BlockPos) -> bool {
-        let i = info(crate::template::Place::get(self, p));
-        i.is(flag::CAN_OCCLUDE) && i.occlusion == info(state::STONE).occlusion
+    /// The random numbers this kind of structure starts with in a chunk.
+    pub fn random_of(&self, chunk: ChunkPos) -> Rng {
+        let mut r = Rng::decoration();
+        let seed = r.set_decoration_seed(self.t.seed, chunk.0 * 16, chunk.1 * 16);
+        r.set_feature_seed(seed, self.key.1, self.key.0);
+        r
+    }
+    /// Makes a container roll its items from a table.
+    pub fn loot(&mut self, p: BlockPos, table: &str, r: &mut Rng) {
+        if let Some((_, be)) = self.out.entities.iter_mut().find(|e| e.0 == p && crate::template::has_loot(e.1.kind)) {
+            be.nbt.set("LootTable", format!("minecraft:{table}"));
+            be.nbt.set("LootTableSeed", Nbt::Long(r.long()));
+        }
     }
     pub fn biome(&self, p: BlockPos) -> u16 {
         self.base.biome(self.clip.min[1], p.0, p.1, p.2)
@@ -586,6 +621,9 @@ impl crate::template::Place for Site<'_> {
     }
     fn add_mob(&mut self, _: BlockPos, mob: Nbt) {
         self.out.mobs.push(mob);
+    }
+    fn join(&mut self, p: BlockPos) {
+        self.joints.push(p);
     }
 }
 

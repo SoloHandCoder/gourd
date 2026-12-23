@@ -342,7 +342,7 @@ impl Shaft {
             let rail = with(state::RAIL, "shape", "north_south");
             for z in 0..=end {
                 let floor = p.at(1, -1, z);
-                if p.w.clip.has(floor) && p.w.opaque(floor) {
+                if p.w.clip.has(floor) && crate::kit::opaque(p.w.get(floor)) {
                     let chance = if p.buried(1, 0, z) { 0.7 } else { 0.9 };
                     p.maybe(1, 0, z, chance, r, rail);
                 }
@@ -394,7 +394,9 @@ impl Shaft {
                 let b = p.w.get((x, y - n, z));
                 let empty = soft(b) && info(b).block != info(state::LAVA).block;
                 if !empty && sturdy_top(b) {
-                    (y - n + 1..y).for_each(|y| drop(p.w.set((x, y, z), self.wood.log)));
+                    (y - n + 1..y).for_each(|y| {
+                        p.w.set((x, y, z), self.wood.log);
+                    });
                     return;
                 }
                 down = n <= 20 && empty && y - n > low;
@@ -404,7 +406,9 @@ impl Shaft {
                 let empty = soft(b);
                 if !empty && holds_chain(b) {
                     p.w.set((x, y + 1, z), self.wood.fence);
-                    (y + 2..y + n).for_each(|y| drop(p.w.set((x, y, z), state::IRON_CHAIN)));
+                    (y + 2..y + n).for_each(|y| {
+                        p.w.set((x, y, z), state::IRON_CHAIN);
+                    });
                     return;
                 }
                 up = n <= 50 && empty && y + n < high;
