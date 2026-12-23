@@ -19,7 +19,9 @@ pub struct Placing<'a> {
     replacing: bool,
     sneaking: bool,
     yaw: f32,
-    /// All faces, the one the player looks at most directly first.
+    /// Where the player looks, most directly.
+    nearest: usize,
+    /// All faces in that order, but starting with the block clicked on.
     looking: [usize; 6],
 }
 
@@ -81,7 +83,7 @@ impl<'a> Placing<'a> {
         axes.sort_by(|a, b| b.0.total_cmp(&a.0));
         let [a, b, c] = axes.map(|a| a.1);
         let mut looking = [a, b, c, opposite(c), opposite(b), opposite(a)];
-        let mut at = Self { w, pos: clicked, face, cursor, replacing: true, sneaking: p.sneaking, yaw: p.body.yaw, looking };
+        let mut at = Self { w, pos: clicked, face, cursor, replacing: true, sneaking: p.sneaking, yaw: p.body.yaw, nearest: a, looking };
         let old = w.get(clicked);
         if block.id == block::SCAFFOLDING && is(old, block::SCAFFOLDING) {
             at.pos = at.extend_scaffolding()?;
@@ -296,7 +298,7 @@ impl<'a> Placing<'a> {
     /// Blocks without a family of their own: orientation follows from class and properties.
     fn plain(&self, b: &Block, s: State, powered: bool) -> State {
         let (ahead, back) = (self.heading(), opposite(self.heading()));
-        let looking = self.looking[0];
+        let looking = self.nearest;
         let s = set_bool(s, "powered", powered);
         let s = match b.class {
             // these start switched off and notice power on their own
@@ -322,7 +324,7 @@ impl<'a> Placing<'a> {
             }
             "ShulkerBoxBlock" => set_facing(s, self.face),
             "GrindstoneBlock" => {
-                let (part, dir) = match looking {
+                let (part, dir) = match self.looking[0] {
                     DOWN => ("floor", ahead),
                     UP => ("ceiling", ahead),
                     f => ("wall", opposite(f)),

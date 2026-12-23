@@ -216,6 +216,9 @@ impl Bot {
         self.pos = pos;
         self.send(Packet::new(play_c2s::MOVE_PLAYER_POS).f64(pos[0]).f64(pos[1]).f64(pos[2]).u8(on_ground as u8));
     }
+    pub fn look(&mut self, yaw: f32, pitch: f32) {
+        self.send(Packet::new(play_c2s::MOVE_PLAYER_ROT).f32(yaw).f32(pitch).u8(1));
+    }
     /// 0 start digging, 1 abort, 2 finish; see `Server::player_action`.
     pub fn dig(&mut self, action: i32, pos: BlockPos, face: u8) {
         self.seq += 1;
@@ -223,8 +226,12 @@ impl Bot {
     }
     /// Right-clicks the middle of a block face with the main hand.
     pub fn click_block(&mut self, pos: BlockPos, face: i32) {
+        self.click_at(pos, face, [0.5; 3]);
+    }
+    /// Right-clicks a certain point of a block, relative to its lowest corner.
+    pub fn click_at(&mut self, pos: BlockPos, face: i32, at: [f32; 3]) {
         self.seq += 1;
-        let p = Packet::new(play_c2s::USE_ITEM_ON).varint(0).pos(pos).varint(face).f32(0.5).f32(0.5).f32(0.5).bool(false).bool(false);
+        let p = Packet::new(play_c2s::USE_ITEM_ON).varint(0).pos(pos).varint(face).f32(at[0]).f32(at[1]).f32(at[2]).bool(false).bool(false);
         self.send(p.varint(self.seq));
     }
     pub fn use_item(&mut self) {
