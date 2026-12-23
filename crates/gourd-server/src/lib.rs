@@ -5,6 +5,7 @@ pub mod chat;
 pub mod chunks;
 pub mod combat;
 pub mod commands;
+pub mod components;
 pub mod config;
 pub mod containers;
 pub mod crafting;

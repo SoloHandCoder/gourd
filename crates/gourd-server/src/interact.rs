@@ -73,6 +73,9 @@ impl Server {
             self.resend(id, pos);
             return false;
         }
+        if self.players[&id].creative() {
+            crate::containers::creative_break(self, dim, pos, state);
+        }
         crate::loot::block_broken(self, id, dim, pos, state);
         self.set_block(dim, pos, 0);
         self.level_event(dim, pos, 2001, state as i32, Some(id));
@@ -171,4 +174,6 @@ fn use_block(s: &mut Server, id: EntityId, dim: gourd_world::Dim, pos: BlockPos,
     crate::containers::open_block(s, id, dim, pos)
 }
 /// After a player placed a block (second half of doors, block entities from item data...). TODO(blocks)
-fn placed(_s: &mut Server, _id: EntityId, _dim: gourd_world::Dim, _pos: BlockPos, _state: State, _item: &gourd_protocol::ItemStack) {}
+fn placed(s: &mut Server, _id: EntityId, dim: gourd_world::Dim, pos: BlockPos, _state: State, item: &gourd_protocol::ItemStack) {
+    crate::containers::placed(s, dim, pos, item);
+}

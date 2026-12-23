@@ -108,7 +108,13 @@ impl Server {
                     crate::survival::respawn(self, id);
                 }
             }
-            c2s::CONTAINER_CLICK | c2s::CONTAINER_CLOSE | c2s::CONTAINER_BUTTON_CLICK | c2s::PLACE_RECIPE | c2s::RENAME_ITEM => {
+            c2s::CONTAINER_CLICK
+            | c2s::CONTAINER_CLOSE
+            | c2s::CONTAINER_BUTTON_CLICK
+            | c2s::CONTAINER_SLOT_STATE_CHANGED
+            | c2s::BUNDLE_ITEM_SELECTED
+            | c2s::PLACE_RECIPE
+            | c2s::RENAME_ITEM => {
                 crate::containers::packet(self, id, packet, &mut r)?;
             }
             _ => {} // everything else is optional or purely informational

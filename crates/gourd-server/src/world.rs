@@ -14,6 +14,8 @@ pub struct World {
     pub relit: HashSet<ChunkPos>,
     /// Scheduled block ticks: due game time -> (position, block id).
     pub ticks: BTreeMap<u64, Vec<(BlockPos, u16)>>,
+    /// Furnaces, hoppers and brewing stands of loaded chunks, see `containers`.
+    pub machines: HashMap<ChunkPos, Vec<BlockPos>>,
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
 }
@@ -27,6 +29,7 @@ impl World {
             changed: HashSet::new(),
             relit: HashSet::new(),
             ticks: BTreeMap::new(),
+            machines: HashMap::new(),
             pending: HashSet::new(),
         }
     }

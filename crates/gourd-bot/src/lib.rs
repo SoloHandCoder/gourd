@@ -24,7 +24,17 @@ impl TestServer {
     }
     /// Also runs `setup` on the server before its first tick.
     pub fn with(change: impl FnOnce(&mut Config), setup: impl FnOnce(&mut Server)) -> Self {
-        let mut c = Config {
+        let mut c = Self::config();
+        change(&mut c);
+        let mut server = Server::start(c).expect("server start");
+        setup(&mut server);
+        let (addr, stop) = (server.addr, server.stop.clone());
+        // Server owns non-Send handles in some builds, so keep it on one thread from here on
+        let thread = std::thread::spawn(move || server.run());
+        Self { addr, stop, thread: Some(thread) }
+    }
+    pub fn config() -> Config {
+        Config {
             address: "127.0.0.1:0".into(),
             online_mode: false,
             world_type: "flat".into(),
@@ -35,14 +45,7 @@ impl TestServer {
             plugin_dir: String::new(),
             seed: "1".into(),
             ..Config::default()
-        };
-        change(&mut c);
-        let mut server = Server::start(c).expect("server start");
-        setup(&mut server);
-        let (addr, stop) = (server.addr, server.stop.clone());
-        // Server owns non-Send handles in some builds, so keep it on one thread from here on
-        let thread = std::thread::spawn(move || server.run());
-        Self { addr, stop, thread: Some(thread) }
+        }
     }
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);

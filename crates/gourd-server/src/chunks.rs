@@ -51,6 +51,7 @@ impl Server {
         w.pending.remove(&pos);
         w.chunks.insert(pos, c);
         self.load_entities(dim, pos, entities);
+        crate::containers::chunk_loaded(self, dim, pos);
     }
 
     pub fn tick_chunks(&mut self) {

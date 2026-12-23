@@ -7,7 +7,7 @@ use crate::net::{ClientInfo, Conn, write_profile};
 use crate::server::Server;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{entity, metadata};
-use gourd_protocol::{Packet, Text};
+use gourd_protocol::{ItemStack, Packet, Text};
 use gourd_world::{ChunkPos, Dim};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -47,6 +47,11 @@ pub struct Player {
     pub inventory: Inventory,
     /// Open container, see `containers.rs`.
     pub menu: Option<crate::containers::Menu>,
+    /// What the client knows about its slots.
+    pub sync: crate::containers::Sync,
+    pub ender_chest: Vec<ItemStack>,
+    /// Decides what enchanting tables offer; changes with every enchantment.
+    pub enchant_seed: i32,
     /// Health, hunger, experience, effects: see `survival.rs`.
     pub vitals: crate::survival::Vitals,
     /// On the death screen.
@@ -142,6 +147,9 @@ impl Server {
             sprinting: false,
             inventory: Inventory::default(),
             menu: None,
+            sync: Default::default(),
+            ender_chest: vec![ItemStack::EMPTY; 27],
+            enchant_seed: rand::random(),
             vitals: Default::default(),
             dead: false,
             digging: None,
@@ -189,6 +197,9 @@ impl Server {
         };
         self.teleport(id, pos, yaw, pitch);
         self.send_inventory(id);
+        for p in crate::crafting::JOIN_PACKETS.iter() {
+            self.players[&id].conn.send_bytes(p.clone());
+        }
         crate::commands::send_tree(self, id);
         crate::survival::send_all(self, id);
         let mut e = Event::Join { player: id, message: Some(Text::translate("multiplayer.player.joined", [name.into()]).color("yellow")) };
