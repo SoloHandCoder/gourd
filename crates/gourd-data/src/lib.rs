@@ -25,6 +25,8 @@ json!(/// Every loot table, by path (`blocks/stone`, `entities/zombie`, `chests/
     LOOT_TABLES, "loot_tables.json");
 json!(/// Default components of every item, by item name.
     ITEM_COMPONENTS, "items.json");
+json!(/// What dispensers do with items, by the name in the item's `dispense_behavior` component.
+    DISPENSE_BEHAVIORS, "dispense_behaviors.json");
 json!(DAMAGE_TYPES, "damage_types.json");
 json!(ENCHANTMENTS, "enchantments.json");
 json!(BIOMES, "biomes.json");
@@ -225,6 +227,19 @@ pub fn shape(id: u16) -> &'static [Aabb] {
 /// Looks a block up by name; the `minecraft:` namespace is optional.
 pub fn block_by_name(name: &str) -> Option<&'static Block> {
     TABLE.names.get(strip_ns(name)).map(|&i| block(i))
+}
+/// Which note block sound a block makes, such as `harp`.
+pub fn instrument(state: State) -> &'static str {
+    static T: LazyLock<HashMap<u16, &'static str>> = LazyLock::new(|| {
+        let v: Value = serde_json::from_str(include_str!("../../../data/instruments.json")).expect("instruments.json");
+        let mut m = HashMap::new();
+        for (instrument, names) in v.as_object().unwrap() {
+            let instrument: &'static str = Box::leak(instrument.clone().into_boxed_str());
+            m.extend(names.as_array().unwrap().iter().filter_map(|n| Some((block_by_name(n.as_str()?)?.id, instrument))));
+        }
+        m
+    });
+    T.get(&info(state).block).copied().unwrap_or("harp")
 }
 pub fn strip_ns(name: &str) -> &str {
     name.strip_prefix("minecraft:").unwrap_or(name)

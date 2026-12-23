@@ -58,11 +58,12 @@ for n in static["item"]:
 save("items.json", {n: {strip(k): v for k, v in c.items()} for n, c in items.items()})
 save("recipes.json", tree("recipe"))
 save("loot_tables.json", tree("loot_table"))
+save("dispense_behaviors.json", tree("dispense_behavior"))
 save("damage_types.json", tree("damage_type"))
 save("enchantments.json", tree("enchantment"))
 save("biomes.json", tree("worldgen/biome"))
 save("dimension_types.json", tree("dimension_type"))
-for f in ("blocks.json", "entities.json", "serializers.json"):
+for f in ("blocks.json", "entities.json", "serializers.json", "instruments.json"):
     save(f, json.load(open(os.path.join(ex, f))))
 
 packets = json.load(open(os.path.join(gen, "reports/packets.json")))
