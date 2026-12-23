@@ -5,7 +5,7 @@ use crate::net::{ConnId, NetEvent, NetShared};
 use crate::player::{GameMode, Player};
 use crate::world::World;
 use gourd_protocol::{Packet, Text};
-use gourd_world::{BlockPos, Chunk, Dim, Flat, Generator, NoStorage, Storage};
+use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator, Storage};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -24,6 +24,11 @@ pub struct Server {
     pub game_time: u64,
     pub day_time: u64,
     pub spawn: BlockPos,
+    pub seed: i64,
+    /// Contents of `level.dat`, see `level.rs`.
+    pub(crate) level: gourd_protocol::Nbt,
+    /// Changed chunks still to be written by the running autosave.
+    pub(crate) save_queue: Vec<(Dim, ChunkPos)>,
     pub generator: Arc<dyn Generator>,
     pub storage: Arc<dyn Storage>,
     pub commands: crate::commands::Commands,
@@ -41,16 +46,14 @@ pub struct Server {
 
 impl Server {
     /// Binds the port and prepares the world.
-    pub fn start(config: Config) -> anyhow::Result<Server> {
+    pub fn start(mut config: Config) -> anyhow::Result<Server> {
+        let level = crate::level::open(&mut config)?;
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let listener = runtime.block_on(tokio::net::TcpListener::bind(&config.address))?;
         let addr = listener.local_addr()?;
         let (net_tx, net_rx) = tokio::sync::mpsc::unbounded_channel();
         let net = Arc::new(NetShared::new(config.clone(), net_tx));
         let (chunk_tx, chunk_rx) = mpsc::channel();
-        // TODO(worldgen, storage): pick by config.world_type / config.world_dir
-        let generator: Arc<dyn Generator> = Arc::new(Flat);
-        let storage: Arc<dyn Storage> = Arc::new(NoStorage);
         let stop = Arc::new(AtomicBool::new(false));
         let (line_tx, console) = mpsc::channel();
         std::thread::spawn(move || {
@@ -71,11 +74,14 @@ impl Server {
             players: HashMap::new(),
             conns: HashMap::new(),
             tick: 0,
-            game_time: 0,
-            day_time: 1000,
-            spawn: generator.spawn(),
-            generator,
-            storage,
+            game_time: level.game_time,
+            day_time: level.day_time,
+            spawn: level.spawn,
+            seed: level.seed,
+            level: level.saved,
+            save_queue: vec![],
+            generator: level.generator,
+            storage: level.storage,
             commands: Default::default(),
             plugins: Default::default(),
             net: net.clone(),
@@ -88,6 +94,7 @@ impl Server {
             _runtime: runtime,
             config,
         };
+        server.save_level();
         crate::commands::register(&mut server);
         crate::plugins::load_all(&mut server);
         let (x, _, z) = server.spawn;
@@ -155,13 +162,21 @@ impl Server {
     fn shutdown(&mut self) {
         tracing::info!("Stopping");
         crate::plugins::unload_all(self);
-        self.save_all();
+        let ids: Vec<_> = self.players.keys().copied().collect();
+        ids.into_iter().for_each(|id| crate::containers::close(self, id));
+        self.save_and_close();
         for p in self.players.values() {
             p.conn.send(crate::player::disconnect_packet(&Text::translate("multiplayer.disconnect.server_shutdown", [])));
             p.conn.close();
         }
         // let the network threads flush
         std::thread::sleep(Duration::from_millis(200));
+        // chunk loaders hold on to the world folder
+        while self.worlds.iter().any(|w| !w.pending.is_empty())
+            && let Ok(c) = self.chunk_rx.recv_timeout(Duration::from_secs(10))
+        {
+            self.world_mut(c.dim).pending.remove(&c.pos);
+        }
     }
 
     pub fn world(&self, dim: Dim) -> &World {

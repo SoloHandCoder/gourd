@@ -12,6 +12,8 @@ pub struct World {
     pub changed: HashSet<BlockPos>,
     /// Chunks whose light changed and must be resent.
     pub relit: HashSet<ChunkPos>,
+    /// Changed blocks whose light is not updated yet, see `light.rs`.
+    pub unlit: HashMap<ChunkPos, Vec<gourd_world::light::Change>>,
     /// Scheduled block ticks: due game time -> (position, block id).
     pub ticks: BTreeMap<u64, Vec<(BlockPos, u16)>>,
     /// Chunks being loaded or generated.
@@ -26,6 +28,7 @@ impl World {
             entities: HashMap::new(),
             changed: HashSet::new(),
             relit: HashSet::new(),
+            unlit: HashMap::new(),
             ticks: BTreeMap::new(),
             pending: HashSet::new(),
         }
@@ -33,8 +36,21 @@ impl World {
     pub fn chunk_at(&self, (x, _, z): BlockPos) -> Option<&Chunk> {
         self.chunks.get(&(x >> 4, z >> 4))
     }
+    /// For changing blocks or block entities: the chunk will be saved.
     pub fn chunk_at_mut(&mut self, (x, _, z): BlockPos) -> Option<&mut Chunk> {
-        self.chunks.get_mut(&(x >> 4, z >> 4))
+        let c = self.chunks.get_mut(&(x >> 4, z >> 4))?;
+        c.dirty = true;
+        Some(c)
+    }
+    /// Scheduled ticks in the given chunks as they are saved: position, block and delay.
+    pub fn ticks_in(&self, chunks: &HashSet<ChunkPos>, now: u64) -> HashMap<ChunkPos, Vec<(BlockPos, u16, i32)>> {
+        let mut out: HashMap<ChunkPos, Vec<_>> = HashMap::new();
+        for (due, list) in &self.ticks {
+            for &(p, block) in list.iter().filter(|(p, _)| chunks.contains(&(p.0 >> 4, p.2 >> 4))) {
+                out.entry((p.0 >> 4, p.2 >> 4)).or_default().push((p, block, due.saturating_sub(now) as i32));
+            }
+        }
+        out
     }
     /// Block state, air where nothing is loaded.
     pub fn get(&self, p: BlockPos) -> State {
@@ -48,7 +64,7 @@ impl World {
     }
     /// Changes a block and tells clients, without neighbour updates. Prefer `Server::set_block`.
     pub fn set_raw(&mut self, p: BlockPos, state: State) -> State {
-        let Some(c) = self.chunk_at_mut(p) else { return 0 };
+        let Some(c) = self.chunks.get_mut(&(p.0 >> 4, p.2 >> 4)) else { return 0 };
         let old = c.set(p.0, p.1, p.2, state);
         if old != state {
             self.changed.insert(p);

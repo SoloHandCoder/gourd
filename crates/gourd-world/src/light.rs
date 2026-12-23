@@ -77,9 +77,19 @@ impl Tables {
     }
 }
 
-/// Can replacing one state by the other change any light?
-pub fn differs(a: State, b: State) -> bool {
-    TABLES.of(a) != TABLES.of(b)
+/// A changed block whose light must be updated.
+#[derive(Clone, Copy, Debug)]
+pub struct Change {
+    pos: BlockPos,
+    /// Not just the emission changed.
+    sky: bool,
+}
+impl Change {
+    /// `None` if the two states are the same to light.
+    pub fn new(pos: BlockPos, old: State, new: State) -> Option<Change> {
+        let (a, b) = (TABLES.of(old), TABLES.of(new));
+        (a != b).then(|| Change { pos, sky: a != Optics { emission: a.emission, ..b } })
+    }
 }
 
 const SKY: usize = 0;
@@ -207,8 +217,8 @@ impl<'a> Grid<'a> {
     }
 
     /// Accounts for changed blocks in the middle chunk.
-    fn blocks_changed(&mut self, sky: bool, changed: &[Cell]) {
-        for &c in changed {
+    fn blocks_changed(&mut self, sky: bool, changed: &[(Cell, bool)]) {
+        for &(c, _) in changed {
             self.darken(BLOCK, c);
             if let Some((_, o)) = self.look(BLOCK, c)
                 && o.emission > 0
@@ -220,7 +230,7 @@ impl<'a> Grid<'a> {
         if !sky {
             return;
         }
-        for &c in changed {
+        for &(c, _) in changed.iter().filter(|c| c.1) {
             let (x, y, z) = ((c & 63) as i32, (c >> 12) as i32, (c >> 6 & 63) as i32);
             let old = self.open(c);
             if y + 1 >= old
@@ -384,13 +394,13 @@ pub fn join(chunks: &mut HashMap<ChunkPos, Chunk>, pos: ChunkPos) -> Vec<ChunkPo
     changed_chunks(g).collect()
 }
 /// Updates light after blocks in one chunk changed. Returns the chunks whose light changed.
-pub fn blocks_changed(chunks: &mut HashMap<ChunkPos, Chunk>, pos: ChunkPos, blocks: &[BlockPos]) -> Vec<ChunkPos> {
+pub fn blocks_changed(chunks: &mut HashMap<ChunkPos, Chunk>, pos: ChunkPos, blocks: &[Change]) -> Vec<ChunkPos> {
     let Some(mut g) = neighbourhood(chunks, pos) else { return vec![] };
     let Some((dim, height)) = g.chunks[4].as_ref().map(|c| (c.dim, c.dim.height())) else { return vec![] };
-    let cells = blocks.iter().map(|b| (b.0 & 15, b.1 - dim.min_y(), b.2 & 15)).filter(|c| (0..height).contains(&c.1));
-    let mut cells: Vec<Cell> = cells.map(|(x, y, z)| cell(16 + x, y, 16 + z)).collect();
-    cells.sort_unstable();
-    cells.dedup();
+    let blocks = blocks.iter().map(|b| (b.pos, b.pos.1 - dim.min_y(), b.sky)).filter(|b| (0..height).contains(&b.1));
+    let mut cells: Vec<(Cell, bool)> = blocks.map(|(p, y, sky)| (cell(16 + (p.0 & 15), y, 16 + (p.2 & 15)), sky)).collect();
+    cells.sort_unstable_by_key(|c| (c.0, !c.1));
+    cells.dedup_by_key(|c| c.0);
     g.blocks_changed(dim.has_sky(), &cells);
     changed_chunks(g).collect()
 }
@@ -403,6 +413,14 @@ mod tests {
     use std::time::Instant;
 
     type World = HashMap<ChunkPos, Chunk>;
+
+    /// Sets blocks in one chunk and updates light.
+    fn change(w: &mut World, blocks: &[(BlockPos, State)]) {
+        let pos = (blocks[0].0.0 >> 4, blocks[0].0.2 >> 4);
+        let c = w.get_mut(&pos).unwrap();
+        let list: Vec<Change> = blocks.iter().filter_map(|&(p, s)| Change::new(p, c.set(p.0, p.1, p.2, s), s)).collect();
+        blocks_changed(w, pos, &list);
+    }
 
     /// Deterministic noise.
     struct Rng(u64);
@@ -536,12 +554,14 @@ mod tests {
             let mut w = load(random_world(&mut r));
             check(&w);
             for batch in [1, 5, 200, 2000] {
-                let mut changed: HashMap<ChunkPos, Vec<BlockPos>> = HashMap::new();
+                // all blocks are set before any light is updated, as in a tick
+                let mut changed: HashMap<ChunkPos, Vec<Change>> = HashMap::new();
                 for _ in 0..batch {
                     let b = (r.next(48) - 16, -63 + r.next(36), r.next(48) - 16);
                     let c = w.get_mut(&(b.0 >> 4, b.2 >> 4)).unwrap();
-                    c.set(b.0, b.1, b.2, p[r.next(p.len() as i32) as usize]);
-                    changed.entry(c.pos).or_default().push(b);
+                    let new = p[r.next(p.len() as i32) as usize];
+                    let old = c.set(b.0, b.1, b.2, new);
+                    changed.entry(c.pos).or_default().extend(Change::new(b, old, new));
                 }
                 for (pos, list) in changed {
                     blocks_changed(&mut w, pos, &list);
@@ -555,16 +575,11 @@ mod tests {
     fn changes_next_to_an_unloaded_chunk() {
         let mut r = Rng(7);
         let mut w = load(random_world(&mut r));
-        for x in 14..18 {
-            w.get_mut(&(x >> 4, 0)).unwrap().set(x, -40, 5, 0);
-        }
-        w.get_mut(&(0, 0)).unwrap().set(15, -40, 5, state::TORCH);
-        blocks_changed(&mut w, (0, 0), &[(14, -40, 5), (15, -40, 5)]);
-        blocks_changed(&mut w, (1, 0), &[(16, -40, 5), (17, -40, 5)]);
+        change(&mut w, &[((14, -40, 5), 0), ((15, -40, 5), state::TORCH)]);
+        change(&mut w, &[((16, -40, 5), 0), ((17, -40, 5), 0)]);
         // the neighbour keeps the torch light while it is away
         let mut away = w.remove(&(1, 0)).unwrap();
-        w.get_mut(&(0, 0)).unwrap().set(15, -40, 5, 0);
-        blocks_changed(&mut w, (0, 0), &[(15, -40, 5)]);
+        change(&mut w, &[((15, -40, 5), 0)]);
         assert_eq!(away.light(16, -40, 5).1, 13);
         prepare(&mut away);
         w.insert((1, 0), away);
@@ -602,8 +617,7 @@ mod tests {
         let mut toggle = |name: &str, y: i32, s: State| {
             let t = Instant::now();
             for i in 0..1000 {
-                out.get_mut(&(0, 0)).unwrap().set(8, y, 8, if i % 2 == 0 { s } else { 0 });
-                blocks_changed(&mut out, (0, 0), &[(8, y, 8)]);
+                change(&mut out, &[((8, y, 8), if i % 2 == 0 { s } else { 0 })]);
             }
             println!("{name}: {:?} per change", t.elapsed() / 1000);
         };
@@ -613,10 +627,7 @@ mod tests {
         let blocks: Vec<BlockPos> = (0..16 * 256).map(|i| (i & 15, 60 + (i >> 8), i >> 4 & 15)).collect();
         let t = Instant::now();
         for s in [state::STONE, 0, state::GLOWSTONE, 0] {
-            for b in &blocks {
-                out.get_mut(&(0, 0)).unwrap().set(b.0, b.1, b.2, s);
-            }
-            blocks_changed(&mut out, (0, 0), &blocks);
+            change(&mut out, &blocks.iter().map(|b| (*b, s)).collect::<Vec<_>>());
         }
         println!("whole section at once: {:?}", t.elapsed() / 4);
     }

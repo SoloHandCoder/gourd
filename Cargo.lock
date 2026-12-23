@@ -234,8 +234,11 @@ name = "gourd-world"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "gourd-data",
  "gourd-protocol",
+ "libc",
+ "tracing",
 ]
 
 [[package]]

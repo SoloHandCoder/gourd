@@ -1,6 +1,6 @@
 use crate::{BlockPos, ChunkPos, Dim};
 use gourd_data::{State, block_in_tag, flag, info};
-use gourd_protocol::{ItemStack, Nbt, Packet};
+use gourd_protocol::{ItemStack, Nbt, Packet, compound};
 use std::collections::HashMap;
 
 /// 4096 values, stored as one value while uniform. Indexed `y << 8 | z << 4 | x`.
@@ -92,8 +92,71 @@ pub struct BlockEntity {
 }
 
 impl BlockEntity {
+    const OWN_KEYS: [&str; 5] = ["id", "x", "y", "z", "keepPacked"];
+
     pub fn new(kind: u16, slots: usize) -> Self {
         Self { kind, items: vec![ItemStack::EMPTY; slots], nbt: Nbt::Compound(vec![]) }
+    }
+    /// Reads vanilla's form, where items are part of the NBT. `None` for unknown kinds.
+    pub fn from_nbt(mut nbt: Nbt) -> Option<(BlockPos, Self)> {
+        let pos = [nbt.i64("x")?, nbt.i64("y")?, nbt.i64("z")?].map(|c| c as i32);
+        let kind = gourd_data::id_of("block_entity_type", nbt.str("id")?)?;
+        let (slots, key) = item_storage(kind);
+        let stored = nbt.get(key).cloned();
+        if let Nbt::Compound(c) = &mut nbt {
+            c.retain(|(k, _)| k != key && !Self::OWN_KEYS.contains(&&k[..]));
+        }
+        let mut items = vec![ItemStack::EMPTY; slots];
+        match &stored {
+            Some(Nbt::List(l)) => {
+                for i in l {
+                    let slot = i.i64("Slot").unwrap_or(0) as u8 as usize;
+                    items.resize(items.len().max(slot + 1), ItemStack::EMPTY);
+                    items[slot] = ItemStack::from_nbt(i);
+                }
+            }
+            Some(i) if slots == 1 => items[0] = ItemStack::from_nbt(i),
+            _ => {}
+        }
+        Some(((pos[0], pos[1], pos[2]), Self { kind, items, nbt }))
+    }
+    /// The inverse of [`BlockEntity::from_nbt`].
+    pub fn to_nbt(&self, (x, y, z): BlockPos) -> Nbt {
+        let id = format!("minecraft:{}", gourd_data::name_of("block_entity_type", self.kind));
+        let mut n = compound! { "id" => id, "x" => x, "y" => y, "z" => z, "keepPacked" => false };
+        if let (Nbt::Compound(n), Nbt::Compound(own)) = (&mut n, &self.nbt) {
+            n.extend(own.iter().filter(|(k, _)| !BlockEntity::OWN_KEYS.contains(&&k[..])).cloned());
+        }
+        let filled = || self.items.iter().enumerate().filter(|(_, i)| !i.is_empty());
+        match item_storage(self.kind) {
+            (_, "Items") if !self.items.is_empty() => {
+                let list = filled().map(|(slot, i)| {
+                    let mut i = i.to_nbt();
+                    i.set("Slot", slot as i8);
+                    i
+                });
+                n.set("Items", list.collect::<Vec<_>>());
+            }
+            (_, key) => filled().take(1).for_each(|(_, i)| n.set(key, i.to_nbt())),
+        }
+        n
+    }
+}
+
+/// How vanilla stores the items of a block entity: number of slots and NBT key.
+fn item_storage(kind: u16) -> (usize, &'static str) {
+    use gourd_data::block_entity::*;
+    match kind {
+        CHEST | TRAPPED_CHEST | BARREL | SHULKER_BOX => (27, "Items"),
+        DISPENSER | DROPPER | CRAFTER => (9, "Items"),
+        CHISELED_BOOKSHELF => (6, "Items"),
+        HOPPER | BREWING_STAND => (5, "Items"),
+        CAMPFIRE => (4, "Items"),
+        FURNACE | BLAST_FURNACE | SMOKER | SHELF => (3, "Items"),
+        JUKEBOX => (1, "RecordItem"),
+        LECTERN => (1, "Book"),
+        DECORATED_POT | BRUSHABLE_BLOCK => (1, "item"),
+        _ => (0, "Items"),
     }
 }
 
@@ -108,6 +171,8 @@ pub struct Chunk {
     pub block_entities: HashMap<BlockPos, BlockEntity>,
     /// Mobs and items that should be spawned when the chunk is loaded, vanilla entity NBT.
     pub entities: Vec<Nbt>,
+    /// The entities are out in the world and not in `entities`, so saving must leave the stored ones alone.
+    pub entities_live: bool,
     /// Scheduled block ticks, only filled while the chunk is on its way to or from storage: position, block id, delay.
     pub ticks: Vec<(BlockPos, u16, i32)>,
     /// Data from vanilla that is kept but not used (structures...).
@@ -143,6 +208,7 @@ impl Chunk {
             block_light: vec![Light::Uniform(0); n + 2],
             block_entities: HashMap::new(),
             entities: vec![],
+            entities_live: false,
             ticks: vec![],
             extra: vec![],
             dirty: false,
@@ -301,7 +367,7 @@ impl MotionBlocking {
     }
 }
 
-fn bits_for(n: usize) -> u32 {
+pub(crate) fn bits_for(n: usize) -> u32 {
     usize::BITS - (n - 1).leading_zeros()
 }
 

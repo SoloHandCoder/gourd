@@ -55,6 +55,8 @@ pub struct Player {
     pub digging: Option<(gourd_world::BlockPos, u64)>,
     /// Latency in milliseconds.
     pub ping: i32,
+    /// What was last read or written, see `playerdata.rs`.
+    pub saved: gourd_protocol::Nbt,
 
     // chunk streaming
     pub view_distance: i32,
@@ -146,6 +148,7 @@ impl Server {
             dead: false,
             digging: None,
             ping: 0,
+            saved: gourd_protocol::Nbt::Compound(vec![]),
             view_distance: self.config.view_distance,
             chunks: HashSet::new(),
             wanted: vec![],
@@ -358,12 +361,5 @@ impl Server {
     /// Reason to refuse a login (bans, whitelist), if any.
     fn may_join(&self, _profile: &Profile, _addr: std::net::SocketAddr) -> Option<Text> {
         None // TODO(commands): ban list and whitelist
-    }
-    /// Restores saved state (position, inventory...) into a joining player.
-    fn load_player(&mut self, _p: &mut Player) {
-        // TODO(storage)
-    }
-    pub fn save_player(&mut self, _id: EntityId) {
-        // TODO(storage)
     }
 }
