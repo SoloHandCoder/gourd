@@ -32,6 +32,10 @@ pub struct World {
     pub portals: HashMap<ChunkPos, Vec<BlockPos>>,
     /// Chunks to keep loaded until a tick, see `Server::hold_chunks`.
     pub held: HashMap<ChunkPos, u64>,
+    /// Saved entities of types that don't exist in this version, kept for the next save.
+    pub unknown_entities: HashMap<ChunkPos, Vec<gourd_protocol::Nbt>>,
+    /// Chunks whose last save contained entities.
+    pub(crate) stored_entities: std::collections::HashSet<ChunkPos>,
 }
 
 impl World {
@@ -53,6 +57,8 @@ impl World {
             redstone: Default::default(),
             portals: HashMap::new(),
             held: HashMap::new(),
+            unknown_entities: HashMap::new(),
+            stored_entities: Default::default(),
         }
     }
     pub fn chunk_at(&self, (x, _, z): BlockPos) -> Option<&Chunk> {

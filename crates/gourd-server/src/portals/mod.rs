@@ -351,6 +351,10 @@ impl Server {
         e.body.dim = dim;
         e.body.pos = pos;
         e.body.fall_distance = 0.0;
+        if let Some(m) = e.mob_mut() {
+            // paths and enemies stay behind
+            (m.ai, m.target) = Default::default();
+        }
         self.world_mut(dim).entities.insert(id, e);
     }
 }

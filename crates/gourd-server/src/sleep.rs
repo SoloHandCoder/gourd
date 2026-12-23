@@ -179,7 +179,8 @@ pub fn tick(s: &mut Server) {
         }
     }
     let all = s.players.values().filter(|p| p.body.dim == Dim::Overworld && p.gamemode != crate::player::GameMode::Spectator).count();
-    if night && up.iter().filter(|u| u.3 >= 100).count() >= all {
+    let needed = (all * s.rules.players_sleeping_percentage.max(0) as usize).div_ceil(100).max(1);
+    if night && up.iter().filter(|u| u.3 >= 100).count() >= needed {
         s.day_time = (s.day_time / DAY + 1) * DAY;
         s.broadcast(s.time_packet());
         crate::weather::set(s, false, false, 0);

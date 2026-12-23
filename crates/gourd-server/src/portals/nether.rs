@@ -15,13 +15,13 @@ const LARGEST: i32 = 21;
 const REACH: i32 = 16;
 
 /// The inside of a portal.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     /// Lowest corner towards negative coordinates.
-    corner: BlockPos,
-    width: i32,
-    height: i32,
-    along_x: bool,
+    pub corner: BlockPos,
+    pub width: i32,
+    pub height: i32,
+    pub along_x: bool,
 }
 impl Frame {
     /// The portal around one of its blocks.

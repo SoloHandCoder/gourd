@@ -32,6 +32,8 @@ pub struct Server {
     pub weather: crate::weather::Weather,
     pub generator: Arc<dyn Generator>,
     pub storage: Arc<dyn Storage>,
+    /// Spawner blocks near players, looked up once a second.
+    pub(crate) spawners: Vec<(Dim, BlockPos)>,
     pub commands: crate::commands::Commands,
     /// Collects what commands print to the console, see `run_captured`.
     pub(crate) captured: std::cell::RefCell<Option<String>>,
@@ -113,6 +115,7 @@ impl Server {
             generator: level.generator,
             storage: level.storage,
             weather: level.weather,
+            spawners: vec![],
             commands: Default::default(),
             captured: Default::default(),
             access: crate::access::Access::load(&config),
