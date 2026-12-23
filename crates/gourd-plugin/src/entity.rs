@@ -279,9 +279,10 @@ impl Location {
         let (yaw, pitch) = ((self.yaw as f64).to_radians(), (self.pitch as f64).to_radians());
         Pos::new(-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos())
     }
-    /// The same place, turned to look at a point.
+    /// The same place, turned so that a player standing there looks at a point.
     pub fn facing(mut self, target: impl Into<Pos>) -> Self {
-        let d = target.into() - self.pos;
+        let eyes = self.pos + Pos::new(0.0, 1.62, 0.0);
+        let d = target.into() - eyes;
         self.yaw = (-d.x).atan2(d.z).to_degrees() as f32;
         self.pitch = (-d.y).atan2((d.x * d.x + d.z * d.z).sqrt()).to_degrees() as f32;
         self

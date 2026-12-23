@@ -709,7 +709,7 @@ Look at the log of the server first. It has the name of your plugin and usually 
 
 | You see | What it means |
 |---|---|
-| `there is no item "dimond", did you mean "diamond"?` | a misspelled name; the plugin goes on without it |
+| `there is no item "dimond". Did you mean "diamond"?` | a misspelled name; the plugin goes on without it |
 | `closure may outlive the current function` | write `move` before the `\|e\|` |
 | `crashed and was turned off: panicked at ...` | often an `unwrap()` on something that wasn't there; use `if let Some(x) = ...` or `?` |
 | `it took longer than 2 seconds, maybe an endless loop` | a loop that never ends; use `every` for things that take time |

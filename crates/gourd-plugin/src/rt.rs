@@ -111,10 +111,14 @@ pub(crate) fn request<T: DeserializeOwned>(r: &Request) -> Result<T, String> {
 /// Asks for something that can only fail through a mistake in the plugin, which is logged with its line number.
 #[track_caller]
 pub(crate) fn ask<T: DeserializeOwned + Default>(r: Request) -> T {
-    request(&r).unwrap_or_else(|e| {
-        mistake(&e);
-        T::default()
-    })
+    // no closure: it would hide the caller's line
+    match request(&r) {
+        Ok(v) => v,
+        Err(e) => {
+            mistake(&e);
+            T::default()
+        }
+    }
 }
 #[track_caller]
 pub(crate) fn act(r: Request) {

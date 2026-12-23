@@ -148,6 +148,10 @@ fn main(server: &mut Setup) {
         same!(players().contains(&p), true);
         p.teleport((3.5, -50.0, 3.5));
         same!(p.position(), Pos::new(3.5, -50.0, 3.5));
+        // looking where `facing` turned them
+        p.teleport(p.location().facing((8.5, -48.38, 3.5)));
+        let d = p.look_direction();
+        check("facing", d.distance(Pos::new(1.0, 0.0, 0.0)) < 0.01)?;
         p.teleport((f64::NAN, 0.0, 0.0)); // only logged
         same!(p.position(), Pos::new(3.5, -50.0, 3.5));
         p.set_walk_speed(2.0);
@@ -172,6 +176,16 @@ fn main(server: &mut Setup) {
         boss_bar("&5Dragon").color("purple").progress(0.5).segments(10).show_all();
         p.message(text("&nclick me").command("/t ok clicked").hover("&7tip"));
         p.message(plain("&cnot red"));
+        Ok(())
+    });
+
+    server.command("t show", |ctx| {
+        let (p, w) = (ctx.player()?, overworld());
+        let at = Pos::new(0.5, -58.5, 6.5);
+        w.hologram(at, "&6&lHologram\n&7second line");
+        p.teleport(w.at((0.5, -60.0, 0.5)).facing(at));
+        w.firework((3.5, -60.0, 9.5), "star", &[0x55ffff]);
+        w.particles((-2.0, -58.0, 6.0), particles("dust").color(0xff00ff).size(3.0).count(200).spread(0.5));
         Ok(())
     });
 
