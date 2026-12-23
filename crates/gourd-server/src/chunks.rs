@@ -67,6 +67,7 @@ impl Server {
             }
         }
         self.load_entities(dim, pos, entities);
+        crate::containers::chunk_loaded(self, dim, pos);
     }
 
     pub fn tick_chunks(&mut self) {

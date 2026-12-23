@@ -571,7 +571,8 @@ fn tnt_and_dispensers() {
     assert_eq!((content(&t, 5, 6).unwrap().count, content(&t, 6, 6).unwrap().count), (1, 1));
     t.put(6, 0, 6, "air");
     fire(&mut t, 6);
-    assert_eq!((content(&t, 5, 6), t.count(entity::ITEM)), (None, 1));
+    // one from the broken barrel, one from the dropper
+    assert_eq!((content(&t, 5, 6), t.count(entity::ITEM)), (None, 2));
     assert!(!t.is(5, 0, 6, "triggered"));
 }
 

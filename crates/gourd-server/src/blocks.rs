@@ -23,10 +23,12 @@ impl Server {
     pub fn set_block(&mut self, dim: Dim, p: BlockPos, state: State) -> State {
         let old = self.world_mut(dim).set_raw(p, state);
         if old != state {
-            if gourd_data::info(old).block != gourd_data::info(state).block
-                && let Some(c) = self.world_mut(dim).chunk_at_mut(p)
-            {
-                c.block_entities.remove(&p);
+            if gourd_data::info(old).block != gourd_data::info(state).block && !crate::containers::same_container(old, state) {
+                if let Some(be) = self.world_mut(dim).chunk_at_mut(p).and_then(|c| c.block_entities.remove(&p)) {
+                    crate::containers::block_removed(self, dim, p, &be);
+                }
+                // redstone and hoppers expect containers to have their block entity from the start
+                crate::containers::block_entity(self, dim, p);
             }
             block_changed(self, dim, p, old, state);
         }

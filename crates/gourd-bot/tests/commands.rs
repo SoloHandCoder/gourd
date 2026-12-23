@@ -87,6 +87,8 @@ fn commands_do_their_work() {
     let mut a = Bot::join(s.addr, "Alice").unwrap();
     let mut b = Bot::join(s.addr, "Bob").unwrap();
     a.wait_message("Bob").unwrap();
+    // block updates are only sent for chunks Bob already has
+    b.wait_for(|id, d| (id == s2c::LEVEL_CHUNK_WITH_LIGHT && d.starts_with(&[0; 8])).then_some(())).unwrap();
 
     a.command("setblock 2 -60 2 oak_log[axis=x]");
     let log = b.wait_block((2, -60, 2)).unwrap();

@@ -16,6 +16,8 @@ pub struct World {
     pub unlit: HashMap<ChunkPos, Vec<gourd_world::light::Change>>,
     /// Scheduled block ticks: due game time -> (position, block id).
     pub ticks: BTreeMap<u64, Vec<(BlockPos, u16)>>,
+    /// Furnaces, hoppers and brewing stands of loaded chunks, see `containers`.
+    pub machines: HashMap<ChunkPos, Vec<BlockPos>>,
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
     pub redstone: crate::redstone::Data,
@@ -31,6 +33,7 @@ impl World {
             relit: HashSet::new(),
             unlit: HashMap::new(),
             ticks: BTreeMap::new(),
+            machines: HashMap::new(),
             pending: HashSet::new(),
             redstone: Default::default(),
         }

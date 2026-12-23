@@ -54,6 +54,24 @@ impl Server {
     }
 }
 
+/// Stacks with their slot number, the way vanilla lists containers.
+fn write_slots(items: &[ItemStack]) -> Vec<Nbt> {
+    let used = items.iter().enumerate().filter(|(_, i)| !i.is_empty());
+    used.map(|(s, i)| {
+        let mut i = i.to_nbt();
+        i.set("Slot", s as i8);
+        i
+    })
+    .collect()
+}
+fn read_slots(n: Option<&Nbt>, items: &mut [ItemStack]) {
+    for i in n.map_or(&[][..], Nbt::as_list) {
+        if let Some(slot) = i.i64("Slot").and_then(|s| items.get_mut(usize::try_from(s).ok()?)) {
+            *slot = ItemStack::from_nbt(i);
+        }
+    }
+}
+
 fn read(p: &mut Player, n: &Nbt) {
     let dim = Dim::ALL.into_iter().find(|d| n.str("Dimension").map(strip_ns) == Some(d.name()));
     if let (Some(dim), Some(pos)) = (dim, numbers::<3>(n, "Pos")) {
@@ -72,6 +90,8 @@ fn read(p: &mut Player, n: &Nbt) {
     p.flying = n.get("abilities").and_then(|a| a.i64("flying")) == Some(1) && matches!(p.gamemode, GameMode::Creative | GameMode::Spectator);
     p.flying |= p.gamemode == GameMode::Spectator;
     p.inventory = read_inventory(n);
+    read_slots(n.get("EnderItems"), &mut p.ender_chest);
+    p.enchant_seed = n.i64("XpSeed").map_or(p.enchant_seed, |s| s as i32);
     read_vitals(&mut p.vitals, n);
 }
 fn write(p: &Player, n: &mut Nbt) {
@@ -95,6 +115,8 @@ fn write(p: &Player, n: &mut Nbt) {
         },
     );
     write_inventory(&p.inventory, n);
+    n.set("EnderItems", write_slots(&p.ender_chest));
+    n.set("XpSeed", p.enchant_seed);
     write_vitals(&p.vitals, n);
 }
 
@@ -173,6 +195,11 @@ mod tests {
         write_inventory(&inv, &mut n);
         let back = read_inventory(&n);
         assert_eq!((back.slots, back.selected), (inv.slots.clone(), 3));
+        let mut ender = vec![ItemStack::EMPTY; 27];
+        (ender[0], ender[26]) = (ItemStack::new(item::APPLE, 3), ItemStack::new(item::STICK, 9));
+        let mut read = vec![ItemStack::EMPTY; 27];
+        read_slots(Some(&Nbt::List(write_slots(&ender))), &mut read);
+        assert_eq!(read, ender);
         // items on the cursor are not lost
         inv.cursor = ItemStack::new(item::STICK, 2);
         write_inventory(&inv, &mut n);
