@@ -19,21 +19,12 @@ macro_rules! json {
         });
     };
 }
-json!(
-    /// Every recipe, by id without namespace.
-    RECIPES,
-    "recipes.json"
-);
-json!(
-    /// Every loot table, by path (`blocks/stone`, `entities/zombie`, `chests/...`).
-    LOOT_TABLES,
-    "loot_tables.json"
-);
-json!(
-    /// Default components of every item, by item name.
-    ITEM_COMPONENTS,
-    "items.json"
-);
+json!(/// Every recipe, by id without namespace.
+    RECIPES, "recipes.json");
+json!(/// Every loot table, by path (`blocks/stone`, `entities/zombie`, `chests/...`).
+    LOOT_TABLES, "loot_tables.json");
+json!(/// Default components of every item, by item name.
+    ITEM_COMPONENTS, "items.json");
 json!(DAMAGE_TYPES, "damage_types.json");
 json!(ENCHANTMENTS, "enchantments.json");
 json!(BIOMES, "biomes.json");
