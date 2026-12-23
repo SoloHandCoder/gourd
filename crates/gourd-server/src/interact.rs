@@ -29,6 +29,10 @@ impl Server {
                 if !self.in_reach(id, pos) || matches!(p.gamemode, GameMode::Spectator | GameMode::Adventure) {
                     return self.resend(id, pos);
                 }
+                if action == 0 && !self.allowed(Event::HitBlock { player: id, pos, cancelled: false }) {
+                    return self.resend(id, pos);
+                }
+                let Some(p) = self.players.get(&id) else { return };
                 let dim = p.body.dim;
                 if p.creative() && action == 0 {
                     self.break_block(id, pos);
@@ -46,8 +50,19 @@ impl Server {
             4 | 5 => {
                 let slot = p.inventory.hand_slot(0);
                 let n = if action == 4 { i32::MAX } else { 1 };
-                let item = p.inventory.slots[slot].take(n);
-                let rest = p.inventory.slots[slot].clone();
+                let before = p.inventory.slots[slot].clone();
+                let mut rest = before.clone();
+                let item = rest.take(n);
+                if item.is_empty() {
+                    return;
+                }
+                if !self.allowed(Event::DropItem { player: id, item: item.clone(), cancelled: false }) {
+                    return self.send_inventory(id);
+                }
+                // a plugin may have changed the slot; writing `rest` back would double items
+                if self.players[&id].inventory.slots[slot] != before {
+                    return self.send_inventory(id);
+                }
                 self.set_slot(id, slot, rest);
                 self.throw_item(id, item);
             }
@@ -183,6 +198,9 @@ impl Server {
 
     pub fn use_item(&mut self, id: EntityId, hand: i32, seq: i32) {
         self.acknowledge(id, seq);
+        if !self.allowed(Event::UseItem { player: id, hand, cancelled: false }) {
+            return self.send_inventory(id);
+        }
         let Some(held) = self.players.get(&id).map(|p| p.inventory.slots[p.inventory.hand_slot(hand)].id) else { return };
         if crate::mobs::use_item(self, id, hand) || usage::item_in_air(self, id, hand) || crate::maps::use_empty(self, id, hand) {
             crate::progress::used(self, id, held);
@@ -192,12 +210,13 @@ impl Server {
     }
     pub fn interact_entity(&mut self, id: EntityId, target: EntityId, hand: i32) {
         let (Some(p), Some(t)) = (self.players.get(&id), self.body(target)) else { return };
-        if crate::entity::distance(p.body.eye(), t.pos) <= REACH + 2.0 {
-            let held = p.inventory.slots[p.inventory.hand_slot(hand)].clone();
-            if crate::mobs::interact(self, id, target, hand) {
-                let facts = crate::progress::Facts { item: Some(&held), entity: Some(target), ..Default::default() };
-                crate::progress::trigger(self, id, "player_interacted_with_entity", facts);
-            }
+        if crate::entity::distance(p.body.eye(), t.pos) > REACH + 2.0 {
+            return;
+        }
+        let held = p.inventory.slots[p.inventory.hand_slot(hand)].clone();
+        if self.allowed(Event::InteractEntity { player: id, target, cancelled: false }) && crate::mobs::interact(self, id, target, hand) {
+            let facts = crate::progress::Facts { item: Some(&held), entity: Some(target), ..Default::default() };
+            crate::progress::trigger(self, id, "player_interacted_with_entity", facts);
         }
     }
 }

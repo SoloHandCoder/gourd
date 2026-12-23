@@ -555,7 +555,6 @@ pub fn use_empty(s: &mut Server, id: EntityId, hand: i32) -> bool {
         s.set_slot(id, slot, left);
         s.give(id, map);
     }
-    crate::progress::used(s, id, item::MAP);
     s.sound(dim, crate::blocks::center(pos), sound::UI_CARTOGRAPHY_TABLE_TAKE_RESULT, 7, 1.0, 1.0, None);
     true
 }

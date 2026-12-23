@@ -1027,7 +1027,13 @@ pub fn respawn(s: &mut Server, id: EntityId) {
     let at = point.and_then(|r| Some((r.dim, crate::sleep::respawn_place(s, r)?)));
     let (x, y, z) = s.spawn;
     let (dim, pos) = at.unwrap_or((Dim::Overworld, [x as f64 + 0.5, y as f64, z as f64 + 0.5]));
-    let p = s.players.get_mut(&id).unwrap();
+    let mut e = Event::Respawn { player: id, place: None };
+    s.fire(&mut e);
+    let (dim, pos, yaw, pitch) = match e {
+        Event::Respawn { place: Some(place), .. } => place,
+        _ => (dim, pos, 0.0, 0.0),
+    };
+    let Some(p) = s.players.get_mut(&id).filter(|p| p.dead) else { return };
     p.vitals = Vitals { respawn: at.and(point), ..Default::default() };
     p.dead = false;
     p.sprinting = false;
@@ -1047,7 +1053,7 @@ pub fn respawn(s: &mut Server, id: EntityId) {
     }
     set_health(s, id, health);
     s.respawn_packet(id, 0);
-    s.teleport(id, pos, 0.0, 0.0);
+    s.teleport(id, pos, yaw, pitch);
 }
 
 /// Kills any living entity without regard to armour or game mode.
