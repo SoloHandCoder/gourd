@@ -413,6 +413,9 @@ fn finish(s: &mut Server, id: EntityId) {
         loose.extend(m.items.into_iter().enumerate().filter(|(i, _)| m.kind != Kind::Crafter && Some(*i) != result).map(|i| i.1));
     }
     hand_back(s, id, loose);
+    if let Some(menu) = custom {
+        s.fire(&mut Event::MenuClose { player: id, menu });
+    }
 }
 fn hand_back(s: &mut Server, id: EntityId, loose: Vec<ItemStack>) {
     for item in loose.into_iter().filter(|i| !i.is_empty()) {
@@ -421,9 +424,6 @@ fn hand_back(s: &mut Server, id: EntityId, loose: Vec<ItemStack>) {
         s.drop_from_player(id, rest);
     }
     sync(s, id);
-    if let Some(menu) = custom {
-        s.fire(&mut Event::MenuClose { player: id, menu });
-    }
 }
 
 /// Moves lids and plays sounds after a player opened, or before they close, a window.
