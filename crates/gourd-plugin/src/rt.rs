@@ -1,0 +1,302 @@
+//! Talks to the server and keeps the plugin's handlers. Everything unsafe in this crate is in this file.
+//!
+//! The server never calls a plugin while that plugin is already running, so handlers are never entered twice.
+use crate::events::{Event, dispatch};
+use crate::{Error, Player, Result};
+use gourd_plugin_types::{ArgSpec, Call, EntityRef, EventKind, PluginInfo, Request, decode, decode_part, encode};
+use serde::de::DeserializeOwned;
+use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::panic::Location;
+
+pub use gourd_plugin_types::ABI;
+
+/// Made by `#[plugin]`.
+pub struct Plugin {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub description: &'static str,
+    pub author: &'static str,
+    pub priority: i32,
+    pub main: fn(&mut crate::Setup),
+}
+
+pub(crate) type EventHandler = (Box<dyn FnMut(&mut dyn Any) -> Result>, &'static Location<'static>);
+pub(crate) type CommandHandler = Box<dyn FnMut(&mut crate::Ctx) -> Result>;
+pub(crate) type Action = Box<dyn FnMut() -> Result>;
+
+/// One way to use a command: `team create <name>` and `team leave` are two variants of `team`.
+pub(crate) struct Variant {
+    pub pattern: String,
+    pub literals: Vec<String>,
+    pub args: Vec<ArgSpec>,
+    pub handler: CommandHandler,
+}
+pub(crate) struct Registered {
+    pub variants: Vec<Variant>,
+    /// Several variants share this command, so arguments must be split again.
+    pub grouped: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Runtime {
+    pub events: HashMap<u8, Vec<EventHandler>>,
+    pub commands: HashMap<u32, Registered>,
+    pub timers: HashMap<u32, Action>,
+    pub menus: HashMap<Player, (u32, crate::Menu)>,
+    pub services: HashMap<String, Box<dyn FnMut(&str) -> Result<String>>>,
+    pub messages: Vec<(String, Box<dyn FnMut(&str) -> Result>)>,
+    pub start: Vec<Action>,
+    pub stop: Vec<Action>,
+    /// Forget a player who left.
+    pub forget: Vec<Box<dyn Fn(Player)>>,
+    pub last_id: u32,
+}
+thread_local! {
+    pub(crate) static RT: RefCell<Runtime> = RefCell::default();
+    pub(crate) static CURRENT_TIMER: Cell<u32> = const { Cell::new(0) };
+    static SUBSCRIBED: RefCell<HashSet<u8>> = RefCell::default();
+    static OUT: RefCell<Vec<u8>> = const { RefCell::new(vec![]) };
+}
+pub(crate) fn rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
+    RT.with_borrow_mut(f)
+}
+pub(crate) fn new_id() -> u32 {
+    rt(|r| {
+        r.last_id += 1;
+        r.last_id
+    })
+}
+pub(crate) fn subscribe(kind: EventKind) {
+    if SUBSCRIBED.with_borrow_mut(|s| s.insert(kind as u8)) {
+        act(Request::Subscribe(kind as u8));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn send(bytes: &[u8]) -> Vec<u8> {
+    #[link(wasm_import_module = "gourd")]
+    unsafe extern "C" {
+        fn request(ptr: *const u8, len: usize) -> u64;
+    }
+    // SAFETY: the server reads `bytes` during the call and answers with a buffer it got from `gourd_alloc`.
+    unsafe {
+        let r = request(bytes.as_ptr(), bytes.len());
+        take((r >> 32) as usize as *mut u8, r as u32 as usize)
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn send(_: &[u8]) -> Vec<u8> {
+    panic!("this only works inside a Gourd server; build the plugin with `cargo build --release --target wasm32-unknown-unknown`")
+}
+
+/// Buffer the server writes into before a call.
+pub fn alloc(len: usize) -> *mut u8 {
+    let b = vec![0u8; len].into_boxed_slice();
+    Box::into_raw(b) as *mut u8
+}
+/// # Safety
+/// `ptr` must come from [`alloc`] with the same length, and must not be used again.
+unsafe fn take(ptr: *mut u8, len: usize) -> Vec<u8> {
+    unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) }.into_vec()
+}
+
+/// Asks the server for something.
+pub(crate) fn request<T: DeserializeOwned>(r: &Request) -> Result<T, String> {
+    decode::<Result<T, String>>(&send(&encode(r)))?
+}
+/// Asks for something that can only fail through a mistake in the plugin, which is logged with its line number.
+#[track_caller]
+pub(crate) fn ask<T: DeserializeOwned + Default>(r: Request) -> T {
+    request(&r).unwrap_or_else(|e| {
+        mistake(&e);
+        T::default()
+    })
+}
+#[track_caller]
+pub(crate) fn act(r: Request) {
+    ask::<()>(r)
+}
+#[track_caller]
+pub(crate) fn mistake(e: &str) {
+    log(0, &format!("{}: {e}", Location::caller()));
+}
+pub(crate) fn log(level: u8, text: &str) {
+    let _ = request::<()>(&Request::Log(level, text.to_owned()));
+}
+
+/// Called by the code `#[plugin]` makes, for every call of the server.
+pub fn entry(plugin: &'static Plugin, ptr: *mut u8, len: usize) -> u64 {
+    // SAFETY: the server got `ptr` from `gourd_alloc(len)` just before this call.
+    let input = unsafe { take(ptr, len) };
+    let out = decode_part::<Call>(&input).map(|(c, rest)| handle(plugin, c, rest)).unwrap_or_default();
+    // kept until the next call so the server can read it
+    OUT.with_borrow_mut(|o| {
+        *o = out;
+        (o.as_ptr() as u64) << 32 | o.len() as u64
+    })
+}
+
+pub(crate) fn report(what: &str, r: Result) {
+    if let Err(e) = r {
+        log(0, &format!("{what}: {}", e.message()));
+    }
+}
+
+fn handle(plugin: &'static Plugin, call: Call, rest: &[u8]) -> Vec<u8> {
+    match call {
+        Call::Info => {
+            return encode(&PluginInfo {
+                name: plugin.name.into(),
+                version: plugin.version.into(),
+                description: plugin.description.into(),
+                author: plugin.author.into(),
+                priority: plugin.priority,
+            });
+        }
+        Call::Init(seed) => {
+            std::panic::set_hook(Box::new(|p| {
+                let at = p.location().map_or(String::new(), |l| format!(" at {l}"));
+                log(4, &format!("panicked{at}: {}", p.payload_as_str().unwrap_or("unknown reason")));
+            }));
+            crate::util::seed(seed);
+            let mut setup = crate::Setup::default();
+            (plugin.main)(&mut setup);
+            setup.finish();
+        }
+        Call::Start => run_all(|r| &mut r.start, "on_start"),
+        Call::Stop => run_all(|r| &mut r.stop, "on_stop"),
+        Call::Event(kind) => return dispatch(kind, rest),
+        Call::Command { id, player, args } => return encode(&run_command(id, player, args).map_err(|e| e.message().to_owned())),
+        Call::Timer(id, again) => {
+            if let Some(mut f) = rt(|r| r.timers.remove(&id)) {
+                CURRENT_TIMER.set(id);
+                report("timer", f());
+                // cancelling the running timer clears it
+                if CURRENT_TIMER.replace(0) == id && again {
+                    rt(|r| r.timers.insert(id, f));
+                }
+            }
+        }
+        Call::MenuClick { player, id, slot, button } => {
+            let menu = rt(|r| r.menus.get(&player_of(player)).filter(|m| m.0 == id).map(|m| m.1.clone()));
+            if let Some(m) = menu {
+                report("menu click", m.clicked(player_of(player), slot, button));
+            }
+        }
+        Call::MenuClosed { player, id } => {
+            let p = player_of(player);
+            let menu = rt(|r| if r.menus.get(&p).is_some_and(|m| m.0 == id) { r.menus.remove(&p) } else { None });
+            if let Some((_, m)) = menu {
+                report("menu close", m.closed(p));
+            }
+        }
+        Call::Message { name, json, .. } => {
+            let mut list = rt(|r| std::mem::take(&mut r.messages));
+            for (n, f) in &mut list {
+                if *n == name {
+                    report(&format!("message {name}"), f(&json));
+                }
+            }
+            rt(|r| r.messages = list);
+        }
+        Call::Service { name, json } => {
+            let r = match rt(|r| r.services.remove(&name)) {
+                Some(mut f) => {
+                    let r = f(&json);
+                    rt(|r| r.services.insert(name, f));
+                    r.map_err(|e| e.message().to_owned())
+                }
+                None => Err(format!("no service {name}")),
+            };
+            return encode(&r);
+        }
+    }
+    vec![]
+}
+pub(crate) fn player_of(e: EntityRef) -> Player {
+    Player(crate::Entity(e))
+}
+
+fn run_all(list: fn(&mut Runtime) -> &mut Vec<Action>, what: &str) {
+    for mut f in rt(|r| std::mem::take(list(r))) {
+        report(what, f());
+    }
+}
+
+/// Runs all handlers of one event on its encoded struct. Returns the struct if it changed.
+pub(crate) fn run_event<E: Event>(input: &[u8]) -> Vec<u8> {
+    let kind = E::KIND as u8;
+    let Ok(mut e) = decode::<E>(input) else { return vec![] };
+    let mut list = rt(|r| r.events.remove(&kind)).unwrap_or_default();
+    for (f, at) in &mut list {
+        report(&format!("event handler at {at}"), f(&mut e));
+        if e.is_cancelled() {
+            break;
+        }
+    }
+    rt(|r| r.events.insert(kind, list));
+    if E::KIND == EventKind::Quit
+        && let Some(q) = (&e as &dyn Any).downcast_ref::<crate::QuitEvent>()
+    {
+        rt(|r| {
+            r.menus.remove(&q.player);
+            r.forget.iter().for_each(|f| f(q.player));
+        });
+    }
+    let out = encode(&e);
+    if out == input { vec![] } else { out }
+}
+
+fn run_command(id: u32, player: Option<EntityRef>, args: Vec<String>) -> Result {
+    let mut cmd = rt(|r| r.commands.remove(&id)).ok_or("this command is already running")?;
+    let result = crate::command::run(&mut cmd, player.map(player_of), args);
+    rt(|r| r.commands.insert(id, cmd));
+    result
+}
+
+#[doc(hidden)]
+pub fn finish_main(r: impl crate::Outcome) {
+    if let Err(e) = r.into_result() {
+        panic!("{}", e.message());
+    }
+}
+
+/// Used by the `config!` macro.
+pub fn load_config<T: serde::Serialize + DeserializeOwned + Default>(docs: &[(&str, &str)]) -> &'static T {
+    use serde_json::Value;
+    let default = T::default();
+    let defaults = serde_json::to_value(&default).expect("a config must be plain data");
+    let docs = docs.iter().map(|(k, d)| (k.to_string(), d.to_string())).collect();
+    let config = match request::<String>(&Request::Config(defaults.to_string(), docs)) {
+        Ok(json) => {
+            let user: Value = serde_json::from_str(&json).unwrap_or_default();
+            serde_json::from_value(user.clone()).unwrap_or_else(|_| {
+                // find the settings to blame, and use everything else
+                let mut good = defaults;
+                for (k, v) in user.as_object().into_iter().flatten() {
+                    let old = good[k].clone();
+                    good[k] = v.clone();
+                    if let Err(e) = serde_json::from_value::<T>(good.clone()) {
+                        log(1, &format!("config.toml: `{k}` is wrong ({e}), using the default: {old}"));
+                        good[k] = old;
+                    }
+                }
+                serde_json::from_value(good).unwrap_or(default)
+            })
+        }
+        Err(e) => {
+            log(0, &e);
+            default
+        }
+    };
+    Box::leak(Box::new(config))
+}
+
+pub(crate) fn from_json<T: DeserializeOwned>(json: &str) -> Result<T> {
+    serde_json::from_str(json).map_err(Error::from)
+}
+pub(crate) fn to_json<T: serde::Serialize + ?Sized>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_else(|e| panic!("this can't be saved: {e}"))
+}

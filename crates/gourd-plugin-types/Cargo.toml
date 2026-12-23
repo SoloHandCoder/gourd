@@ -1,0 +1,10 @@
+[package]
+name = "gourd-plugin-types"
+description = "What the Gourd server and its plugins say to each other"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde.workspace = true
