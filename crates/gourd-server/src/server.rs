@@ -26,6 +26,8 @@ pub struct Server {
     pub spawn: BlockPos,
     pub generator: Arc<dyn Generator>,
     pub storage: Arc<dyn Storage>,
+    /// Spawner blocks near players, looked up once a second.
+    pub(crate) spawners: Vec<(Dim, BlockPos)>,
     pub commands: crate::commands::Commands,
     pub plugins: crate::plugins::Plugins,
     pub net: Arc<NetShared>,
@@ -76,6 +78,7 @@ impl Server {
             spawn: generator.spawn(),
             generator,
             storage,
+            spawners: vec![],
             commands: Default::default(),
             plugins: Default::default(),
             net: net.clone(),

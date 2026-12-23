@@ -26,12 +26,19 @@ impl Server {
             return;
         }
         let (tx, storage, generator) = (self.chunk_tx.clone(), self.storage.clone(), self.generator.clone());
+        let animals = self.config.spawn_mobs;
         rayon::spawn(move || {
             let c = storage.load(dim, pos).unwrap_or_else(|e| {
                 tracing::error!("chunk {pos:?} in {} is damaged, regenerating: {e:#}", dim.name());
                 None
             });
-            let _ = tx.send(c.unwrap_or_else(|| generator.generate(dim, pos)));
+            let _ = tx.send(c.unwrap_or_else(|| {
+                let mut c = generator.generate(dim, pos);
+                if animals {
+                    crate::mobs::populate(&mut c);
+                }
+                c
+            }));
         });
     }
     /// Loads a chunk right now.

@@ -16,6 +16,8 @@ pub struct World {
     pub ticks: BTreeMap<u64, Vec<(BlockPos, u16)>>,
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
+    /// Saved entities of types that don't exist in this version, kept for the next save.
+    pub unknown_entities: HashMap<ChunkPos, Vec<gourd_protocol::Nbt>>,
 }
 
 impl World {
@@ -28,6 +30,7 @@ impl World {
             relit: HashSet::new(),
             ticks: BTreeMap::new(),
             pending: HashSet::new(),
+            unknown_entities: HashMap::new(),
         }
     }
     pub fn chunk_at(&self, (x, _, z): BlockPos) -> Option<&Chunk> {

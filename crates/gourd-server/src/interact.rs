@@ -97,6 +97,9 @@ impl Server {
         if !(p.sneaking && !p.inventory.held().is_empty()) && use_block(self, id, dim, pos, face, cursor) {
             return;
         }
+        if crate::mobs::use_item_on_block(self, id, hand, pos, face) {
+            return;
+        }
         if !self.place_block(id, hand, pos, face, cursor) {
             self.resend(id, pos);
             self.resend(id, target);
@@ -141,7 +144,7 @@ impl Server {
         let boxes = gourd_data::shape(info(state).collision);
         let o = [pos.0 as f64, pos.1 as f64, pos.2 as f64];
         let solid = |b: &crate::entity::Body| {
-            let (w, h) = (b.ty().width / 2.0 - 1e-4, b.ty().height - 1e-4);
+            let (w, h) = (b.ty().width * b.scale / 2.0 - 1e-4, b.ty().height * b.scale - 1e-4);
             let (min, max) = ([b.pos[0] - w, b.pos[1] + 1e-4, b.pos[2] - w], [b.pos[0] + w, b.pos[1] + h, b.pos[2] + w]);
             boxes.iter().any(|s| (0..3).all(|i| o[i] + s.min[i] < max[i] && o[i] + s.max[i] > min[i]))
         };
@@ -151,7 +154,9 @@ impl Server {
 
     pub fn use_item(&mut self, id: EntityId, hand: i32, seq: i32) {
         self.acknowledge(id, seq);
-        crate::survival::use_item(self, id, hand);
+        if !crate::mobs::use_item(self, id, hand) {
+            crate::survival::use_item(self, id, hand);
+        }
     }
     pub fn interact_entity(&mut self, id: EntityId, target: EntityId, hand: i32) {
         let (Some(p), Some(t)) = (self.players.get(&id), self.body(target)) else { return };

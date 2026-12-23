@@ -52,6 +52,8 @@ impl Cause {
 pub fn hurt(_s: &mut Server, _target: EntityId, _amount: f32, _cause: Cause) -> bool {
     false
 }
+/// Sets an entity on fire for at least this many ticks.
+pub fn ignite(_s: &mut Server, _id: EntityId, _ticks: i32) {}
 pub fn heal(_s: &mut Server, _target: EntityId, _amount: f32) {}
 /// Status effect (`gourd_data::effect` id); level 0 is the first level.
 pub fn add_effect(_s: &mut Server, _target: EntityId, _effect: u16, _level: i32, _ticks: i32) {}
