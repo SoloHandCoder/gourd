@@ -703,6 +703,9 @@ Everything has `e.player` unless noted. Those with a ✋ can be stopped with `e.
 If two plugins listen to the same event, the one with the higher `priority` in `#[plugin(name = "...", priority = 10)]` goes
 first. After a cancel the others don't see the event.
 
+Events that your plugin causes itself, for example with `player.damage(4)`, reach your own handlers a moment later, when the
+change has already happened. So you can't cancel your own doing, but other plugins can.
+
 ## When something goes wrong
 
 Look at the log of the server first. It has the name of your plugin and usually the line in your code.
