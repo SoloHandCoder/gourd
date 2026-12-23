@@ -217,7 +217,8 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     let mut amount = amount;
     let by_player = cause.attacker.is_some_and(|a| s.players.contains_key(&a));
     if let Some(p) = s.players.get(&target) {
-        if p.dead || !p.can_be_hurt() && !unstoppable || !s.config.pvp && by_player && cause.attacker != Some(target) {
+        let spared = |a| a != target && (!s.config.pvp || s.friendly_fire_off(a, target));
+        if p.dead || !p.can_be_hurt() && !unstoppable || by_player && cause.attacker.is_some_and(spared) {
             return false;
         }
         let scaled = DAMAGE_TYPES[name_of("damage_type", cause.kind)]["scaling"] == "always" || cause.attacker.is_some() && !by_player;
@@ -433,6 +434,7 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     let cause = Cause { attacker: cause.attacker.or(recent.filter(|_| !s.players.contains_key(&id))), ..cause };
     let message = death_message(s, id, cause, recent);
     s.fire(&mut Event::Death { entity: id, killer: cause.attacker.or(recent) });
+    s.count_kill(cause.attacker.or(recent), id);
     let Some(p) = s.players.get_mut(&id) else {
         if is_living(s, id) {
             crate::mobs::died(s, id, cause);
@@ -462,14 +464,18 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
         s.drop_item(dim, [eye[0], eye[1] - 0.3, eye[2]], [-angle.sin() * speed, 0.2, angle.cos() * speed], i, 40);
     }
     crate::xp::spawn(s, dim, [eye[0], eye[1] - 1.0, eye[2]], xp);
-    s.broadcast_message(message);
+    s.tell_death(id, message);
 }
 
 /// Name of an entity as used in messages.
 pub fn display_name(s: &Server, id: EntityId) -> Text {
-    match s.players.get(&id) {
+    let name = match s.players.get(&id) {
         Some(p) => Text::plain(p.profile.name.clone()),
         None => Text::translate(&format!("entity.minecraft.{}", s.body(id).map_or("unknown", |b| b.ty().name)), []),
+    };
+    match s.scoreboard.team_of(&s.score_name(id)) {
+        Some((_, team)) => team.decorate(name),
+        None => name,
     }
 }
 fn death_message(s: &Server, id: EntityId, cause: Cause, recent: Option<EntityId>) -> Text {

@@ -4,7 +4,7 @@ use crate::server::Server;
 use anyhow::{Context, Result, bail, ensure};
 use gourd_data::{DATA_VERSION, VERSION};
 use gourd_protocol::{Nbt, compound};
-use gourd_world::{Anvil, BlockPos, Flat, Generator, NoStorage, Storage};
+use gourd_world::{Anvil, BlockPos, Dim, Flat, Generator, NoStorage, Storage};
 use std::sync::Arc;
 
 /// What is known about the world before the server runs.
@@ -26,6 +26,16 @@ pub fn read_data(storage: &dyn Storage, name: &str) -> Result<Option<Nbt>> {
 }
 pub fn write_data(storage: &dyn Storage, name: &str, data: Nbt) -> Result<()> {
     storage.write_file(&data_path(name), compound! { "data" => data, "DataVersion" => DATA_VERSION })
+}
+/// The same for data that belongs to a dimension.
+pub fn read_dim_data(storage: &dyn Storage, dim: Dim, name: &str) -> Result<Option<Nbt>> {
+    Ok(storage.read_file(&dim_path(dim, name))?.and_then(|n| n.get("data").cloned()))
+}
+pub fn write_dim_data(storage: &dyn Storage, dim: Dim, name: &str, data: Nbt) -> Result<()> {
+    storage.write_file(&dim_path(dim, name), compound! { "data" => data, "DataVersion" => DATA_VERSION })
+}
+fn dim_path(dim: Dim, name: &str) -> String {
+    format!("dimensions/minecraft/{}/data/minecraft/{name}.dat", dim.name())
 }
 fn data_path(name: &str) -> String {
     format!("data/minecraft/{name}.dat")
@@ -130,6 +140,22 @@ fn create(config: &Config, storage: Arc<dyn Storage>) -> Result<Level> {
 }
 
 impl Server {
+    /// Reads what commands and plugins keep with the world: scoreboard, boss bars, borders.
+    pub(crate) fn load_state(&mut self) {
+        let storage = self.storage.clone();
+        let read = |r: Result<Option<Nbt>>| r.inspect_err(|e| tracing::error!("could not read saved data: {e:#}")).ok().flatten();
+        self.scoreboard = crate::scoreboard::Scoreboard::load(read(read_data(&*storage, "scoreboard")));
+        self.bossbars = crate::bossbar::BossBars::load(read(read_data(&*storage, "custom_boss_events")));
+        for w in &mut self.worlds {
+            w.border = crate::border::Border::load(read(read_dim_data(&*storage, w.dim, "world_border")));
+        }
+    }
+    fn save_state(&self) -> Result<()> {
+        let storage = &*self.storage;
+        write_data(storage, "scoreboard", self.scoreboard.save())?;
+        write_data(storage, "custom_boss_events", self.bossbars.save())?;
+        self.worlds.iter().try_for_each(|w| write_dim_data(storage, w.dim, "world_border", w.border.save()))
+    }
     pub fn save_level(&mut self) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let (x, y, z) = self.spawn;
@@ -166,7 +192,7 @@ impl Server {
             write_data(&*self.storage, "world_clocks", c)?;
             write_data(&*self.storage, "weather", self.weather.to_nbt())
         };
-        if let Err(e) = self.storage.write_file("level.dat", file).and_then(|_| clocks()) {
+        if let Err(e) = self.storage.write_file("level.dat", file).and_then(|_| clocks()).and_then(|_| self.save_state()) {
             tracing::error!("could not save level.dat: {e:#}");
         }
     }

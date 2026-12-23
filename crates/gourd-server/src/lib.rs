@@ -2,6 +2,8 @@
 pub mod access;
 pub mod auth;
 pub mod blocks;
+pub mod border;
+pub mod bossbar;
 pub mod chat;
 pub mod chunks;
 pub mod combat;
@@ -33,6 +35,7 @@ pub mod projectile;
 pub mod rcon;
 pub mod redstone;
 pub mod rules;
+pub mod scoreboard;
 pub mod server;
 pub mod sleep;
 pub mod stats;

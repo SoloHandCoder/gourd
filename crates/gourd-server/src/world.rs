@@ -28,6 +28,7 @@ pub struct World {
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
     pub redstone: crate::redstone::Data,
+    pub border: crate::border::Border,
 }
 
 impl World {
@@ -47,6 +48,7 @@ impl World {
             sign_editors: HashMap::new(),
             pending: HashSet::new(),
             redstone: Default::default(),
+            border: Default::default(),
         }
     }
     pub fn chunk_at(&self, (x, _, z): BlockPos) -> Option<&Chunk> {

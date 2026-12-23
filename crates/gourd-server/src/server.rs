@@ -38,6 +38,8 @@ pub struct Server {
     /// Operators, bans, whitelist.
     pub access: crate::access::Access,
     pub rules: crate::rules::Rules,
+    pub scoreboard: crate::scoreboard::Scoreboard,
+    pub bossbars: crate::bossbar::BossBars,
     pub timing: Timing,
     pub plugins: crate::plugins::Plugins,
     pub net: Arc<NetShared>,
@@ -116,6 +118,8 @@ impl Server {
             captured: Default::default(),
             access: crate::access::Access::load(&config),
             rules: crate::rules::Rules { pvp: config.pvp, ..crate::rules::Rules::load(&config) },
+            scoreboard: Default::default(),
+            bossbars: Default::default(),
             timing: Timing::default(),
             plugins: Default::default(),
             net: net.clone(),
@@ -128,6 +132,7 @@ impl Server {
             _runtime: runtime,
             config,
         };
+        server.load_state();
         server.save_level();
         crate::commands::register(&mut server);
         crate::plugins::load_all(&mut server);
@@ -207,6 +212,9 @@ impl Server {
         crate::survival::tick(self);
         crate::containers::tick(self);
         crate::plugins::tick(self);
+        crate::border::tick(self);
+        crate::bossbar::tick(self);
+        crate::scoreboard::tick(self);
         self.tick_players();
         self.tick_chunks();
         self.track_entities();
