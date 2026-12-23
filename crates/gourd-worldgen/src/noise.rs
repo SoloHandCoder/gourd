@@ -154,6 +154,12 @@ pub struct Stack {
     layers: Vec<(Perlin, f64, f32)>,
 }
 
+impl std::fmt::Debug for Stack {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Stack({})", self.layers.len())
+    }
+}
+
 impl Stack {
     pub fn get(&self, x: f64, y: f64, z: f64) -> f32 {
         self.layers.iter().fold(0.0, |s, (n, f, a)| s + a * n.get(x * f, y * f, z * f))

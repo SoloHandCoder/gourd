@@ -96,6 +96,8 @@ pub struct Chunk {
     pub block_entities: HashMap<BlockPos, BlockEntity>,
     /// Mobs and items that should be spawned when the chunk is loaded, vanilla entity NBT.
     pub entities: Vec<Nbt>,
+    /// Fluids of a new chunk that should start to flow when it is loaded.
+    pub flows: Vec<BlockPos>,
     /// Changed since it was last saved.
     pub dirty: bool,
 }
@@ -119,6 +121,7 @@ impl Chunk {
             block_light: vec![Light::Uniform(0); n + 2],
             block_entities: HashMap::new(),
             entities: vec![],
+            flows: vec![],
             dirty: false,
         }
     }

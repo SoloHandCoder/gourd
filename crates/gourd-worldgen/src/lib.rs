@@ -1,17 +1,31 @@
 //! World generation driven by the official data: the same seed gives the same landscape as the original game.
 mod aquifer;
 mod biome;
+mod blocks;
 mod carver;
+mod caves;
 mod data;
+mod decorate;
 mod density;
+mod features;
 mod material;
 mod noise;
+mod placement;
 mod providers;
+mod region;
 mod rng;
+mod shapes;
 mod terrain;
+mod tree;
 
-use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator, Section};
-use terrain::Terrain;
+use decorate::{AROUND, Decorations};
+use density::Scratch;
+use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator};
+use region::Diff;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use terrain::{Base, Terrain};
 
 /// A seed as typed by a user: a number, or any text. `None` when empty, meaning a random one.
 pub fn parse_seed(text: &str) -> Option<i64> {
@@ -24,23 +38,131 @@ pub fn parse_seed(text: &str) -> Option<i64> {
 
 /// The default world type.
 pub struct NormalGenerator {
-    dims: [Terrain; 3],
+    dims: [World; 3],
+}
+
+struct World {
+    terrain: Terrain,
+    decorations: OnceLock<Decorations>,
+    bases: Cache<Base>,
+    diffs: Cache<[Diff; 9]>,
+}
+
+/// Remembers recent chunks. Threads that need the same one wait for each other instead of making it twice.
+struct Cache<T> {
+    map: Mutex<HashMap<ChunkPos, (u64, Arc<OnceLock<Arc<T>>>)>>,
+    size: usize,
+}
+
+impl<T> Cache<T> {
+    fn new(size: usize) -> Self {
+        Self { map: Mutex::default(), size }
+    }
+    fn get(&self, pos: ChunkPos, make: impl FnOnce() -> T) -> Arc<T> {
+        static CLOCK: AtomicU64 = AtomicU64::new(0);
+        let now = CLOCK.fetch_add(1, Ordering::Relaxed);
+        let slot = {
+            let mut m = self.map.lock().unwrap_or_else(|e| e.into_inner());
+            if m.len() >= self.size && !m.contains_key(&pos) {
+                // drop the older half at once, so that this happens rarely
+                let mut ages: Vec<u64> = m.values().map(|e| e.0).collect();
+                let middle = ages.len() / 4;
+                let limit = *ages.select_nth_unstable(middle).1;
+                m.retain(|_, e| e.0 > limit);
+            }
+            let e = m.entry(pos).or_default();
+            e.0 = now;
+            e.1.clone()
+        };
+        slot.get_or_init(|| Arc::new(make())).clone()
+    }
+}
+
+impl World {
+    fn base(&self, pos: ChunkPos) -> Arc<Base> {
+        self.bases.get(pos, || self.terrain.base(pos))
+    }
+    fn decorations(&self) -> &Decorations {
+        self.decorations.get_or_init(|| Decorations::new(&self.terrain))
+    }
+    fn diff(&self, (x, z): ChunkPos) -> Arc<[Diff; 9]> {
+        self.diffs.get((x, z), || {
+            let bases = std::array::from_fn(|i| self.base((x + i as i32 % 3 - 1, z + i as i32 / 3 - 1)));
+            self.decorations().run(&self.terrain, &bases)
+        })
+    }
+    fn chunk(&self, (x, z): ChunkPos) -> Chunk {
+        let own = self.diff((x, z));
+        let others = AROUND.map(|(dx, dz)| (self.diff((x + dx, z + dz)), ((1 - dz) * 3 + 1 - dx) as usize));
+        decorate::finish(&self.terrain, &self.base((x, z)), &own[4], std::array::from_fn(|i| &others[i].0[others[i].1]))
+    }
 }
 
 impl NormalGenerator {
     pub fn new(seed: i64) -> Self {
-        Self { dims: Dim::ALL.map(|d| Terrain::new(d, seed)) }
+        let dims = Dim::ALL.map(|d| World {
+            terrain: Terrain::new(d, seed),
+            decorations: OnceLock::new(),
+            bases: Cache::new(400),
+            diffs: Cache::new(600),
+        });
+        Self { dims }
+    }
+
+    /// A column of a chunk where a player can stand under the open sky.
+    fn landing(&self, pos: ChunkPos) -> Option<BlockPos> {
+        let c = self.generate(Dim::Overworld, pos);
+        let sea = self.dims[0].terrain.heights.sea;
+        let fits = |x: i32, z: i32| {
+            let y = c.surface(x, z);
+            let ground = c.get(x, y - 1, z);
+            let good = y > sea && gourd_data::block_in_tag(ground, "valid_spawn") || gourd_data::block_in_tag(ground, "sand") && y > sea;
+            good.then_some((x, y, z))
+        };
+        (0..256).map(|i| (i * 7 + 136) & 255).find_map(|i| fits(pos.0 * 16 + (i & 15), pos.1 * 16 + (i >> 4)))
     }
 }
 
 impl Generator for NormalGenerator {
     fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk {
-        let b = self.dims[dim as usize].base(pos);
-        let mut c = Chunk::new(dim, pos);
-        c.sections = b.states.iter().zip(b.biomes).map(|(s, b)| Section { states: (**s).clone(), biomes: b }).collect();
-        c
+        self.dims[dim as usize].chunk(pos)
     }
     fn spawn(&self) -> BlockPos {
-        (0, 100, 0)
+        // inland and away from rivers, as near to the middle of the world as possible
+        let t = &self.dims[0].terrain;
+        let mut s = Scratch::default();
+        let mut tries = 0;
+        for ring in 0..200i32 {
+            for i in 0..(ring * 8).max(1) {
+                let (side, along) = if ring == 0 { (0, 0) } else { (i / (ring * 2), i % (ring * 2) - ring) };
+                let (cx, cz) = [(along, -ring), (ring, along), (-along, ring), (-ring, -along)][side as usize];
+                let (cx, cz) = (cx * 2, cz * 2);
+                let [_, _, continents, _, ridges] = t.climate(cx * 16 + 8, cz * 16 + 8, &mut s);
+                if continents < -0.11 || ridges.abs() < 0.16 {
+                    continue;
+                }
+                if let Some(p) = self.landing((cx, cz)) {
+                    return p;
+                }
+                tries += 1;
+                if tries > 60 {
+                    return (8, t.heights.sea + 1, 8);
+                }
+            }
+        }
+        (8, t.heights.sea + 1, 8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn features_are_known() {
+        let g = NormalGenerator::new(1);
+        for w in &g.dims {
+            println!("{:?}", w.decorations().missing(&w.terrain));
+        }
     }
 }

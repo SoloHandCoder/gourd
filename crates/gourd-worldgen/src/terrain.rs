@@ -8,7 +8,7 @@ use crate::material::{Material, Painter};
 use crate::noise::Stack;
 use crate::providers::Heights;
 use crate::rng::{Positional, Rng};
-use gourd_data::{BIOMES, State, flag, info, state, strip_ns};
+use gourd_data::{BIOMES, State, info, state, strip_ns};
 use gourd_world::chunk::Cells;
 use gourd_world::{ChunkPos, Dim};
 use std::sync::Arc;
@@ -50,6 +50,8 @@ pub struct Base {
     /// First free y above the highest block and above the highest solid block, by `z << 4 | x`.
     pub surface: [i16; 256],
     pub floor: [i16; 256],
+    /// The same above the highest block that stops movement or is a fluid.
+    pub motion: [i16; 256],
     /// Every biome that occurs in the chunk.
     pub kinds: Vec<u16>,
     /// Fluids that should start flowing.
@@ -59,6 +61,10 @@ pub struct Base {
 /// Whether a block counts for the ocean floor height.
 pub fn blocks_motion(s: State) -> bool {
     gourd_data::block_in_tag(s, "blocks_motion_in_heightmap")
+}
+
+pub fn motion_blocking(s: State) -> bool {
+    info(s).fluid != 0 || blocks_motion(s)
 }
 
 impl Terrain {
@@ -359,15 +365,20 @@ impl Terrain {
 
         let mut surface = [self.dim.min_y() as i16; 256];
         let mut floor = surface;
+        let mut motion = surface;
         for i in 0..256 {
             let mut y = self.dim.height();
-            let mut seen = false;
+            let (mut seen, mut stopped) = (false, false);
             while y > 0 {
                 let b = blocks[((y - 1) as usize) << 8 | i];
                 if b != state::AIR {
                     if !seen {
                         surface[i] = (y + self.dim.min_y()) as i16;
                         seen = true;
+                    }
+                    if !stopped && motion_blocking(b) {
+                        motion[i] = (y + self.dim.min_y()) as i16;
+                        stopped = true;
                     }
                     if info(b).fluid == 0 || blocks_motion(b) {
                         floor[i] = (y + self.dim.min_y()) as i16;
@@ -381,7 +392,7 @@ impl Terrain {
             .chunks_exact(4096)
             .map(|c| Arc::new(if c.iter().all(|b| *b == c[0]) { Cells::Uniform(c[0]) } else { Cells::Dense(Box::new(c.try_into().unwrap())) }))
             .collect();
-        Base { pos, states, biomes, surface, floor, kinds, flows }
+        Base { pos, states, biomes, surface, floor, motion, kinds, flows }
     }
 
     /// Hoodoos: thin pillars standing on eroded badlands. Returns the new top.
@@ -457,9 +468,4 @@ impl Base {
         let y = (y - min_y).clamp(0, self.biomes.len() as i32 * 16 - 1);
         self.biomes[(y >> 4) as usize].get(((y & 15) << 8 | (z & 15) << 4 | x & 15) as usize)
     }
-}
-
-/// True for the blocks trees and other features treat as empty.
-pub fn is_air(s: State) -> bool {
-    info(s).is(flag::AIR)
 }
