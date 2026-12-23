@@ -276,6 +276,7 @@ pub struct Entity {
 pub enum Kind {
     Item(crate::items::ItemEntity),
     Mob(Box<crate::mobs::Mob>),
+    Tnt(crate::redstone::Tnt),
     Other,
 }
 

@@ -50,4 +50,16 @@ fn block_changed(s: &mut Server, dim: Dim, p: BlockPos, old: State, new: State) 
 }
 
 /// Runs due scheduled ticks and random ticks. TODO(blocks)
-pub fn tick(_s: &mut Server) {}
+pub fn tick(s: &mut Server) {
+    let now = s.game_time;
+    for dim in Dim::ALL {
+        while let Some(due) = s.world_mut(dim).ticks.first_entry().filter(|e| *e.key() <= now) {
+            for (p, block) in due.remove() {
+                let state = s.block(dim, p);
+                if gourd_data::info(state).block == block {
+                    crate::redstone::scheduled_tick(s, dim, p, state);
+                }
+            }
+        }
+    }
+}

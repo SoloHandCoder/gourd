@@ -18,6 +18,7 @@ pub struct World {
     pub ticks: BTreeMap<u64, Vec<(BlockPos, u16)>>,
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
+    pub redstone: crate::redstone::Data,
 }
 
 impl World {
@@ -31,6 +32,7 @@ impl World {
             unlit: HashMap::new(),
             ticks: BTreeMap::new(),
             pending: HashSet::new(),
+            redstone: Default::default(),
         }
     }
     pub fn chunk_at(&self, (x, _, z): BlockPos) -> Option<&Chunk> {

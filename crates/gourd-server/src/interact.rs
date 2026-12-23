@@ -29,9 +29,13 @@ impl Server {
                 if !self.in_reach(id, pos) || matches!(p.gamemode, GameMode::Spectator | GameMode::Adventure) {
                     return self.resend(id, pos);
                 }
+                let dim = p.body.dim;
                 if p.creative() && action == 0 {
                     self.break_block(id, pos);
                 } else {
+                    if action == 0 {
+                        crate::redstone::punch(self, dim, pos);
+                    }
                     crate::survival::dig(self, id, pos, action == 2);
                 }
             }
@@ -168,7 +172,8 @@ fn placement_state(_s: &Server, _id: EntityId, block: &gourd_data::Block, _pos: 
 }
 /// Right click on a block (doors, buttons, chests...). True if it did something. TODO(blocks, containers)
 fn use_block(s: &mut Server, id: EntityId, dim: gourd_world::Dim, pos: BlockPos, _face: usize, _cursor: [f32; 3]) -> bool {
-    crate::containers::open_block(s, id, dim, pos)
+    let state = s.block(dim, pos);
+    crate::redstone::use_block(s, id, dim, pos, state) || crate::containers::open_block(s, id, dim, pos)
 }
 /// After a player placed a block (second half of doors, block entities from item data...). TODO(blocks)
 fn placed(_s: &mut Server, _id: EntityId, _dim: gourd_world::Dim, _pos: BlockPos, _state: State, _item: &gourd_protocol::ItemStack) {}
