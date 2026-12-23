@@ -88,7 +88,8 @@ fn everything_is_there_after_a_restart() {
         .wait_for(|id, d| {
             let mut r = Reader::new(d);
             (id == s2c::CONTAINER_SET_CONTENT).then(|| {
-                (r.varint().unwrap(), r.varint().unwrap());
+                r.varint().unwrap();
+                r.varint().unwrap();
                 (0..r.varint().unwrap()).map(|_| item(&mut r)).collect::<Vec<_>>()
             })
         })
