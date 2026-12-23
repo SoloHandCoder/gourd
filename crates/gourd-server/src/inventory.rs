@@ -77,8 +77,12 @@ impl Server {
         let s = &p.inventory.slots;
         p.body.equipment = [p.inventory.held(), &s[OFFHAND], &s[8], &s[7], &s[6], &s[5]].map(Clone::clone);
     }
-    pub fn creative_slot(&mut self, id: EntityId, slot: i16, item: ItemStack) {
+    pub fn creative_slot(&mut self, id: EntityId, slot: i16, mut item: ItemStack) {
         let Some(p) = self.players.get_mut(&id) else { return };
+        // component data we can't read would be passed on to other clients and could crash them
+        let sent = item.components.added.len();
+        item.components.added.retain(|(c, wire)| gourd_protocol::component::to_nbt(*c, wire).is_some());
+        let refused = item.components.added.len() < sent;
         if !p.creative() || item.count > item.max_stack() {
             return;
         }
@@ -88,6 +92,9 @@ impl Server {
             p.inventory.slots[slot as usize] = item;
             crate::containers::client_set(self, id, slot as usize);
             self.held_item_changed(id);
+            if refused {
+                self.send_inventory(id);
+            }
         }
     }
 }
