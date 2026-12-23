@@ -119,6 +119,18 @@ pub fn move_body(w: &World, b: &mut Body, step: f64) -> Hit {
 
 /// First block whose outline a ray hits: (block, face, point). `dir` includes the length.
 pub fn raycast(w: &World, from: Vec3, dir: Vec3) -> Option<(gourd_world::BlockPos, usize, Vec3)> {
+    raycast_shapes(w, from, dir, |i| i.outline)
+}
+/// Like [`raycast`], for what projectiles and explosions can't pass.
+pub fn raycast_solid(w: &World, from: Vec3, dir: Vec3) -> Option<(gourd_world::BlockPos, usize, Vec3)> {
+    raycast_shapes(w, from, dir, |i| i.collision)
+}
+fn raycast_shapes(
+    w: &World,
+    from: Vec3,
+    dir: Vec3,
+    shape_of: impl Fn(&gourd_data::StateInfo) -> u16,
+) -> Option<(gourd_world::BlockPos, usize, Vec3)> {
     let mut cell = from.map(|c| c.floor() as i32);
     let len = (dir[0].powi(2) + dir[1].powi(2) + dir[2].powi(2)).sqrt();
     if len == 0.0 {
@@ -127,7 +139,7 @@ pub fn raycast(w: &World, from: Vec3, dir: Vec3) -> Option<(gourd_world::BlockPo
     for _ in 0..(len * 3.0) as usize + 4 {
         let p = (cell[0], cell[1], cell[2]);
         let mut best: Option<(f64, usize)> = None;
-        for s in shape(info(w.get(p)).outline) {
+        for s in shape(shape_of(info(w.get(p)))) {
             let (mut enter, mut exit, mut face) = (0.0f64, 1.0f64, 0);
             for i in 0..3 {
                 let (lo, hi) = (s.min[i] + cell[i] as f64 - from[i], s.max[i] + cell[i] as f64 - from[i]);

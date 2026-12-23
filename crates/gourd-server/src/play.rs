@@ -29,6 +29,11 @@ impl Server {
                 let k = r.i64()?;
                 self.keep_alive_reply(id, k);
             }
+            // the network graph of the debug screen
+            c2s::PING_REQUEST => {
+                let time = r.i64()?;
+                p.send(Packet::new(s2c::PONG_RESPONSE).i64(time));
+            }
             c2s::CHUNK_BATCH_RECEIVED => {
                 let rate = r.f32()?;
                 p.batches_in_flight = (p.batches_in_flight - 1).max(0);
@@ -52,9 +57,8 @@ impl Server {
             c2s::PLAYER_INPUT => {
                 let i = r.u8()?;
                 let was = std::mem::replace(&mut p.sneaking, i & 32 != 0);
-                let (sneak, fly) = (p.sneaking, p.flying);
+                let sneak = p.sneaking;
                 p.body.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 1, sneak);
-                p.body.meta.set(metadata::ENTITY_DATA_POSE, |m| m.varint(if sneak && !fly { 5 } else { 0 }));
                 if sneak != was {
                     self.fire(&mut Event::Sneak { player: id, sneaking: sneak });
                 }
@@ -64,6 +68,7 @@ impl Server {
                 self.player_command(id, r.varint()?, r.varint()?);
             }
             c2s::PUNCH => {
+                p.vitals.swing = 0;
                 self.send_watchers(id, Packet::new(s2c::SWING_ANIMATION).varint(id).varint(0).varint(1).varint(6), false);
                 self.fire(&mut Event::Swing { player: id });
             }
@@ -112,7 +117,10 @@ impl Server {
                 self.use_item_on(id, hand, pos, face, cursor, seq);
             }
             c2s::USE_ITEM => {
-                let (hand, seq) = (r.varint()?, r.varint()?);
+                let (hand, seq, yaw, pitch) = (r.varint()?, r.varint()?, r.f32()?, r.f32()?);
+                if yaw.is_finite() && pitch.is_finite() {
+                    (p.body.yaw, p.body.pitch) = (yaw, pitch.clamp(-90.0, 90.0));
+                }
                 self.use_item(id, hand, seq);
             }
             c2s::INTERACT => {

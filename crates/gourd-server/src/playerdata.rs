@@ -2,11 +2,13 @@
 //!
 //! The compound a player was loaded from stays in [`Player::saved`]; saving replaces the keys known here and keeps the
 //! rest. To save more, add it to `read` and `write`.
+use crate::effects::Effect;
 use crate::entity::EntityId;
 use crate::inventory::{Inventory, OFFHAND};
 use crate::player::{GameMode, Player};
 use crate::server::Server;
-use crate::survival::Vitals;
+use crate::stats::Living;
+use crate::survival::{RespawnPoint, Vitals};
 use gourd_data::{DATA_VERSION, strip_ns};
 use gourd_protocol::{ItemStack, Nbt, compound};
 use gourd_world::Dim;
@@ -45,7 +47,9 @@ impl Server {
             // comes back as if the respawn button had been pressed
             n.set("Pos", [spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5].map(Nbt::from).to_vec());
             n.set("Dimension", "minecraft:overworld");
-            write_vitals(&Vitals::default(), &mut n);
+            let mut fresh = Vitals::default();
+            fresh.respawn = p.vitals.respawn;
+            write_vitals(&fresh, &mut n);
         }
         p.saved = n.clone();
         if let Err(e) = self.storage.write_file(&path(p.profile.uuid), n) {
@@ -93,9 +97,10 @@ fn read(p: &mut Player, n: &Nbt) {
     read_slots(n.get("EnderItems"), &mut p.ender_chest);
     p.enchant_seed = n.i64("XpSeed").map_or(p.enchant_seed, |s| s as i32);
     read_vitals(&mut p.vitals, n);
+    read_living(&mut p.body.living, n);
 }
 fn write(p: &Player, n: &mut Nbt) {
-    let b = &p.body;
+    let (b, fresh) = (&p.body, Living::default());
     n.set("DataVersion", DATA_VERSION);
     n.set("Dimension", format!("minecraft:{}", b.dim.name()));
     n.set("Pos", b.pos.map(Nbt::from).to_vec());
@@ -118,6 +123,31 @@ fn write(p: &Player, n: &mut Nbt) {
     n.set("EnderItems", write_slots(&p.ender_chest));
     n.set("XpSeed", p.enchant_seed);
     write_vitals(&p.vitals, n);
+    write_living(if p.dead { &fresh } else { &b.living }, n);
+}
+
+fn read_living(l: &mut Living, n: &Nbt) {
+    let i = |k: &str| n.i64(k).map(|v| v as i32);
+    l.fire = i("Fire").unwrap_or(0).max(0);
+    l.air = i("Air").unwrap_or(l.air).clamp(-20, 300);
+    l.frozen = i("TicksFrozen").unwrap_or(0).max(0);
+    l.absorption = n.f64("AbsorptionAmount").filter(|a| a.is_finite()).unwrap_or(0.0).max(0.0) as f32;
+    let read = |e: &Nbt| {
+        let id = gourd_data::id_of("mob_effect", strip_ns(e.str("id")?))?;
+        Some(Effect::new(id, e.i64("amplifier").unwrap_or(0).clamp(-128, 255) as u8 as i32, e.i64("duration").unwrap_or(0) as i32))
+    };
+    l.effects = n.get("active_effects").map_or(&[][..], Nbt::as_list).iter().filter_map(read).collect();
+}
+fn write_living(l: &Living, n: &mut Nbt) {
+    n.set("Fire", l.fire as i16);
+    n.set("Air", l.air as i16);
+    n.set("TicksFrozen", l.frozen);
+    n.set("AbsorptionAmount", l.absorption);
+    let effect = |e: &Effect| {
+        let id = format!("minecraft:{}", gourd_data::name_of("mob_effect", e.id));
+        compound! { "id" => id, "amplifier" => e.level as i8, "duration" => e.ticks, "show_icon" => true }
+    };
+    n.set("active_effects", l.effects.iter().map(effect).collect::<Vec<_>>());
 }
 
 fn read_vitals(v: &mut Vitals, n: &Nbt) {
@@ -131,6 +161,12 @@ fn read_vitals(v: &mut Vitals, n: &Nbt) {
     v.xp_level = i("XpLevel").unwrap_or(v.xp_level);
     v.xp_progress = f("XpP").unwrap_or(v.xp_progress);
     v.xp_total = i("XpTotal").unwrap_or(v.xp_total);
+    v.respawn = n.get("respawn").and_then(|r| {
+        let dim = Dim::ALL.into_iter().find(|d| r.str("dimension").map(strip_ns) == Some(d.name()))?;
+        let Nbt::IntArray(pos) = r.get("pos")? else { return None };
+        let [x, y, z] = pos[..].try_into().ok()?;
+        Some(RespawnPoint { dim, pos: (x, y, z), forced: r.i64("forced") == Some(1) })
+    });
 }
 fn write_vitals(v: &Vitals, n: &mut Nbt) {
     n.set("Health", v.health);
@@ -140,6 +176,13 @@ fn write_vitals(v: &Vitals, n: &mut Nbt) {
     n.set("XpLevel", v.xp_level);
     n.set("XpP", v.xp_progress);
     n.set("XpTotal", v.xp_total);
+    if let Some(r) = v.respawn {
+        let (x, y, z) = r.pos;
+        let dim = format!("minecraft:{}", r.dim.name());
+        n.set("respawn", compound! { "dimension" => dim, "pos" => vec![x, y, z], "yaw" => 0f32, "pitch" => 0f32, "forced" => r.forced });
+    } else {
+        n.remove("respawn");
+    }
 }
 
 /// Vanilla numbers the hotbar 0-8 and the main part 9-35.

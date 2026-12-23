@@ -282,6 +282,45 @@ fn main(server: &mut Setup) {
         ctx.reply("reload asked");
     });
 
+    // ---- survival ----
+    server.on_death(|e| broadcast(format!("death of {}", e.entity.display_name())));
+    server.on_respawn(|e| e.location = Some(overworld().at((20.5, -60.0, 20.5))));
+    server.on_pickup_item(|e| {
+        broadcast(format!("pickup {}", e.item.kind()));
+        if e.item == "dirt" {
+            e.cancel();
+        }
+    });
+    server.on_explode(|e| {
+        broadcast(format!("explosion {}", e.power));
+        if e.power > 5.0 {
+            e.cancel();
+        }
+    });
+    server.on_projectile_hit(|e| broadcast(format!("{} hit {}", e.projectile.kind(), e.target.is_some())));
+    server.command("t survive", |ctx| {
+        let (p, w) = (ctx.player()?, overworld());
+        p.set_gamemode(GameMode::Survival);
+        same!(p.gamemode(), GameMode::Survival);
+        p.set_health(10);
+        p.damage(4);
+        same!(p.health(), 6.0);
+        p.heal(3);
+        same!(p.health(), 9.0);
+        p.effect("speed", 2, seconds(5));
+        p.set_level(7);
+        same!(p.level(), 7);
+        w.drop_item(p, "dirt").ok_or("drop")?;
+        w.drop_item(p, "diamond").ok_or("drop")?;
+        w.explode((30.0, -59.0, 30.0), 2.0);
+        w.explode((40.0, -59.0, 40.0), 9.0);
+        check("explosion", w.block((30, -61, 30)).is_air() && !w.block((40, -61, 40)).is_air())?;
+        w.shoot("arrow", (10.5, -55.0, 10.5), (0.0, -1.0, 0.0), 2.0, Some(p.into())).ok_or("arrow")?;
+        ctx.reply("survive ok");
+        Ok(())
+    });
+    server.command("t die", |ctx| Ok(ctx.player()?.kill()));
+
     // ---- mistakes ----
     server.command("t panic", |_| -> Result {
         let nothing: Option<i32> = None;

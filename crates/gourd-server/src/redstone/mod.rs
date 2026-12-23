@@ -15,9 +15,9 @@ mod tests;
 mod tnt;
 mod wire;
 
+pub use crate::combat::prime_tnt;
 pub use piston::{Moving, boxes as moving_boxes};
 pub use sensors::{projectile_hit, sky_darken};
-pub use tnt::{Tnt, prime as prime_tnt};
 
 use crate::blocks::{center, offset};
 use crate::entity::EntityId;
@@ -85,7 +85,6 @@ pub fn tick(s: &mut Server) {
         diode::poll_comparators(s, dim);
         sensors::tick(s, dim);
         piston::tick(s, dim);
-        tnt::tick(s, dim);
     }
 }
 /// A block changed: update power around it. Called by `Server::set_block`.
@@ -471,7 +470,7 @@ fn neighbor_changed(s: &mut Server, dim: Dim, p: BlockPos, from: u16) {
         }
         Kind::Tnt => {
             if powered(w, p) {
-                tnt::prime(s, dim, p, tnt::FUSE, None);
+                prime_tnt(s, dim, p, tnt::FUSE, None);
                 s.set_block(dim, p, 0);
             }
         }

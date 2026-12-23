@@ -11,6 +11,7 @@ use std::sync::Arc;
 pub struct Level {
     pub seed: i64,
     pub game_time: u64,
+    pub weather: crate::weather::Weather,
     pub day_time: u64,
     pub spawn: BlockPos,
     pub generator: Arc<dyn Generator>,
@@ -81,6 +82,7 @@ pub fn open(config: &mut Config) -> Result<Level> {
     let game_time = saved.i64("Time").unwrap_or(0).max(0) as u64;
     Ok(Level {
         seed,
+        weather: read_data(&anvil, "weather")?.map_or_else(Default::default, |n| crate::weather::Weather::from_nbt(&n)),
         game_time,
         day_time: clocks.and_then(|c| c.get("minecraft:overworld")?.i64("total_ticks")).map_or(game_time, |t| t.max(0) as u64),
         spawn: spawn.unwrap_or_else(|| generator.spawn()),
@@ -115,7 +117,16 @@ fn create(config: &Config, storage: Arc<dyn Storage>) -> Result<Level> {
         },
     };
     write_data(&*storage, "world_gen_settings", settings)?;
-    Ok(Level { seed, game_time: 0, day_time: 1000, spawn: generator.spawn(), generator, storage, saved: Nbt::Compound(vec![]) })
+    Ok(Level {
+        seed,
+        weather: Default::default(),
+        game_time: 0,
+        day_time: 1000,
+        spawn: generator.spawn(),
+        generator,
+        storage,
+        saved: Nbt::Compound(vec![]),
+    })
 }
 
 impl Server {
@@ -152,7 +163,8 @@ impl Server {
             let mut own = c.get("minecraft:overworld").cloned().unwrap_or(Nbt::Compound(vec![]));
             own.set("total_ticks", self.day_time as i64);
             c.set("minecraft:overworld", own);
-            write_data(&*self.storage, "world_clocks", c)
+            write_data(&*self.storage, "world_clocks", c)?;
+            write_data(&*self.storage, "weather", self.weather.to_nbt())
         };
         if let Err(e) = self.storage.write_file("level.dat", file).and_then(|_| clocks()) {
             tracing::error!("could not save level.dat: {e:#}");

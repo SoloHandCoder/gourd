@@ -572,8 +572,11 @@ fn tnt_and_dispensers() {
     assert_eq!((content(&t, 5, 6).unwrap().count, content(&t, 6, 6).unwrap().count), (1, 1));
     t.put(6, 0, 6, "air");
     fire(&mut t, 6);
-    // one from the broken barrel, one from the dropper
-    assert_eq!((content(&t, 5, 6), t.count(entity::ITEM)), (None, 2));
+    // one from the broken barrel, one from the dropper; they may have merged
+    let stone =
+        |e: &crate::entity::Entity| if let crate::entity::Kind::Item(i) = &e.kind { i.item.count * (i.item.id == item::STONE) as i32 } else { 0 };
+    let stones: i32 = t.world(O).entities.values().filter(|e| !e.removed).map(stone).sum();
+    assert_eq!((content(&t, 5, 6), stones), (None, 2));
     assert!(!t.is(5, 0, 6, "triggered"));
 }
 

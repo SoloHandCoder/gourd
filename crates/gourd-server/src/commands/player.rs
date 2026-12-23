@@ -97,7 +97,7 @@ pub fn register(c: &mut Commands) {
         }
         for id in &targets {
             if let Some(p) = c.s.players.get_mut(id) {
-                p.vitals.respawn = Some((o.dim, pos));
+                p.vitals.respawn = Some(crate::survival::RespawnPoint { dim: o.dim, pos, forced: true });
             }
         }
         c.done(format!("Set the spawn point of {} to {} {} {}", c.names(&targets), pos.0, pos.1, pos.2))

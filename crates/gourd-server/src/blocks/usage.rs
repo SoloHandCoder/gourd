@@ -37,13 +37,9 @@ pub fn consume(s: &mut Server, id: EntityId, hand: i32) {
 }
 /// Uses up one point of durability.
 fn wear(s: &mut Server, id: EntityId, hand: i32) {
-    let mut i = held(s, id, hand);
-    let max = item_components(i.id)["max_damage"].as_i64().unwrap_or(0) as i32;
-    if creative(s, id) || max == 0 {
-        return;
+    if !creative(s, id) {
+        s.wear_equipment(id, hand as usize, 1);
     }
-    i.set_damage(i.damage() + 1);
-    set_held(s, id, hand, if i.damage() >= max { ItemStack::EMPTY } else { i });
 }
 /// Turns one held item into another: an empty bucket into a full one...
 fn exchange(s: &mut Server, id: EntityId, hand: i32, to: ItemStack) {
@@ -297,7 +293,7 @@ fn bare(s: &mut Server, id: EntityId, dim: Dim, p: BlockPos, st: State, cursor: 
         "RespawnAnchorBlock" if prop_int(st, "charges") > 0 => {
             if dim != Dim::Nether {
                 s.set_block(dim, p, 0);
-                crate::combat::explode(s, dim, center(p), 5.0, true, None);
+                crate::combat::explode_as(s, dim, center(p), 5.0, true, None, gourd_data::damage_type::BAD_RESPAWN_POINT);
             }
         }
         "DragonEggBlock" => {

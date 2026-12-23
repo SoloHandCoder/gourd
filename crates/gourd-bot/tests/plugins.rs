@@ -506,3 +506,54 @@ fn guide_compiles() {
     cargo_build(&base.join("snippets"));
 }
 
+/// With a window on the client instead of made-up events.
+#[test]
+fn menus_in_a_window() {
+    let Some(f) = Folder::new("window", &["probe", "kits"]) else { return };
+    let s = f.start();
+    let mut a = Bot::join(s.addr, "Alice").unwrap();
+    let open = |b: &mut Bot| Reader::new(&b.wait(s2c::OPEN_SCREEN).unwrap()).varint().unwrap();
+    let click = |b: &mut Bot, window: i32, slot: i16| {
+        b.send(Packet::new(c2s::CONTAINER_CLICK).varint(window).varint(0).i16(slot).u8(0).varint(0).varint(0).bool(false));
+    };
+    a.command("t menu");
+    let first = open(&mut a);
+    click(&mut a, first, 4);
+    say(&mut a, "picked diamond");
+    let second = open(&mut a);
+    click(&mut a, second, 0);
+    say(&mut a, "picked dirt");
+    a.command("kit");
+    let kits = open(&mut a);
+    click(&mut a, kits, 13);
+    a.wait(s2c::CONTAINER_CLOSE).unwrap();
+    say(&mut a, "archer");
+    // a menu goes away with its plugin
+    a.command("shop");
+    open(&mut a);
+    a.command("opme");
+    a.command("plugin unload Kits");
+    a.wait(s2c::CONTAINER_CLOSE).unwrap();
+    say(&mut a, "Unloaded Kits");
+}
+
+#[test]
+fn survival_through_a_plugin() {
+    let Some(f) = Folder::new("survival", &["probe"]) else { return };
+    let s = f.start();
+    let mut a = Bot::join(s.addr, "Alice").unwrap();
+    a.command("t survive");
+    let mut wanted = vec!["survive ok", "explosion 2", "explosion 9", "arrow hit false", "pickup dirt", "pickup diamond"];
+    while !wanted.is_empty() {
+        let line = a.wait_for(|id, d| (id == s2c::SYSTEM_CHAT).then(|| String::from_utf8_lossy(d).into_owned()));
+        let line = line.unwrap_or_else(|e| panic!("{e}, missing {wanted:?}"));
+        assert!(!line.contains("FAILED"), "{line}");
+        wanted.retain(|w| !line.contains(w));
+    }
+    a.command("t die");
+    say(&mut a, "death of Alice");
+    a.send(Packet::new(c2s::CLIENT_COMMAND).varint(0));
+    a.wait(s2c::RESPAWN).unwrap();
+    a.wait(s2c::PLAYER_POSITION).unwrap();
+    assert_eq!(a.pos[0], 20.5);
+}

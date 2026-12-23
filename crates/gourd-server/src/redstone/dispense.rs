@@ -218,7 +218,7 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
         "ignite" => {
             let below = s.block(dim, offset(target, DOWN));
             if block_of(st).id == block::TNT {
-                tnt::prime(s, dim, target, tnt::FUSE, None);
+                super::prime_tnt(s, dim, target, tnt::FUSE, None);
                 s.set_block(dim, target, 0);
             } else if info(st).is(flag::AIR) && (info(below).face_sturdy(UP) || info(below).is(flag::LAVA_IGNITES)) {
                 let fire = if block_in_tag(below, "soul_fire_base_blocks") { state::SOUL_FIRE } else { state::FIRE };
@@ -231,7 +231,7 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             } else {
                 return Pass;
             }
-            tnt::wear(&mut stack);
+            crate::stats::wear(&mut stack, 1);
             Done(stack)
         }
         "grow_plant" => {
@@ -251,7 +251,7 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             less(stack)
         }
         "spawn_tnt" => {
-            tnt::prime(s, dim, target, tnt::FUSE, None);
+            super::prime_tnt(s, dim, target, tnt::FUSE, None);
             less(stack)
         }
         "place_block" => {

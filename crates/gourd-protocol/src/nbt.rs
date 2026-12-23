@@ -49,6 +49,11 @@ impl Nbt {
         }
     }
     /// Any numeric value as f64.
+    pub fn remove(&mut self, key: &str) {
+        if let Nbt::Compound(v) = self {
+            v.retain(|(k, _)| k != key);
+        }
+    }
     pub fn as_f64(&self) -> Option<f64> {
         Some(match self {
             Nbt::Byte(v) => *v as f64,
