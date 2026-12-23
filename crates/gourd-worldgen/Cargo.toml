@@ -1,0 +1,14 @@
+[package]
+name = "gourd-worldgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gourd-data.workspace = true
+gourd-protocol.workspace = true
+gourd-world.workspace = true
+md-5 = "0.10"
+serde_json.workspace = true
+sha2 = "0.10"
+tracing.workspace = true

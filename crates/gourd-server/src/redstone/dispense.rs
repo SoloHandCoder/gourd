@@ -240,10 +240,9 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             Done(stack)
         }
         "grow_plant" => {
-            if !grow(s, dim, target, st) {
+            if !crate::blocks::grow::bonemeal(s, dim, target, 1) {
                 return Pass;
             }
-            s.level_event(dim, target, 1505, 15, None);
             less(stack)
         }
         "spawn_mob" => {
@@ -352,23 +351,4 @@ fn empty_bucket(s: &mut Server, src: &Source, st: State, stack: ItemStack) -> Ou
         crate::mobs::spawn_mob(s, dim, [target.0 as f64 + 0.5, target.1 as f64, target.2 as f64 + 0.5], kind);
     }
     exchange(s, src, stack, ItemStack::new(item::BUCKET, 1))
-}
-
-/// Bone meal on crops with an age. TODO(merge): use the blocks area's bone meal once there is one, for saplings, grass and flowers
-fn grow(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {
-    let b = block_of(st);
-    if !matches!(b.class, "CropBlock" | "CarrotBlock" | "PotatoBlock" | "BeetrootBlock" | "StemBlock" | "SweetBerryBushBlock" | "CocoaBlock") {
-        return false;
-    }
-    let age = prop_int(st, "age");
-    let max = b.props.iter().find(|p| p.name == "age").map_or(0, |p| p.values.len() as i32 - 1);
-    if age >= max {
-        return false;
-    }
-    let step = match b.class {
-        "BeetrootBlock" | "SweetBerryBushBlock" | "CocoaBlock" => 1,
-        _ => rand::random_range(2..=5),
-    };
-    s.set_block(dim, p, with(st, "age", &(age + step).min(max).to_string()));
-    true
 }

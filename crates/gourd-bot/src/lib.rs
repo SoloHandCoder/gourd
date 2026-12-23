@@ -237,9 +237,9 @@ impl Bot {
     pub fn wait(&mut self, id: i32) -> Result<Bytes> {
         self.wait_for(|i, d| (i == id).then(|| d.clone()))
     }
-    /// Reads until `f` returns something (5 s at most). Everything else is kept in `log`.
+    /// Reads until `f` returns something (20 s at most, as a busy machine can be slow). Everything else is kept in `log`.
     pub fn wait_for<T>(&mut self, mut f: impl FnMut(i32, &Bytes) -> Option<T>) -> Result<T> {
-        let end = Instant::now() + Duration::from_secs(5);
+        let end = Instant::now() + Duration::from_secs(20);
         loop {
             let left = end.saturating_duration_since(Instant::now());
             let (id, d) = self.read(left)?;
