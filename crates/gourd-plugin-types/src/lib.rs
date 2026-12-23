@@ -339,8 +339,16 @@ pub enum EntityChange {
     Velocity(Pos),
     Health(f32),
     Heal(f32),
-    Damage { amount: f32, attacker: Option<EntityRef>, kind: String },
-    Effect { name: String, level: i32, ticks: i32 },
+    Damage {
+        amount: f32,
+        attacker: Option<EntityRef>,
+        kind: String,
+    },
+    Effect {
+        name: String,
+        level: i32,
+        ticks: i32,
+    },
     ClearEffect(Option<String>),
     Name(Option<String>),
     Glowing(bool),
@@ -389,7 +397,9 @@ pub enum UiChange {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum BarChange {
     /// Creates the bar, hidden from everyone.
-    Create { title: String },
+    Create {
+        title: String,
+    },
     Title(String),
     Progress(f32),
     Color(String),
@@ -489,7 +499,11 @@ pub enum Request {
     RegisterCommand(u32, CommandSpec),
     RegisterService(String),
     /// Calls [`Call::Timer`] after `delay` ticks, then every `period` ticks unless that is 0.
-    Timer { id: u32, delay: u32, period: u32 },
+    Timer {
+        id: u32,
+        delay: u32,
+        period: u32,
+    },
     CancelTimer(u32),
 
     // names
@@ -553,7 +567,13 @@ pub enum Request {
     // shared screen things
     Bar(u32, BarChange),
     /// The id comes back in [`Call::MenuClick`].
-    OpenMenu { player: EntityRef, id: u32, title: String, rows: u8, items: Vec<ItemData> },
+    OpenMenu {
+        player: EntityRef,
+        id: u32,
+        title: String,
+        rows: u8,
+        items: Vec<ItemData>,
+    },
     SetMenuSlot(EntityRef, i32, ItemData),
     CloseMenu(EntityRef),
 
@@ -572,17 +592,48 @@ pub enum Request {
     /// `EntityRef`
     Hologram(Dim, Pos, String),
     /// `EntityRef`
-    Shoot { owner: Option<EntityRef>, kind: String, world: Dim, pos: Pos, velocity: Pos, damage: f32 },
+    Shoot {
+        owner: Option<EntityRef>,
+        kind: String,
+        world: Dim,
+        pos: Pos,
+        velocity: Pos,
+        damage: f32,
+    },
     Lightning(Dim, Pos),
     /// Colours as 0xRRGGBB; shape: ball, large_ball, star, creeper or burst.
-    Firework { world: Dim, pos: Pos, colors: Vec<u32>, shape: String, flight: u8 },
-    Explode { world: Dim, pos: Pos, power: f32, fire: bool, source: Option<EntityRef> },
+    Firework {
+        world: Dim,
+        pos: Pos,
+        colors: Vec<u32>,
+        shape: String,
+        flight: u8,
+    },
+    Explode {
+        world: Dim,
+        pos: Pos,
+        power: f32,
+        fire: bool,
+        source: Option<EntityRef>,
+    },
     Particle(Audience, Dim, Pos, Particle),
-    Sound { to: Audience, name: String, volume: f32, pitch: f32 },
+    Sound {
+        to: Audience,
+        name: String,
+        volume: f32,
+        pitch: f32,
+    },
     /// `Vec<EntityRef>`, nearest first
     Nearby(Dim, Pos, f64),
     /// `Option<HitData>`
-    Raycast { world: Dim, from: Pos, direction: Pos, distance: f64, entities: bool, ignore: Option<EntityRef> },
+    Raycast {
+        world: Dim,
+        from: Pos,
+        direction: Pos,
+        distance: f64,
+        entities: bool,
+        ignore: Option<EntityRef>,
+    },
     /// `String`
     Biome(Dim, BlockPos),
     /// `i32`, the first free y above the ground
@@ -617,14 +668,33 @@ pub enum Call {
     /// Followed by the event struct with this number. Answer: the struct, if it was changed.
     Event(u8),
     /// Answer: `Result<(), String>`
-    Command { id: u32, player: Option<EntityRef>, args: Vec<String> },
+    Command {
+        id: u32,
+        player: Option<EntityRef>,
+        args: Vec<String>,
+    },
     /// The id of the timer, and whether it will run again.
     Timer(u32, bool),
-    MenuClick { player: EntityRef, id: u32, slot: i32, button: i32 },
-    MenuClosed { player: EntityRef, id: u32 },
-    Message { from: String, name: String, json: String },
+    MenuClick {
+        player: EntityRef,
+        id: u32,
+        slot: i32,
+        button: i32,
+    },
+    MenuClosed {
+        player: EntityRef,
+        id: u32,
+    },
+    Message {
+        from: String,
+        name: String,
+        json: String,
+    },
     /// Answer: `Result<String, String>`
-    Service { name: String, json: String },
+    Service {
+        name: String,
+        json: String,
+    },
     /// The plugin is about to be unloaded.
     Stop,
 }

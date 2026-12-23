@@ -19,7 +19,12 @@ fn scratch() -> PathBuf {
     repo().join("target/plugin-tests")
 }
 fn cargo_build(dir: &Path) {
-    let out = Command::new(env!("CARGO")).args(["build", "--release", "--target", TARGET]).current_dir(dir).env("CARGO_TARGET_DIR", scratch()).output().unwrap();
+    let out = Command::new(env!("CARGO"))
+        .args(["build", "--release", "--target", TARGET])
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", scratch())
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{}: {}", dir.display(), String::from_utf8_lossy(&out.stderr));
     let warnings = String::from_utf8_lossy(&out.stderr).lines().filter(|l| l.starts_with("warning")).count();
     assert_eq!(warnings, 0, "{}", String::from_utf8_lossy(&out.stderr));
@@ -111,7 +116,8 @@ fn probe(b: &mut Bot, what: &str) {
 #[track_caller]
 fn say(b: &mut Bot, text: &str) {
     if let Err(e) = b.wait_message(text) {
-        let chat = b.log.iter().filter(|p| p.0 == s2c::SYSTEM_CHAT).map(|p| format!("{:?}", gourd_protocol::Nbt::read_network(&mut Reader::new(&p.1))));
+        let chat =
+            b.log.iter().filter(|p| p.0 == s2c::SYSTEM_CHAT).map(|p| format!("{:?}", gourd_protocol::Nbt::read_network(&mut Reader::new(&p.1))));
         panic!("no {text:?} ({e}); chat was {:#?}", chat.collect::<Vec<_>>());
     }
 }
@@ -412,4 +418,34 @@ fn project_from_template_builds() {
     drop(a);
     drop(s);
     std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Every example in the guide must compile as it is written there.
+#[test]
+fn guide_compiles() {
+    if built().is_none() {
+        return;
+    }
+    let guide = std::fs::read_to_string(repo().join("docs/PLUGINS.md")).unwrap();
+    let mut code = String::from("#![allow(unused)]\nuse gourd_plugin::*;\n");
+    let mut line = 1;
+    for (i, part) in guide.split("```").enumerate() {
+        if let Some(rust) = part.strip_prefix("rust\n").filter(|_| i % 2 == 1) {
+            if rust.contains("#[plugin") {
+                // only one real plugin fits in a file
+                let main = rust.split("#[plugin").nth(1).unwrap().split_once('\n').unwrap().1;
+                code += &format!("mod line_{line} {{ {} {main} }}\n", rust.split("#[plugin").next().unwrap());
+            } else {
+                code += &format!("fn line_{line}(server: &mut Setup, player: Player) -> Result {{\n{rust}\nOk(()) }}\n");
+            }
+        }
+        line += part.matches('\n').count();
+    }
+    assert!(code.matches("fn line_").count() > 40);
+    let base = scratch().join("guide");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    cli::new_plugin(&base.join("snippets").to_string_lossy(), Some(&repo())).unwrap();
+    std::fs::write(base.join("snippets/src/lib.rs"), code + "#[plugin]\nfn main(_: &mut Setup) {}\n").unwrap();
+    cargo_build(&base.join("snippets"));
 }

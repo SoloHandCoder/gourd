@@ -90,9 +90,7 @@ pub fn encode_event(s: &Server, e: &Event) -> Option<Vec<u8>> {
             encode(&ChatEvent { player: who(player)?, message: message.clone(), format: format.clone(), cancelled })
         }
         Event::Command { player, command, .. } => encode(&CommandEvent { player: who(player)?, command: command.clone(), cancelled }),
-        Event::Move { player, from, to, .. } => {
-            encode(&MoveEvent { player: who(player)?, from: Pos::from(*from), to: Pos::from(*to), cancelled })
-        }
+        Event::Move { player, from, to, .. } => encode(&MoveEvent { player: who(player)?, from: Pos::from(*from), to: Pos::from(*to), cancelled }),
         Event::BlockBreak { player, pos, state, .. } => {
             encode(&BlockBreakEvent { player: who(player)?, block: block(player, pos, Some(*state))?, cancelled })
         }

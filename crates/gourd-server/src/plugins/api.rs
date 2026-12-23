@@ -87,9 +87,7 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             s.plugins.refresh_listeners();
             ok(())
         }
-        Request::RegisterCommand(id, spec) => {
-            super::register_command(s, plugin, id, spec).and_then(ok)
-        }
+        Request::RegisterCommand(id, spec) => super::register_command(s, plugin, id, spec).and_then(ok),
         Request::RegisterService(name) => {
             if let Some(p) = s.plugins.slot(plugin) {
                 p.services.push(name);
@@ -418,7 +416,9 @@ fn slot_name(i: usize) -> Slot {
 
 fn entity_info(s: &Server, r: EntityRef) -> EntityInfo {
     let Some(id) = find(s, r) else {
-        return ui::hologram(s, r).map(|(d, p)| EntityInfo { kind: "text_display".into(), place: place(d, p), ..Default::default() }).unwrap_or_default();
+        return ui::hologram(s, r)
+            .map(|(d, p)| EntityInfo { kind: "text_display".into(), place: place(d, p), ..Default::default() })
+            .unwrap_or_default();
     };
     let Some(b) = s.body(id) else { return EntityInfo::default() };
     let max = b.ty().attributes.get("max_health").copied().unwrap_or(0.0) as f32;
@@ -490,7 +490,9 @@ fn change_entity(s: &mut Server, id: EntityId, c: EntityChange) -> Result<(), St
     let is_player = s.players.contains_key(&id);
     let flags = metadata::ENTITY_DATA_SHARED_FLAGS_ID;
     match c {
-        EntityChange::Teleport(p) => teleport(s, id, dim_back(p.world), position(p.pos)?, Some((number(p.yaw)?, number(p.pitch)?.clamp(-90.0, 90.0)))),
+        EntityChange::Teleport(p) => {
+            teleport(s, id, dim_back(p.world), position(p.pos)?, Some((number(p.yaw)?, number(p.pitch)?.clamp(-90.0, 90.0))))
+        }
         EntityChange::Move(d, p) => teleport(s, id, dim_back(d), position(p)?, None),
         EntityChange::Velocity(v) => {
             let v = velocity(v)?;
@@ -747,11 +749,8 @@ fn raycast(s: &Server, d: Dim, from: Vec3, dir: Vec3, length: f64, entities: boo
     };
     let spectator = |p: &&Player| p.gamemode != GameMode::Spectator && !p.dead;
     let bodies = s.players.values().filter(spectator).map(|p| &p.body).chain(w.entities.values().filter(|e| !e.removed).map(|e| &e.body));
-    let entity = if entities {
-        bodies.filter(|b| b.dim == d && Some(b.id) != ignore).filter_map(hit).min_by(|a, b| a.0.total_cmp(&b.0))
-    } else {
-        None
-    };
+    let entity =
+        if entities { bodies.filter(|b| b.dim == d && Some(b.id) != ignore).filter_map(hit).min_by(|a, b| a.0.total_cmp(&b.0)) } else { None };
     if let Some((t, e)) = entity {
         let pos: Vec3 = std::array::from_fn(|i| from[i] + dir[i] * t);
         return Some(HitData { pos: pos.into(), block: None, face: None, entity: Some(e) });

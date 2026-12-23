@@ -39,6 +39,9 @@
 //! from a handler is logged, or shown to the player for commands. A panic (for example from `unwrap()`) or an endless loop
 //! stops your plugin, never the server.
 
+#[doc(hidden)]
+#[path = "rt.rs"]
+pub mod __rt;
 mod bossbar;
 mod command;
 mod entity;
@@ -47,9 +50,6 @@ mod item;
 mod menu;
 mod names;
 mod player;
-#[doc(hidden)]
-#[path = "rt.rs"]
-pub mod __rt;
 mod storage;
 mod text;
 mod util;

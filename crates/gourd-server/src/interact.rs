@@ -169,8 +169,7 @@ impl Server {
     }
     pub fn interact_entity(&mut self, id: EntityId, target: EntityId, hand: i32) {
         let (Some(p), Some(t)) = (self.players.get(&id), self.body(target)) else { return };
-        if crate::entity::distance(p.body.eye(), t.pos) <= REACH + 2.0
-            && self.allowed(Event::InteractEntity { player: id, target, cancelled: false })
+        if crate::entity::distance(p.body.eye(), t.pos) <= REACH + 2.0 && self.allowed(Event::InteractEntity { player: id, target, cancelled: false })
         {
             crate::mobs::interact(self, id, target, hand);
         }

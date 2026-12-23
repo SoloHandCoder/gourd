@@ -71,7 +71,8 @@ pub fn from_data(d: &ItemData) -> Result<ItemStack, String> {
         s.set_component(c::LORE, raw().list(d.lore.iter().take(256), |p, l| p.text(&parse_item(l))));
     }
     if !d.enchantments.is_empty() {
-        let list = d.enchantments.iter().map(|(n, l)| Ok((names::id(NameKind::Enchantment, n)?, (*l).clamp(1, 255)))).collect::<Result<Vec<_>, String>>()?;
+        let list =
+            d.enchantments.iter().map(|(n, l)| Ok((names::id(NameKind::Enchantment, n)?, (*l).clamp(1, 255)))).collect::<Result<Vec<_>, String>>()?;
         s.set_component(c::ENCHANTMENTS, raw().list(list.iter(), |p, (i, l)| p.varint(*i as i32).varint(*l)));
     }
     if let Some(g) = d.glow {
