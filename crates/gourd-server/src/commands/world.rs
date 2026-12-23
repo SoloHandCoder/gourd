@@ -2,7 +2,6 @@
 use super::args::Value;
 use super::{Commands, Ctx, Outcome};
 use crate::rules::Rules;
-use crate::weather::Weather;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{State, state};
 use gourd_protocol::{Packet, Text};
@@ -70,12 +69,12 @@ pub fn register(c: &mut Commands) {
             })
         });
     c.add("weather", 2, "Changes the weather").on("<kind:clear|rain|thunder> [duration:time(1)]", |c| {
-        let (kind, text) = match c.word("kind") {
-            Some("clear") => (Weather::Clear, "clear"),
-            Some("rain") => (Weather::Rain, "rainy"),
-            _ => (Weather::Thunder, "stormy"),
+        let (rain, thunder, text) = match c.word("kind") {
+            Some("clear") => (false, false, "clear"),
+            Some("rain") => (true, false, "rainy"),
+            _ => (true, true, "stormy"),
         };
-        crate::weather::set(c.s, kind, c.int("duration"));
+        crate::weather::set(c.s, rain, thunder, c.int("duration").unwrap_or(0) as u32);
         c.done(format!("The weather is now {text}"))
     });
     c.add("difficulty", 2, "Changes or shows the difficulty").on(&format!("[level:{}]", DIFFICULTIES.join("|")), |c| {
