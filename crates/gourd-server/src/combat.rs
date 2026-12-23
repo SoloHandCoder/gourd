@@ -1,5 +1,6 @@
 //! Damage between entities, projectiles, explosions.
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos, distance};
+use crate::events::Event;
 use crate::physics::{body_box, raycast_solid};
 use crate::projectile::{Pickup, Projectile, living_near};
 use crate::server::Server;
@@ -255,6 +256,9 @@ fn blame(s: &Server, dim: Dim, source: Option<EntityId>) -> Option<EntityId> {
 }
 /// [`explode`] with another damage type, e.g. for beds in the nether.
 pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, source: Option<EntityId>, damage: u16) {
+    let mut e = Event::Explode { dim, pos, power, source, cancelled: false };
+    s.fire(&mut e);
+    let Event::Explode { power, cancelled: false, .. } = e else { return };
     let tnt = source.and_then(|i| s.world(dim).entities.get(&i)).is_some_and(|e| matches!(e.kind, Kind::Tnt { .. }));
     let by_mob = blame(s, dim, source).is_some_and(|b| s.mob(b).is_some());
     let blocks = if by_mob && !s.rules.mob_griefing { Default::default() } else { blasted(s, dim, pos, power) };
