@@ -690,53 +690,17 @@ fn target(s: &Server, id: EntityId, fluids: bool) -> Option<(Dim, BlockPos, usiz
     let (dim, eye, look) = (p.body.dim, p.body.eye(), p.body.look());
     let w = s.world(dim);
     let reach = if p.creative() { 5.0 } else { 4.5 };
-    // walk from block border to block border
-    let mut q = crate::entity::block_pos(eye);
-    let mut face = opposite(DOWN);
-    let mut t = 0.0;
-    while t <= reach {
-        let st = w.get(q);
-        let i = info(st);
-        if fluids && i.fluid != 0 && i.fluid_source() || is(st, block::POWDER_SNOW) {
-            return Some((dim, q, face));
+    let solid = crate::physics::raycast(w, eye, look.map(|c| c * reach));
+    if fluids {
+        // cells on the way; a source counts as a full block
+        let end = solid.map_or(reach, |(_, _, at)| crate::entity::distance(eye, at));
+        let steps = (end * 20.0) as i32;
+        let cells = (0..=steps).map(|i| crate::entity::block_pos(std::array::from_fn(|a| eye[a] + look[a] * i as f64 / 20.0)));
+        if let Some(q) = cells.into_iter().find(|q| info(w.get(*q)).fluid_source()) {
+            return Some((dim, q, UP));
         }
-        if !is_air(st) && i.outline != 0 {
-            let o = [eye[0] - q.0 as f64, eye[1] - q.1 as f64, eye[2] - q.2 as f64];
-            let hit = gourd_data::shape(i.outline).iter().filter_map(|b| crossing(o, look, b)).min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((d, f)) = hit
-                && d <= reach
-            {
-                return Some((dim, q, f));
-            }
-        }
-        let borders = [(q.1, look[1], eye[1], DOWN), (q.2, look[2], eye[2], NORTH), (q.0, look[0], eye[0], WEST)];
-        let next = borders.iter().map(|(b, v, e, f)| {
-            let edge = if *v > 0.0 { b + 1 } else { *b } as f64;
-            (if v.abs() < 1e-9 { f64::INFINITY } else { (edge - e) / v }, if *v > 0.0 { f + 1 } else { *f })
-        });
-        let (d, f) = next.min_by(|a, b| a.0.total_cmp(&b.0))?;
-        (t, q, face) = (d, offset(q, f), opposite(f));
     }
-    None
-}
-/// Where a ray enters a box: distance and face.
-fn crossing(o: [f64; 3], v: [f64; 3], b: &gourd_data::Aabb) -> Option<(f64, usize)> {
-    let (mut from, mut to, mut face) = (0.0, f64::INFINITY, UP);
-    for (a, neg) in [(1, DOWN), (2, NORTH), (0, WEST)] {
-        if v[a].abs() < 1e-9 {
-            if o[a] < b.min[a] || o[a] > b.max[a] {
-                return None;
-            }
-            continue;
-        }
-        let (near, far) = if v[a] > 0.0 { (b.min[a], b.max[a]) } else { (b.max[a], b.min[a]) };
-        let (n, f) = ((near - o[a]) / v[a], (far - o[a]) / v[a]);
-        if n > from {
-            (from, face) = (n, if v[a] > 0.0 { neg } else { neg + 1 });
-        }
-        to = f64::min(to, f);
-    }
-    (from <= to).then_some((from, face))
+    solid.map(|(q, face, _)| (dim, q, face))
 }
 
 /// Items that act where the player looks. True if the click is used up.

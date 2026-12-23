@@ -145,21 +145,20 @@ pub fn grow(s: &mut Server, dim: Dim, p: BlockPos, sapling: State) -> bool {
         block::AZALEA | block::FLOWERING_AZALEA => "azalea",
         _ => gourd_data::block_of(sapling).name.trim_end_matches("_sapling"),
     };
-    let mut wide = false;
+    let wide = big.is_some() && matches!(kind, "dark_oak" | "pale_oak" | "spruce" | "jungle");
+    let base = big.filter(|_| wide).unwrap_or(p);
+    let feet: Vec<BlockPos> = if wide { [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(x, z)| add(base, *x, 0, *z)).collect() } else { vec![base] };
+    // the saplings make room without being "broken"
+    let before: Vec<State> = feet.iter().map(|f| s.block(dim, *f)).collect();
+    for (f, old) in feet.iter().zip(&before) {
+        s.world_mut(dim).set_raw(*f, fluid_of(*old));
+    }
+    let w = s.world(dim);
     let tree = match (kind, big) {
-        ("dark_oak" | "pale_oak", Some(c)) => {
-            wide = true;
-            dark_oak(w, kind, c)
-        }
+        ("dark_oak" | "pale_oak", Some(c)) => dark_oak(w, kind, c),
         ("dark_oak" | "pale_oak", None) => None,
-        ("spruce", Some(c)) => {
-            wide = true;
-            mega_spruce(w, c)
-        }
-        ("jungle", Some(c)) => {
-            wide = true;
-            mega_jungle(w, c)
-        }
+        ("spruce", Some(c)) => mega_spruce(w, c),
+        ("jungle", Some(c)) => mega_jungle(w, c),
         ("spruce", _) => spruce(w, p),
         ("oak", _) if roll(10) == 0 => fancy_oak(w, p),
         ("oak", _) => round(w, kind, p, between(4, 6)),
@@ -173,17 +172,15 @@ pub fn grow(s: &mut Server, dim: Dim, p: BlockPos, sapling: State) -> bool {
         // a sapling from a data pack or an update: some tree is better than none
         _ => round(w, kind, p, between(4, 6)),
     };
-    let Some(tree) = tree else { return false };
-    let mut blocks = tree.place();
-    let base = big.filter(|_| wide).unwrap_or(p);
-    let feet: Vec<BlockPos> = if wide { [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(x, z)| add(base, *x, 0, *z)).collect() } else { vec![base] };
-    // the saplings go without being "broken", then the ground turns to dirt
+    let Some(mut blocks) = tree.map(Canvas::place) else {
+        for (f, old) in feet.iter().zip(before) {
+            s.world_mut(dim).set_raw(*f, old);
+        }
+        return false;
+    };
     for f in &feet {
-        let under = fluid_of(s.block(dim, *f));
-        s.world_mut(dim).set_raw(*f, under);
         let below = offset(*f, DOWN);
-        let ground = s.block(dim, below);
-        if tagged!(ground, "dirt") && !tagged!(ground, "cannot_replace_below_tree_trunk") && !tagged!(ground, "mud") && kind != "mangrove" {
+        if !tagged!(s.block(dim, below), "cannot_replace_below_tree_trunk") && kind != "mangrove" {
             blocks.push((below, if kind == "azalea" { state::ROOTED_DIRT } else { state::DIRT }));
         }
     }

@@ -52,39 +52,31 @@ pub fn drop_stalactite(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     }
 }
 
-enum End {
-    Land,
-    Drop,
-}
-
+/// Moves the falling blocks. The oldest go first, so that the next ones land on top of them.
 pub fn tick(s: &mut Server) {
     for dim in Dim::ALL {
-        let w = s.world_mut(dim);
-        let mut done = vec![];
-        let mut entities = std::mem::take(&mut w.entities);
-        for (id, e) in &mut entities {
+        let mut ids: Vec<EntityId> = s.world(dim).entities.values().filter(|e| matches!(e.kind, Kind::Falling(_))).map(|e| e.body.id).collect();
+        ids.sort_unstable();
+        for id in ids {
+            let w = s.world_mut(dim);
+            let Some(mut e) = w.entities.remove(&id) else { continue };
             let Kind::Falling(f) = &mut e.kind else { continue };
             f.age += 1;
+            let (state, age) = (f.state, f.age);
             let b = &mut e.body;
             b.vel[1] -= 0.04;
             move_body(w, b, 0.0);
             b.vel = b.vel.map(|v| v * 0.98);
-            let p = block_pos(b.pos);
-            let in_water = matches!(family(f.state), Family::ConcretePowder) && info(w.get(p)).fluid_kind() == 1;
-            if b.on_ground || in_water {
-                done.push((*id, p, End::Land));
-            } else if f.age > 600 || f.age > 100 && !w.in_height(p.1) {
-                done.push((*id, p, End::Drop));
-            }
-        }
-        w.entities = entities;
-        for (id, p, end) in done {
-            let Some(e) = s.world_mut(dim).entities.get_mut(&id) else { continue };
-            e.removed = true;
-            let (Kind::Falling(f), fell) = (e.kind.clone(), e.body.fall_distance) else { continue };
-            match end {
-                End::Land => land(s, dim, p, f, fell),
-                End::Drop => crate::loot::drop_block(s, dim, p, f.state),
+            let (p, fell) = (block_pos(b.pos), b.fall_distance);
+            let landed = b.on_ground || family(state) == Family::ConcretePowder && info(w.get(p)).fluid_kind() == 1;
+            let lost = age > 600 || age > 100 && !w.in_height(p.1);
+            e.removed |= landed || lost;
+            let f = f.clone();
+            w.entities.insert(id, e);
+            if landed {
+                land(s, dim, p, f, fell);
+            } else if lost {
+                crate::loot::drop_block(s, dim, p, state);
             }
         }
     }

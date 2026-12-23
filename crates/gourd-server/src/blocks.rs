@@ -11,6 +11,8 @@ pub mod place;
 pub mod rails;
 pub mod shape;
 pub mod signs;
+#[cfg(test)]
+mod tests;
 
 pub mod trees;
 pub mod usage;
@@ -352,7 +354,7 @@ pub fn melt(s: &mut Server, dim: Dim, p: BlockPos) {
 
 /// Picks random blocks in the chunks around players and lets them grow, spread, melt...
 fn random_ticks(s: &mut Server, dim: Dim) {
-    let (now, range) = (s.game_time, s.config.simulation_distance as i32);
+    let range = s.config.simulation_distance as i32;
     let mut near: Vec<ChunkPos> = vec![];
     for p in s.players.values().filter(|p| p.body.dim == dim) {
         let (cx, cz) = p.body.chunk();
@@ -363,10 +365,14 @@ fn random_ticks(s: &mut Server, dim: Dim) {
     }
     near.sort_unstable();
     near.dedup();
+    tick_chunks(s, dim, &near);
+}
+fn tick_chunks(s: &mut Server, dim: Dim, near: &[ChunkPos]) {
+    let now = s.game_time;
     let World { chunks, updates, .. } = s.world_mut(dim);
     let mut picked = vec![];
     let mut seed: u64 = rand::random::<u64>() | 1;
-    for c in near {
+    for &c in near {
         let Some(chunk) = chunks.get(&c) else { continue };
         let (used, counts) = updates.random.entry(c).or_insert_with(|| (now, count_random_blocks(chunk)));
         *used = now;
@@ -479,6 +485,15 @@ fn oxidize(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     {
         replace_kind(s, dim, p, st, next);
     }
+}
+/// Someone stands at `pos`, after falling `fell` blocks: farmland gets trampled, redstone ore glows.
+pub fn stepped_on(s: &mut Server, dim: Dim, pos: crate::entity::Vec3, fell: f64) {
+    let p = crate::entity::block_pos([pos[0], pos[1] - 0.2, pos[2]]);
+    let st = s.block(dim, p);
+    if fell > 0.5 {
+        grow::trample(s, dim, p, fell);
+    }
+    usage::light_ore(s, dim, p, st);
 }
 /// Swaps a block for a related one, keeping its properties and block entity.
 pub fn replace_kind(s: &mut Server, dim: Dim, p: BlockPos, old: State, to: u16) {

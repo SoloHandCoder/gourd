@@ -98,14 +98,16 @@ fn connect(s: &mut Server, dim: Dim, p: BlockPos, st: State, first: bool) {
     for e in me.ends {
         let w = s.world(dim);
         let Some(r) = Rail::at(w, e).map(|r| r.clean(w)) else { continue };
-        if r.leads_to(p) || r.ends.len() >= 2 {
+        if !r.leads_to(p) && r.ends.len() >= 2 {
             continue;
         }
         let toward = SIDES.map(|f| {
             let c = offset(r.pos, f);
             (c.0, c.2) == (p.0, p.2) || r.leads_to(c)
         });
-        let shape = shape_for(w, r.pos, curves(r.state), toward, false, "north_south");
+        // straight rails with neighbours on both axes prefer east-west
+        let old = if toward[1] || toward[3] { "east_west" } else { "north_south" };
+        let shape = shape_for(w, r.pos, curves(r.state), toward, false, old);
         s.set_block(dim, r.pos, with(r.state, "shape", shape));
     }
 }

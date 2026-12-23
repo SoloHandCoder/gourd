@@ -154,6 +154,10 @@ impl Server {
         }
         (p.body.pos, p.body.yaw, p.body.pitch, p.body.head_yaw) = (to, yaw, pitch.clamp(-90.0, 90.0), yaw);
         p.body.on_ground = on_ground;
+        if on_ground {
+            let (dim, fell) = (p.body.dim, p.body.fall_distance + (from[1] - to[1]).max(0.0));
+            crate::blocks::stepped_on(self, dim, to, fell);
+        }
         crate::survival::moved(self, id, from, to, on_ground);
         Ok(())
     }
