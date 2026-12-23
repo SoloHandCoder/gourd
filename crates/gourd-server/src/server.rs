@@ -24,6 +24,7 @@ pub struct Server {
     pub game_time: u64,
     pub day_time: u64,
     pub spawn: BlockPos,
+    pub weather: crate::weather::Weather,
     pub generator: Arc<dyn Generator>,
     pub storage: Arc<dyn Storage>,
     pub commands: crate::commands::Commands,
@@ -74,6 +75,7 @@ impl Server {
             game_time: 0,
             day_time: 1000,
             spawn: generator.spawn(),
+            weather: Default::default(),
             generator,
             storage,
             commands: Default::default(),
@@ -138,6 +140,7 @@ impl Server {
         self.tick += 1;
         self.game_time += 1;
         self.tick_time();
+        crate::weather::tick(self);
         crate::blocks::tick(self);
         crate::fluids::tick(self);
         crate::redstone::tick(self);

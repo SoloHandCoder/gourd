@@ -16,6 +16,9 @@ pub fn spawn_mob(_s: &mut Server, _dim: Dim, _pos: Vec3, _kind: u16) -> Option<E
 /// A mob reached 0 health: death animation, loot, experience, removal. Called by `survival::hurt`.
 pub fn died(_s: &mut Server, _id: EntityId, _cause: crate::survival::Cause) {}
 
+/// A mob was hurt and survived: anger, fleeing... Called by `survival::hurt`.
+pub fn on_hurt(_s: &mut Server, _id: EntityId, _cause: crate::survival::Cause) {}
+
 pub fn tick(_s: &mut Server) {}
 /// Right click on an entity.
 pub fn interact(_s: &mut Server, _player: EntityId, _target: EntityId, _hand: i32) {}
