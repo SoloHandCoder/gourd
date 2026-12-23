@@ -435,6 +435,15 @@ fn lids(s: &mut Server, id: EntityId, opened: bool) {
     let watching = open.filter(|m| m.lifts_lid && m.dim == dim && m.lids().contains(&positions[0])).count() as i32;
     let count = if opened { watching } else { watching - 1 };
     let moved = opened && count == 1 || !opened && count == 0;
+    if moved {
+        crate::devices::vibration::emit(
+            s,
+            dim,
+            if opened { gourd_data::game_event::CONTAINER_OPEN } else { gourd_data::game_event::CONTAINER_CLOSE },
+            center(positions[0]),
+            Some(id),
+        );
+    }
     for (i, pos) in positions.iter().enumerate() {
         let state = s.block(dim, *pos);
         let b = gourd_data::block_of(state);

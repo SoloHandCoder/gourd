@@ -84,7 +84,7 @@ fn kind(class: &str) -> Kind {
         "TrappedChestBlock" => Kind::TrappedChest,
         "LecternBlock" => Kind::Lectern,
         "LightningRodBlock" => Kind::LightningRod,
-        "SculkSensorBlock" | "CalibratedSculkSensorBlock" => Kind::Sculk,
+        "SculkSensorBlock" | "CalibratedSculkSensorBlock" | "SculkShriekerBlock" | "SculkCatalystBlock" => Kind::Sculk,
         "RedstoneLampBlock" => Kind::Lamp,
         "DoorBlock" | "CopperDoorBlock" => Kind::Door,
         "TrapDoorBlock" | "CopperTrapDoorBlock" => Kind::Trapdoor,
@@ -262,7 +262,8 @@ pub fn analog(w: &World, p: BlockPos, s: State, side: usize) -> u8 {
         "LecternBlock" if prop_on(s, "has_book") => be.map_or(0, crate::containers::lectern_output),
         "LecternBlock" => 0,
         "ShelfBlock" if side == opposite(facts(s).facing as usize) => (filled(0) | filled(1) << 1 | filled(2) << 2) as i32,
-        "ShelfBlock" | "CreakingHeartBlock" | "DetectorRailBlock" | "SculkSensorBlock" | "CalibratedSculkSensorBlock" => 0,
+        "ShelfBlock" | "CreakingHeartBlock" | "DetectorRailBlock" => 0,
+        "SculkSensorBlock" | "CalibratedSculkSensorBlock" => crate::devices::sculk::output(be.map(|b| &b.nbt), s) as i32,
         "CrafterBlock" => {
             let off = match be.and_then(|b| b.nbt.get("disabled_slots")) {
                 Some(gourd_protocol::Nbt::IntArray(a)) => a.len() as i32,

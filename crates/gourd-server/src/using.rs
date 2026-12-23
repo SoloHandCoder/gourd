@@ -192,6 +192,15 @@ fn finish(s: &mut Server, id: EntityId, hand: i32) {
     if let (Some(sound), Some(b)) = (named_sound(&eat["sound"]), s.body(id)) {
         s.sound(b.dim, b.pos, sound, 7, 0.5, crate::survival::pitch(), Some(id));
     }
+    if let Some((dim, pos)) = s.body(id).map(|b| (b.dim, b.pos)) {
+        crate::devices::vibration::emit(
+            s,
+            dim,
+            if food.is_object() { gourd_data::game_event::EAT } else { gourd_data::game_event::DRINK },
+            pos,
+            Some(id),
+        );
+    }
     effects::apply_list(s, id, &eat["on_consume_effects"]);
     if component(&i, "potion_contents").is_object() {
         for e in effects::potion_contents(&i).1 {

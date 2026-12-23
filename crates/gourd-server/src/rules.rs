@@ -74,6 +74,7 @@ rules! {
     spawn_mobs: bool = true,
     spawn_monsters: bool = true,
     spawn_phantoms: bool = true,
+    spawn_wardens: bool = true,
     spread_vines: bool = true,
     tnt_explodes: bool = true,
     water_source_conversion: bool = true,

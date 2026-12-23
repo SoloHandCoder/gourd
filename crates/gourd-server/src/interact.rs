@@ -111,6 +111,7 @@ impl Server {
             self.set_block(dim, pos, shape::fluid_of(state));
         }
         self.level_event(dim, pos, 2001, state as i32, Some(id));
+        crate::devices::vibration::emit_on(self, dim, gourd_data::game_event::BLOCK_DESTROY, crate::blocks::center(pos), Some(id), state);
         true
     }
 
@@ -130,14 +131,18 @@ impl Server {
         }
         let p = &self.players[&id];
         let holds = (0..2).any(|h| !p.inventory.slots[p.inventory.hand_slot(h)].is_empty());
+        let before = self.block(dim, pos);
         let done = !(p.sneaking && holds) && usage::use_on(self, id, hand, dim, pos, face, cursor)
             || usage::item_on_block(self, id, hand, dim, pos, face)
+            || crate::devices::use_entity_item(self, id, hand, pos, face)
             || crate::mobs::use_item_on_block(self, id, hand, pos, face)
             || self.place_block(id, hand, pos, face, cursor)
             || crate::using::use_on(self, id, hand, pos, face, cursor);
         if !done {
             self.resend(id, pos);
             self.resend(id, target);
+        } else if self.block(dim, pos) != before {
+            crate::devices::vibration::emit(self, dim, gourd_data::game_event::BLOCK_CHANGE, crate::blocks::center(pos), Some(id));
         }
     }
 
@@ -172,6 +177,7 @@ impl Server {
         usage::put(self, dim, pos, state);
         usage::placed(self, id, dim, pos, state);
         crate::devices::placed(self, dim, pos, &item);
+        crate::devices::vibration::emit_on(self, dim, gourd_data::game_event::BLOCK_PLACE, crate::blocks::center(pos), Some(id), state);
         true
     }
 
@@ -196,11 +202,14 @@ impl Server {
             crate::survival::use_item(self, id, hand);
         }
     }
-    pub fn interact_entity(&mut self, id: EntityId, target: EntityId, hand: i32) {
+    /// `height` is where the target was clicked, above its feet.
+    pub fn interact_entity(&mut self, id: EntityId, target: EntityId, hand: i32, height: f64) {
         let (Some(p), Some(t)) = (self.players.get(&id), self.body(target)) else { return };
         if crate::entity::distance(p.body.eye(), t.pos) <= REACH + 2.0 && self.allowed(Event::InteractEntity { player: id, target, cancelled: false })
         {
-            crate::mobs::interact(self, id, target, hand);
+            if !crate::devices::interact(self, id, target, hand, height) {
+                crate::mobs::interact(self, id, target, hand);
+            }
         }
     }
 }

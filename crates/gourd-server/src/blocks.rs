@@ -93,6 +93,7 @@ impl Server {
                 }
             }
             block_changed(self, dim, p, old, state);
+            crate::devices::switched(self, dim, p, old, state);
         }
         old
     }
@@ -109,6 +110,7 @@ impl Server {
             crate::loot::drop_block(self, dim, p, s);
         }
         self.set_block(dim, p, fluid_of(s));
+        crate::devices::vibration::emit_on(self, dim, gourd_data::game_event::BLOCK_DESTROY, center(p), None, s);
     }
     /// Asks for `scheduled_tick` in `delay` ticks, unless one is already waiting for this block.
     pub fn schedule_tick(&mut self, dim: Dim, p: BlockPos, delay: u64) {

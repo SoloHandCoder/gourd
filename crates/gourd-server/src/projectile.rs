@@ -122,6 +122,7 @@ pub fn spawn(s: &mut Server, kind: u16, dim: Dim, pos: Vec3, vel: Vec3, mut p: P
         b.living.fire = 2000;
         b.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 0, true);
     }
+    crate::devices::vibration::emit(s, dim, gourd_data::game_event::PROJECTILE_SHOOT, pos, p.owner);
     s.spawn(b, Kind::Projectile(Box::new(p)))
 }
 /// Turns a projectile along its flight, `share` of the way.
@@ -162,11 +163,16 @@ fn ray_box(from: Vec3, dir: Vec3, b: &Aabb) -> Option<f64> {
 /// First living entity (or other projectile target) on a path.
 pub fn first_hit(s: &Server, dim: Dim, from: Vec3, step: Vec3, skip: impl Fn(EntityId) -> bool) -> Option<(f64, EntityId)> {
     let players = s.players.values().filter(|p| !p.dead && p.gamemode != crate::player::GameMode::Spectator).map(|p| &p.body);
-    let others = s.world(dim).entities.values().filter(|e| !e.removed && matches!(e.kind, Kind::Mob(_))).map(|e| &e.body);
+    let others = s
+        .world(dim)
+        .entities
+        .values()
+        .filter(|e| !e.removed && (matches!(e.kind, Kind::Mob(_)) || crate::devices::hanging::breakable(&e.kind)))
+        .map(|e| &e.body);
     let mut best: Option<(f64, EntityId)> = None;
     let len = distance(step, [0.0; 3]);
     for b in players.chain(others) {
-        if b.dim != dim || distance(b.pos, from) > len + b.ty().height + b.ty().width + 1.0 || skip(b.id) {
+        if b.dim != dim || distance(b.pos, from) > len + b.ty().height + b.ty().width + 3.0 || skip(b.id) {
             continue;
         }
         let a = body_box(b);
@@ -409,6 +415,7 @@ fn hit_block(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, at: Blo
     let (kind, vel) = (b.kind, b.vel);
     let out = crate::blocks::FACES[face];
     crate::redstone::projectile_hit(s, dim, at, face, point, id);
+    crate::devices::projectile_hit(s, dim, at, face, id, p);
     let Some(b) = s.body_mut(id) else { return false };
     if is_arrow(kind) {
         let len = distance(vel, [0.0; 3]).max(1e-9);

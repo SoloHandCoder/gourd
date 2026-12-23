@@ -205,6 +205,9 @@ pub fn heal(s: &mut Server, target: EntityId, amount: f32) {
 /// The one way to hurt any living entity, player or mob: fires `Event::Damage`, applies armour, invulnerability time,
 /// effects, sounds and death. Returns whether damage was dealt.
 pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool {
+    if let Some(done) = crate::devices::hurt(s, target, amount, cause) {
+        return done;
+    }
     let Some(old) = health(s, target).filter(|h| *h > 0.0) else { return false };
     let unstoppable = cause.is("bypasses_invulnerability");
     let b = s.body(target).expect("living entities have a body");
@@ -294,6 +297,9 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
         }
     }
     let dead = left <= 0.0 && !totem(s, target, cause);
+    if fresh && let Some((dim, pos)) = s.body(target).map(|b| (b.dim, b.pos)) {
+        crate::devices::vibration::emit(s, dim, gourd_data::game_event::ENTITY_DAMAGE, pos, cause.attacker.or(Some(target)));
+    }
     if fresh && !cause.is("no_hurt_sound") {
         cry(s, target, dead, cause);
     }
@@ -439,9 +445,11 @@ fn totem(s: &mut Server, id: EntityId, cause: Cause) -> bool {
 fn die(s: &mut Server, id: EntityId, cause: Cause) {
     let b = s.body(id).unwrap();
     let recent = b.living.last_attacker.filter(|(_, age)| b.age - age < 100).map(|a| a.0);
+    let (dim, pos) = (b.dim, b.pos);
     let cause = Cause { attacker: cause.attacker.or(recent.filter(|_| !s.players.contains_key(&id))), ..cause };
     let message = death_message(s, id, cause, recent);
     s.fire(&mut Event::Death { entity: id, killer: cause.attacker.or(recent) });
+    crate::devices::vibration::emit(s, dim, gourd_data::game_event::ENTITY_DIE, pos, cause.attacker.or(Some(id)));
     let rules = s.rules.clone();
     let Some(p) = s.players.get_mut(&id) else {
         if is_living(s, id) {

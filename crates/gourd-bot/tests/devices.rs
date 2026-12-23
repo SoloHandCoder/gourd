@@ -1,7 +1,7 @@
 //! Beacons, jukeboxes, crafters and other blocks that act by themselves. The tests tick the server, so time runs as fast as it can.
 use gourd_bot::{Bot, TestServer};
 use gourd_data::packet::{play_c2s as c2s, play_s2c as s2c};
-use gourd_data::{State, block_by_name, component, effect, item::*, menu, prop, prop_on, with};
+use gourd_data::{State, block_by_name, component, effect, entity, item::*, menu, prop, prop_on, with};
 use gourd_protocol::{ItemStack, Nbt, Packet, Reader, compound};
 use gourd_server::components::ItemExt;
 use gourd_server::entity::Kind;
@@ -80,6 +80,30 @@ impl Rig {
     }
     fn nbt(&self, p: BlockPos, key: &str) -> Option<Nbt> {
         devices::entity(&self.s, W, p)?.nbt.get(key).cloned()
+    }
+    /// Entities of a kind.
+    fn all(&self, kind: u16) -> Vec<i32> {
+        let mut v: Vec<i32> = self.s.world(W).entities.values().filter(|e| !e.removed && e.body.kind == kind).map(|e| e.body.id).collect();
+        v.sort();
+        v
+    }
+    fn use_on(&mut self, entity: i32, height: f64) {
+        self.bot.send(Packet::new(c2s::INTERACT).varint(entity).varint(0).lp_vec3([0.0, height, 0.0]).bool(false));
+        self.settle();
+    }
+    fn attack(&mut self, entity: i32) {
+        self.bot.send(Packet::new(c2s::ATTACK).varint(entity));
+        self.settle();
+    }
+    fn shown(&self, frame: i32) -> (u16, u8) {
+        let Kind::Hanging(h) = &self.s.world(W).entities[&frame].kind else { panic!("no frame") };
+        (h.item.id, h.rotation)
+    }
+    /// Writes the entities to vanilla data and reads them back.
+    fn reload(&mut self) {
+        let list = self.s.unload_entities(W, (0, 0));
+        self.s.load_entities(W, (0, 0), list);
+        self.settle();
     }
     fn drops(&self) -> Vec<ItemStack> {
         let all = self.s.world(W).entities.values().filter(|e| !e.removed);
@@ -412,4 +436,222 @@ fn brushing() {
     assert_eq!(r.held().damage(), 1);
     let found = r.s.players[&r.id()].inventory.slots.iter().filter(|i| !i.is_empty()).count() - 1 + r.drops().len();
     assert_eq!(found, 1, "on the ground or already picked up");
+}
+
+#[test]
+fn item_frames() {
+    let mut r = Rig::new("survival");
+    r.set(AT, "stone", &[]);
+    r.hold(ItemStack::new(ITEM_FRAME, 2));
+    r.click(AT, 2);
+    r.click(AT, 2);
+    assert_eq!(r.held().count, 1, "only one fits");
+    let frame = r.all(entity::ITEM_FRAME)[0];
+    let spawn = r.log.iter().find(|p| p.0 == s2c::ADD_ENTITY && Reader::new(&p.1).varint().unwrap() == frame).unwrap();
+    let mut k = Reader::new(&spawn.1);
+    let _ = (k.varint(), k.u64(), k.u64(), k.varint());
+    assert_eq!([k.f64().unwrap(), k.f64().unwrap(), k.f64().unwrap()], [2.0, -60.0, 1.0]);
+    // a comparator behind the block sees how far the item is turned
+    r.set((2, -60, 3), "comparator", &[("facing", "north")]);
+    r.hold(ItemStack::new(DIAMOND, 3));
+    r.use_on(frame, 0.3);
+    assert_eq!((r.shown(frame), r.held().count), ((DIAMOND, 0), 2));
+    r.use_on(frame, 0.3);
+    r.use_on(frame, 0.3);
+    r.ticks(5);
+    assert_eq!((r.shown(frame), r.nbt((2, -60, 3), "OutputSignal")), ((DIAMOND, 2), Some(Nbt::Int(3))));
+    r.reload();
+    let frame = r.all(entity::ITEM_FRAME)[0];
+    assert_eq!(r.shown(frame), (DIAMOND, 2));
+    r.attack(frame);
+    assert_eq!((r.shown(frame).0, r.drops().len()), (0, 1));
+    // without its block it falls off
+    r.set(AT, "air", &[]);
+    r.ticks(101);
+    assert!(r.all(entity::ITEM_FRAME).is_empty());
+    assert!(r.drops().iter().any(|i| i.id == ITEM_FRAME));
+}
+
+#[test]
+fn paintings() {
+    let mut r = Rig::new("survival");
+    for x in 1..=2 {
+        for y in -60..=-59 {
+            r.set((x, y, 3), "stone", &[]);
+        }
+    }
+    r.hold(ItemStack::new(PAINTING, 1));
+    r.click((1, -60, 3), 2);
+    let painting = r.all(entity::PAINTING)[0];
+    let area = r.s.body(painting).unwrap().block.unwrap().1;
+    assert!(area.min[0] >= 1.0 && area.max[0] <= 3.0 && area.min[1] >= -60.0 && area.max[1] <= -58.0, "{area:?}");
+    r.reload();
+    let painting = r.all(entity::PAINTING)[0];
+    assert_eq!(r.s.body(painting).unwrap().block.unwrap().1, area);
+    r.attack(painting);
+    assert!(r.all(entity::PAINTING).is_empty());
+    assert!(r.drops().iter().any(|i| i.id == PAINTING));
+}
+
+#[test]
+fn armor_stand() {
+    let mut r = Rig::new("survival");
+    r.hold(ItemStack::new(ARMOR_STAND, 1));
+    r.click((2, -61, 2), 1);
+    let stand = r.all(entity::ARMOR_STAND)[0];
+    assert!(r.held().is_empty());
+    r.hold(ItemStack::new(DIAMOND_HELMET, 1));
+    r.use_on(stand, 1.0);
+    assert_eq!(r.s.body(stand).unwrap().equipment[5].id, DIAMOND_HELMET);
+    assert!(r.held().is_empty());
+    r.use_on(stand, 1.7);
+    assert_eq!(r.held().id, DIAMOND_HELMET);
+    r.use_on(stand, 1.0);
+    r.ticks(40);
+    r.reload();
+    let stand = r.all(entity::ARMOR_STAND)[0];
+    assert_eq!(r.s.body(stand).unwrap().equipment[5].id, DIAMOND_HELMET);
+    // two quick hits
+    r.attack(stand);
+    assert_eq!(r.all(entity::ARMOR_STAND).len(), 1);
+    r.ticks(10);
+    r.bot.send(Packet::new(c2s::ATTACK).varint(stand));
+    r.attack(stand);
+    assert!(r.all(entity::ARMOR_STAND).is_empty());
+    let mut dropped: Vec<u16> = r.drops().iter().map(|i| i.id).collect();
+    dropped.sort();
+    let mut expected = [ARMOR_STAND, DIAMOND_HELMET];
+    expected.sort();
+    assert_eq!(dropped, expected);
+}
+
+#[test]
+fn leads() {
+    let mut r = Rig::new("survival");
+    let me = r.id();
+    let cow = gourd_server::mobs::spawn_mob(&mut r.s, W, [3.5, -60.0, 1.5], entity::COW).unwrap();
+    r.settle();
+    r.hold(ItemStack::new(LEAD, 1));
+    r.use_on(cow, 0.5);
+    let holder = |r: &Rig, id: i32| r.s.body(id).and_then(|b| b.leash).map(|l| l.holder);
+    assert_eq!((holder(&r, cow), r.held().count), (Some(me), 0));
+    let link = [cow.to_be_bytes(), me.to_be_bytes()].concat();
+    assert!(r.log.iter().any(|p| p.0 == s2c::SET_ENTITY_LINK && p.1 == link));
+    r.set(AT, "oak_fence", &[]);
+    r.click(AT, 1);
+    let knot = r.all(entity::LEASH_KNOT)[0];
+    assert_eq!(holder(&r, cow), Some(knot));
+    // the knot isn't saved, but comes back
+    r.reload();
+    r.ticks(3);
+    let (cow, knot) = (r.all(entity::COW)[0], r.all(entity::LEASH_KNOT)[0]);
+    assert_eq!(holder(&r, cow), Some(knot));
+    // the animal can't leave
+    r.s.body_mut(cow).unwrap().pos = [2.5, -60.0, 11.5];
+    r.ticks(60);
+    assert!(holder(&r, cow).is_some() && r.s.body(cow).unwrap().pos[2] < 10.5);
+    r.set(AT, "air", &[]);
+    r.ticks(102);
+    assert!(holder(&r, cow).is_none() && r.all(entity::LEASH_KNOT).is_empty());
+    assert!(r.drops().iter().any(|i| i.id == LEAD));
+}
+
+#[test]
+fn sculk_sensors() {
+    let mut r = Rig::new("survival");
+    let at = (6, -60, 2);
+    r.set(at, "sculk_sensor", &[]);
+    r.set((7, -60, 2), "redstone_lamp", &[]);
+    r.set((6, -60, 3), "comparator", &[("facing", "north")]);
+    r.ticks(5);
+    let phase = |r: &Rig| prop(r.at(at), "sculk_sensor_phase").unwrap().to_owned();
+    assert_eq!(phase(&r), "inactive");
+    r.hold(ItemStack::new(STONE, 2));
+    r.click((2, -61, 2), 1);
+    r.ticks(8);
+    assert_eq!((phase(&r).as_str(), r.nbt(at, "last_vibration_frequency")), ("active", Some(Nbt::Int(13))));
+    assert!(prop_on(r.at((7, -60, 2)), "lit"));
+    assert_eq!(r.nbt((6, -60, 3), "OutputSignal"), Some(Nbt::Int(13)));
+    r.ticks(45);
+    assert_eq!(phase(&r), "inactive");
+    assert!(!prop_on(r.at((7, -60, 2)), "lit"));
+    // wool in between swallows it
+    for y in -60..=-57 {
+        for z in -3..=7 {
+            r.set((4, y, z), "white_wool", &[]);
+        }
+    }
+    r.ticks(60);
+    r.click((2, -60, 2), 1);
+    r.ticks(8);
+    assert_eq!(phase(&r), "inactive");
+}
+
+#[test]
+fn sculk_shrieker() {
+    let mut r = Rig::new("survival");
+    let me = r.id();
+    r.set(AT, "sculk_shrieker", &[("can_summon", "true")]);
+    r.set((3, -60, 2), "sculk_sensor", &[]);
+    r.set((2, -60, 4), "stone", &[]);
+    let wake = |r: &mut Rig| {
+        r.ticks(230);
+        r.hold(ItemStack::new(FLINT_AND_STEEL, 1));
+        r.hold(ItemStack::new(STONE, 1));
+        r.click((2, -60, 4), 1);
+        r.set((2, -59, 4), "air", &[]);
+        r.ticks(10);
+    };
+    wake(&mut r);
+    assert!(prop_on(r.at(AT), "shrieking"));
+    assert_eq!(r.s.players[&me].warnings.level, 1);
+    r.ticks(95);
+    assert!(!prop_on(r.at(AT), "shrieking"));
+    assert!(gourd_server::effects::has(&r.s.players[&me].body, effect::DARKNESS));
+    for _ in 0..3 {
+        wake(&mut r);
+    }
+    assert_eq!(r.s.players[&me].warnings.level, 4);
+    r.ticks(95);
+    assert_eq!(r.all(entity::WARDEN).len(), 1);
+}
+
+#[test]
+fn sculk_spreads() {
+    let mut r = Rig::new("creative");
+    let me = r.id();
+    r.set(AT, "sculk_catalyst", &[]);
+    for _ in 0..4 {
+        let cow = gourd_server::mobs::spawn_mob(&mut r.s, W, [4.5, -60.0, 2.5], entity::COW).unwrap();
+        r.s.mob_mut(cow).unwrap().max = 1000.0;
+        gourd_server::survival::hurt(&mut r.s, cow, 5000.0, gourd_server::survival::Cause::by(gourd_data::damage_type::PLAYER_ATTACK, me));
+    }
+    assert!(prop_on(r.at(AT), "bloom"));
+    assert!(r.all(entity::EXPERIENCE_ORB).is_empty());
+    r.ticks(1);
+    assert!(!r.nbt(AT, "cursors").unwrap().as_list().is_empty());
+    r.ticks(400);
+    let near = |r: &Rig, name| {
+        let all = (-4..=12).flat_map(|x| (-6..=10).flat_map(move |z| (-62..=-59).map(move |y| (x, y, z))));
+        all.filter(|p| gourd_data::block_of(r.at(*p)).name == name).count()
+    };
+    assert!(near(&r, "sculk") >= 3, "{} sculk, {} veins", near(&r, "sculk"), near(&r, "sculk_vein"));
+    assert!(!prop_on(r.at(AT), "bloom"));
+}
+
+#[test]
+fn projectiles_hit_blocks() {
+    let mut r = Rig::new("survival");
+    r.set(AT, "decorated_pot", &[]);
+    r.set((4, -60, 2), "campfire", &[("lit", "false")]);
+    for (x, flame) in [(2.5, false), (4.5, true)] {
+        let arrow = gourd_server::combat::shoot(&mut r.s, None, entity::ARROW, W, [x, -58.0, 2.5], [0.0, -1.0, 0.0], 2.0).unwrap();
+        if let Kind::Projectile(p) = &mut r.s.entity_mut(arrow).unwrap().kind {
+            p.flame = flame;
+        }
+    }
+    r.ticks(10);
+    assert!(prop_on(r.at((4, -60, 2)), "lit"));
+    assert_eq!(r.at(AT), 0);
+    assert_eq!(r.drops().iter().filter(|i| i.id == BRICK).map(|i| i.count).sum::<i32>(), 4);
 }

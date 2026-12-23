@@ -18,6 +18,7 @@ mod wire;
 pub use crate::combat::prime_tnt;
 pub use piston::{Moving, boxes as moving_boxes};
 pub use sensors::{projectile_hit, sky_darken};
+pub use signal::{opposite, signal as power_from};
 
 use crate::blocks::{center, offset};
 use crate::entity::EntityId;
@@ -25,7 +26,7 @@ use crate::server::Server;
 use crate::world::World;
 use gourd_data::{Block, State, block, block_of, flag, id_of, info, prop, prop_int, prop_on, sound, with};
 use gourd_world::{BlockPos, Dim};
-use signal::{DOWN, Kind, UP, facts, opposite, powered};
+use signal::{DOWN, Kind, UP, facts, powered};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Redstone's own data of a world, in `World::redstone`.
@@ -144,6 +145,7 @@ fn run_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {
         Kind::Dispenser => dispense::dispense(s, dim, p, st),
         Kind::Crafter => crate::devices::crafter::craft(s, dim, p, st),
         Kind::Lectern => unturn(s, dim, p, st),
+        Kind::Sculk => return crate::devices::sculk::scheduled(s, dim, p, st),
         _ => return false,
     }
     true
@@ -288,10 +290,11 @@ fn quiet(s: &mut Server, dim: Dim, p: BlockPos, new: State) {
         crate::light::block_changed(s, dim, p, old, new);
         placed(s, dim, p, new, false);
         shapes(s, dim, p, old, new);
+        crate::devices::switched(s, dim, p, old, new);
     }
 }
 /// A tick for the block at `p`; components with a lower priority value go first when several are due.
-fn schedule(s: &mut Server, dim: Dim, p: BlockPos, delay: u64, priority: i8) {
+pub(crate) fn schedule(s: &mut Server, dim: Dim, p: BlockPos, delay: u64, priority: i8) {
     let now = s.game_time;
     if waiting(s, dim, p) {
         return;
@@ -674,6 +677,7 @@ fn instrument(w: &World, p: BlockPos) -> &'static str {
 fn play_note(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if is_head_instrument(prop(st, "instrument").unwrap_or("")) || info(s.block(dim, offset(p, UP))).is(flag::AIR) {
         block_event(s, dim, p, 0, 0);
+        crate::devices::vibration::emit(s, dim, gourd_data::game_event::NOTE_BLOCK_PLAY, center(p), None);
     }
 }
 fn note_sound(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {

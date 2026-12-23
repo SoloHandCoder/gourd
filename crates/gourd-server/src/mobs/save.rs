@@ -61,6 +61,7 @@ fn save(e: &Entity) -> Option<Nbt> {
     let lasting = match &e.kind {
         Kind::Mob(m) => m.dying == 0,
         Kind::Item(_) | Kind::Xp { .. } | Kind::Vehicle(_) => true,
+        Kind::Hanging(_) => b.kind != e::LEASH_KNOT,
         _ => b.nbt.get("id").is_some(),
     };
     if e.removed || !lasting {
@@ -87,6 +88,7 @@ fn save(e: &Entity) -> Option<Nbt> {
             n.set("Age", b.age.min(6000) as i16);
         }
         Kind::Mob(m) => save_mob(b, m, &mut n),
+        Kind::Hanging(h) => h.save(b.kind, &mut n),
         _ => {}
     }
     Some(n)
@@ -230,6 +232,9 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
         v.offers = o.as_list().iter().filter_map(Offer::from_nbt).collect();
     }
     looks::resize(b, m);
+    if b.kind == e::ARMOR_STAND {
+        crate::devices::stand::load(b);
+    }
     m.health = n.f64("Health").map_or(m.max, |h| (h as f32).min(m.max));
 }
 
@@ -271,6 +276,7 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
             b.meta.set(md::EXPERIENCE_ORB_DATA_VALUE, |p| p.varint(value));
             Kind::Xp { value, count: n.i64("Count").unwrap_or(1).max(1) as i32 }
         }
+        k if crate::devices::hanging::is_hanging(k) => Kind::Hanging(Box::new(crate::devices::hanging::Hanging::load(&mut b, n))),
         k if vehicle::is_vehicle(k) => Kind::Vehicle(Vehicle::default()),
         k => match Mob::new(k) {
             Some(mut m) => {
@@ -289,6 +295,7 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
         },
     };
     let id = s.spawn(b, kind);
+    crate::devices::leash::loaded(s, dim, id);
     // passengers are entities of their own from now on, except those we can't make
     let (mut riders, mut unknown) = (vec![], vec![]);
     for p in n.get("Passengers").map_or(&[][..], Nbt::as_list) {

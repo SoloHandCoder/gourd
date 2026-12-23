@@ -4,18 +4,27 @@ pub mod beacon;
 mod campfire;
 mod conduit;
 pub mod crafter;
+pub mod hanging;
 pub mod jukebox;
+pub mod leash;
+pub mod sculk;
+pub mod stand;
 mod storage;
 pub mod tools;
+pub mod vibration;
 
 pub use campfire::cook;
 pub use storage::{bookshelf, copy_all, copy_to_item, crack, picked, placed, pot, shatter, shelf, sherds, with_item_state};
 
 use crate::blocks::center;
-use crate::entity::{EntityId, Vec3};
+use crate::entity::{Body, EntityId, Kind, Vec3, distance};
+use crate::events::Event;
+use crate::player::{GameMode, Player};
+use crate::projectile::Projectile;
 use crate::server::Server;
+use crate::survival::Cause;
 use gourd_data::packet::play_s2c as s2c;
-use gourd_data::{State, block_entity as be, block_of, flag, info};
+use gourd_data::{State, block_entity as be, block_of, entity as e, flag, game_event as g, id_of, in_tag, info, prop_on, sound, with};
 use gourd_protocol::{ItemStack, Packet};
 use gourd_world::{BlockEntity, BlockPos, ChunkPos, Dim};
 use std::collections::{HashMap, HashSet};
@@ -28,6 +37,17 @@ pub struct Data {
     /// Conduits that work.
     active: HashSet<BlockPos>,
     brushed: HashMap<BlockPos, tools::Brushed>,
+    /// Item frames, paintings and knots.
+    hanging: hanging::Index,
+    /// Entities on a lead.
+    tied: HashSet<EntityId>,
+    /// Armour stands and the tick they were hit.
+    struck: HashMap<EntityId, u64>,
+    ears: vibration::Ears,
+    /// Wardens and whom they are angry at.
+    wardens: HashMap<EntityId, HashMap<EntityId, i32>>,
+    /// Sculk catalysts with the charges they spread.
+    catalysts: HashMap<BlockPos, Vec<sculk::Cursor>>,
 }
 
 fn ticks(kind: u16) -> bool {
@@ -49,6 +69,9 @@ pub fn show(s: &mut Server, dim: Dim, p: BlockPos) {
 
 /// Starts ticking a block entity, if its kind does.
 pub fn watch(s: &mut Server, dim: Dim, p: BlockPos) {
+    if entity(s, dim, p).is_some_and(|b| sculk::listens(b.kind)) {
+        return sculk::wake(s, dim, p);
+    }
     if entity(s, dim, p).is_some_and(|b| ticks(b.kind)) {
         let list = s.world_mut(dim).devices.ticking.entry((p.0 >> 4, p.2 >> 4)).or_default();
         if !list.contains(&p) {
@@ -59,18 +82,28 @@ pub fn watch(s: &mut Server, dim: Dim, p: BlockPos) {
 pub fn chunk_loaded(s: &mut Server, dim: Dim, pos: ChunkPos) {
     let w = s.world_mut(dim);
     let Some(c) = w.chunks.get(&pos) else { return };
-    let found: Vec<BlockPos> = c.block_entities.iter().filter(|(_, b)| ticks(b.kind)).map(|(p, _)| *p).collect();
+    let of = |f: fn(u16) -> bool| c.block_entities.iter().filter(|(_, b)| f(b.kind)).map(|(p, _)| *p).collect::<Vec<_>>();
+    let (found, sculk) = (of(ticks), of(sculk::listens));
     if !found.is_empty() {
         w.devices.ticking.insert(pos, found);
     }
+    sculk.into_iter().for_each(|p| sculk::wake(s, dim, p));
 }
 
 pub fn tick(s: &mut Server) {
     if s.tick.is_multiple_of(20) {
         tools::check_compasses(s);
     }
+    s.players.values_mut().for_each(|p| p.warnings.tick());
+    let now = s.tick;
     for dim in Dim::ALL {
         tools::settle_dust(s, dim);
+        hanging::tick(s, dim);
+        leash::tick(s, dim);
+        sculk::tick(s, dim);
+        vibration::tick(s, dim);
+        sculk::wardens(s, dim);
+        s.world_mut(dim).devices.struck.retain(|_, t| now - *t <= 5);
         let w = s.world_mut(dim);
         let chunks = &w.chunks;
         w.devices.ticking.retain(|c, list| {
@@ -142,7 +175,109 @@ pub fn may_take(kind: crate::containers::Kind, room: bool) -> bool {
     !matches!(kind, Kind::Jukebox | Kind::Bookshelf) || room
 }
 
+/// An entity is about to appear.
+pub fn spawned(s: &mut Server, b: &Body) {
+    if let Some((at, _)) = b.block {
+        hanging::appeared(s, b.dim, at, b.id);
+    }
+    if b.kind == e::WARDEN {
+        vibration::listen(s, b.dim, b.id, 16.0, "warden_can_listen");
+        s.world_mut(b.dim).devices.wardens.insert(b.id, HashMap::new());
+    }
+}
+/// Right click on a block with something that becomes an entity, or with a lead.
+pub fn use_entity_item(s: &mut Server, id: EntityId, hand: i32, p: BlockPos, face: usize) -> bool {
+    hanging::place(s, id, hand, p, face) || stand::place(s, id, hand, p, face) || leash::use_on(s, id, hand, p)
+}
+/// Right click on an entity, `height` above its feet. True if it was handled here.
+pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32, height: f64) -> bool {
+    let able = |p: &Player| !p.dead && p.gamemode != GameMode::Spectator && (0..2).contains(&hand);
+    let same = s.players.get(&player).is_some_and(|p| able(p) && s.entity(target).is_some_and(|t| t.body.dim == p.body.dim && !t.removed));
+    same && (hanging::interact(s, player, target, hand)
+        || stand::interact(s, player, target, hand, height)
+        || leash::interact(s, player, target, hand))
+}
+/// Damage to things that break instead of dying. `None` for everything else.
+pub fn hurt(s: &mut Server, id: EntityId, amount: f32, cause: Cause) -> Option<bool> {
+    let b = &s.entity(id)?.body;
+    let hangs = b.block.is_some();
+    if !hangs && b.kind != e::ARMOR_STAND {
+        return None;
+    }
+    let mut e = Event::Damage { target: id, source: cause.attacker, amount, cancelled: false };
+    s.fire(&mut e);
+    if matches!(e, Event::Damage { cancelled: true, .. }) {
+        return Some(false);
+    }
+    Some(if hangs { hanging::hurt(s, id, cause) } else { stand::hurt(s, id, cause) })
+}
+/// The middle mouse button on an entity.
+pub fn pick_entity(s: &mut Server, id: EntityId, target: EntityId) {
+    let (Some(p), Some(t)) = (s.players.get(&id), s.entity(target)) else { return };
+    if p.body.dim != t.body.dim || distance(p.body.eye(), t.body.pos) > 8.0 {
+        return;
+    }
+    let name = t.body.ty().name;
+    let i = match &t.kind {
+        Kind::Hanging(h) => hanging::picked(t.body.kind, h),
+        _ => id_of("item", &format!("{name}_spawn_egg")).or(id_of("item", name)).map_or(ItemStack::EMPTY, |i| ItemStack::new(i, 1)),
+    };
+    if !i.is_empty() {
+        crate::blocks::usage::give_picked(s, id, i);
+    }
+}
+/// The state of a block changed: doors, buttons and the like can be heard.
+pub fn switched(s: &mut Server, dim: Dim, p: BlockPos, old: State, new: State) {
+    if info(old).block != info(new).block || s.world(dim).devices.ears.is_empty() {
+        return;
+    }
+    let (class, on) = (block_of(new).class, |k| (prop_on(old, k) != prop_on(new, k)).then(|| prop_on(new, k)));
+    let clicks = ["Lever", "Button", "PressurePlate", "TripWireHook"].iter().any(|c| class.contains(c));
+    let event = match (on("open").filter(|_| class != "BarrelBlock"), on("powered").filter(|_| clicks)) {
+        (Some(true), _) => g::BLOCK_OPEN,
+        (Some(false), _) => g::BLOCK_CLOSE,
+        (_, Some(true)) => g::BLOCK_ACTIVATE,
+        (_, Some(false)) => g::BLOCK_DEACTIVATE,
+        _ => return,
+    };
+    vibration::emit(s, dim, event, center(p), None);
+}
+/// A projectile hit a block.
+pub fn projectile_hit(s: &mut Server, dim: Dim, p: BlockPos, face: usize, id: EntityId, shot: &Projectile) {
+    let Some(b) = s.body(id) else { return };
+    let (kind, st, pos) = (b.kind, s.block(dim, p), b.pos);
+    let fast = b.vel.iter().map(|v| v * v).sum::<f64>() > 0.36;
+    vibration::emit_on(s, dim, g::PROJECTILE_LAND, pos, shot.owner, st);
+    let breaks = in_tag("entity_type", "impact_projectiles", kind) && s.rules.projectiles_can_break_blocks;
+    let flame = shot.flame || matches!(kind, e::SMALL_FIREBALL | e::FIREBALL);
+    match block_of(st).class {
+        "DecoratedPotBlock" if breaks => storage::shatter(s, dim, p),
+        "ChorusFlowerBlock" if breaks => s.destroy_block(dim, p, true),
+        "PointedDripstoneBlock" if breaks && kind == e::TRIDENT && fast => s.destroy_block(dim, p, true),
+        "AmethystBlock" | "BuddingAmethystBlock" | "AmethystClusterBlock" => {
+            s.block_sound(dim, p, sound::BLOCK_AMETHYST_BLOCK_HIT, 1.0, 0.5 + rand::random::<f32>() * 1.2, None);
+            s.block_sound(dim, p, sound::BLOCK_AMETHYST_BLOCK_CHIME, 1.0, 0.5 + rand::random::<f32>() * 1.2, None);
+        }
+        "BellBlock" if face > 1 => {
+            block_event(s, dim, p, 1, face as u8);
+            s.block_sound(dim, p, sound::BLOCK_BELL_USE, 2.0, 1.0, None);
+            vibration::emit(s, dim, g::BLOCK_CHANGE, center(p), shot.owner);
+        }
+        "CampfireBlock" | "CandleBlock" if flame && !prop_on(st, "lit") && !prop_on(st, "waterlogged") => {
+            s.set_block(dim, p, with(st, "lit", "true"));
+        }
+        _ => {}
+    }
+}
+
 // ---- helpers ----
+
+fn block_particles(s: &Server, dim: Dim, st: State, at: Vec3, spread: Vec3, speed: f32, count: i32) {
+    let what = Packet::raw().varint(gourd_data::particle::BLOCK as i32).varint(st as i32).buf;
+    let k = Packet::new(s2c::LEVEL_PARTICLES).bytes(&what).bool(false).bool(false).f64(at[0]).f64(at[1]).f64(at[2]);
+    let k = spread.into_iter().map(|c| c as f32).chain([speed; 3]).fold(k, |k, v| k.f32(v));
+    s.broadcast_near(dim, at, 32.0, k.varint(count).varint(0), None);
+}
 
 pub(crate) fn particles(s: &Server, dim: Dim, kind: u16, at: Vec3, spread: Vec3, speed: f32, count: i32) {
     let k = Packet::new(s2c::LEVEL_PARTICLES).varint(kind as i32).bool(false).bool(false).f64(at[0]).f64(at[1]).f64(at[2]);

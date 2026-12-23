@@ -96,6 +96,10 @@ impl Server {
                 let pos = r.pos()?;
                 crate::blocks::usage::pick_block(self, id, pos);
             }
+            c2s::PICK_ITEM_FROM_ENTITY => {
+                let target = r.varint()?;
+                crate::devices::pick_entity(self, id, target);
+            }
             c2s::SET_CARRIED_ITEM => {
                 let s = r.u16()?;
                 ensure!(s < 9, "bad hotbar slot");
@@ -128,7 +132,8 @@ impl Server {
             }
             c2s::INTERACT => {
                 let (target, hand) = (r.varint()?, r.varint()?);
-                self.interact_entity(id, target, hand);
+                let height = r.lp_vec3()?[1];
+                self.interact_entity(id, target, hand, height);
             }
             c2s::ATTACK => {
                 let target = r.varint()?;

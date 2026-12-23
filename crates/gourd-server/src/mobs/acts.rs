@@ -454,7 +454,9 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
             _ if small => base * 5 / 2,
             _ => base,
         };
-        drop_xp(s, dim, pos, amount);
+        if !crate::devices::sculk::feed(s, dim, pos, amount) {
+            drop_xp(s, dim, pos, amount);
+        }
     }
 }
 

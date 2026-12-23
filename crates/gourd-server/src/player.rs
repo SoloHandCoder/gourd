@@ -71,6 +71,8 @@ pub struct Player {
     pub digging: Option<(gourd_world::BlockPos, u64)>,
     /// Latency in milliseconds.
     pub ping: i32,
+    /// How close the warden is, see `devices/sculk.rs`.
+    pub warnings: crate::devices::sculk::Warnings,
     /// What was last read or written, see `playerdata.rs`.
     pub saved: gourd_protocol::Nbt,
 
@@ -173,6 +175,7 @@ impl Server {
             dead: false,
             digging: None,
             ping: 0,
+            warnings: Default::default(),
             saved: gourd_protocol::Nbt::Compound(vec![]),
             view_distance: self.config.view_distance,
             chunks: HashSet::new(),

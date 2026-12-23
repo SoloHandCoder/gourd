@@ -306,6 +306,11 @@ impl Brain<'_> {
     // ---- goals
 
     fn think(&mut self) {
+        if let Some(l) = self.b.leash.filter(|_| self.m.ai.panic == 0 && self.m.target.is_none())
+            && distance(l.at, self.b.pos) > 2.5
+        {
+            return self.walk_to(l.at, 1.0);
+        }
         let current = self.m.ai.goal;
         if self.each(RETHINK) || current.is_some_and(|g| !self.wants(self.def.goals[g], true)) {
             let next = (0..self.def.goals.len()).find(|&i| self.wants(self.def.goals[i], current == Some(i)));

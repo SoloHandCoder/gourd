@@ -30,6 +30,9 @@ pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
     if distance(eye, closest) > attribute(&p.body, attr::ENTITY_INTERACTION_RANGE) + if p.creative() { 5.0 } else { 3.0 } {
         return;
     }
+    if crate::devices::hurt(s, target, 1.0, Cause::by(damage_type::PLAYER_ATTACK, attacker)).is_some() {
+        return;
+    }
     if deflect(s, attacker, target) || !crate::survival::is_living(s, target) {
         return;
     }
@@ -209,6 +212,7 @@ pub fn prime_tnt(s: &mut Server, dim: Dim, pos: BlockPos, fuse: i32, owner: Opti
     b.meta.set(metadata::PRIMED_TNT_DATA_FUSE_ID, |m| m.varint(fuse));
     b.meta.set(metadata::PRIMED_TNT_DATA_BLOCK_STATE_ID, |m| m.varint(state::TNT as i32));
     s.sound(dim, at, sound::ENTITY_TNT_PRIMED, 4, 1.0, 1.0, None);
+    crate::devices::vibration::emit(s, dim, gourd_data::game_event::PRIME_FUSE, at, owner);
     s.spawn(b, Kind::Tnt { fuse, owner })
 }
 
@@ -264,6 +268,7 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
     let blocks = if by_mob && !s.rules.mob_griefing { Default::default() } else { blasted(s, dim, pos, power) };
     let cause = Cause { kind: damage, attacker: blame(s, dim, source), direct: source };
     push_entities(s, dim, pos, power as f64, source, Some(cause), 1.0);
+    crate::devices::vibration::emit(s, dim, gourd_data::game_event::EXPLODE, pos, cause.attacker);
 
     let mut drops: Vec<(BlockPos, ItemStack)> = vec![];
     for &p in &blocks {
@@ -382,6 +387,9 @@ fn push_entities(s: &mut Server, dim: Dim, pos: Vec3, power: f64, source: Option
     for (id, impact, push) in list {
         if let Some(cause) = cause {
             let damage = (impact * impact + impact) / 2.0 * 7.0 * reach + 1.0;
+            if crate::devices::hurt(s, id, damage as f32, cause).is_some() {
+                continue;
+            }
             if crate::survival::is_living(s, id) {
                 hurt(s, id, damage as f32, cause);
             } else if let Some(e) = s.world_mut(dim).entities.get_mut(&id)
@@ -394,7 +402,7 @@ fn push_entities(s: &mut Server, dim: Dim, pos: Vec3, power: f64, source: Option
         if s.players.get(&id).is_some_and(|p| p.flying || p.dead) {
             continue;
         }
-        if let Some(b) = s.body_mut(id) {
+        if let Some(b) = s.body_mut(id).filter(|b| b.block.is_none()) {
             (0..3).for_each(|i| b.vel[i] += push[i]);
             b.push = true;
         }
