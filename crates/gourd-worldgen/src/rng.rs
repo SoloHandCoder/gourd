@@ -78,6 +78,8 @@ impl Rng {
         let (a, b) = (self.long(), self.long());
         self.set_seed((x as i64).wrapping_mul(a) ^ (z as i64).wrapping_mul(b) ^ seed);
     }
+    /// Seeds for picking the chunk of a structure in its grid cell.
+    #[allow(dead_code)]
     pub fn set_region_seed(&mut self, seed: i64, x: i32, z: i32, salt: i32) {
         let s = (x as i64).wrapping_mul(341873128712).wrapping_add((z as i64).wrapping_mul(132897987541));
         self.set_seed(s.wrapping_add(seed).wrapping_add(salt as i64));
