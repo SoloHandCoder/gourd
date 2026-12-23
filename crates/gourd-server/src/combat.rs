@@ -191,6 +191,9 @@ pub fn tick(s: &mut Server) {
             e.body = b;
         }
     }
+    if !s.rules.tnt_explodes {
+        return;
+    }
     for (id, dim, pos) in bangs {
         explode(s, dim, pos, 4.0, false, Some(id));
     }
@@ -253,7 +256,8 @@ fn blame(s: &Server, dim: Dim, source: Option<EntityId>) -> Option<EntityId> {
 /// [`explode`] with another damage type, e.g. for beds in the nether.
 pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, source: Option<EntityId>, damage: u16) {
     let tnt = source.and_then(|i| s.world(dim).entities.get(&i)).is_some_and(|e| matches!(e.kind, Kind::Tnt { .. }));
-    let blocks = blasted(s, dim, pos, power);
+    let by_mob = blame(s, dim, source).is_some_and(|b| s.mob(b).is_some());
+    let blocks = if by_mob && !s.rules.mob_griefing { Default::default() } else { blasted(s, dim, pos, power) };
     let cause = Cause { kind: damage, attacker: blame(s, dim, source), direct: source };
     push_entities(s, dim, pos, power as f64, source, Some(cause), 1.0);
 

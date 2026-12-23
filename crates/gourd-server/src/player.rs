@@ -44,6 +44,8 @@ pub struct Player {
     pub flying: bool,
     pub sneaking: bool,
     pub sprinting: bool,
+    /// Movement keys: 1 forward, 2 back, 4 left, 8 right, 16 jump, 32 sneak, 64 sprint.
+    pub input: u8,
     pub inventory: Inventory,
     /// Open container, see `containers.rs`.
     pub menu: Option<crate::containers::Menu>,
@@ -52,6 +54,8 @@ pub struct Player {
     pub ender_chest: Vec<ItemStack>,
     /// Decides what enchanting tables offer; changes with every enchantment.
     pub enchant_seed: i32,
+    /// Trade with a villager, see `mobs/trade.rs`.
+    pub trade: Option<crate::mobs::trade::Session>,
     /// Health, hunger, experience, effects: see `survival.rs`.
     pub vitals: crate::survival::Vitals,
     /// On the death screen.
@@ -144,11 +148,13 @@ impl Server {
             flying: false,
             sneaking: false,
             sprinting: false,
+            input: 0,
             inventory: Inventory::default(),
             menu: None,
             sync: Default::default(),
             ender_chest: vec![ItemStack::EMPTY; 27],
             enchant_seed: rand::random(),
+            trade: None,
             vitals: Default::default(),
             dead: false,
             digging: None,
@@ -243,6 +249,8 @@ impl Server {
             return;
         }
         crate::containers::close(self, id);
+        crate::mobs::trade::close(self, id);
+        crate::mobs::dismount(self, id);
         let name = self.players[&id].profile.name.clone();
         let mut e = Event::Quit { player: id, message: Some(Text::translate("multiplayer.player.left", [name.clone().into()]).color("yellow")) };
         self.fire(&mut e);
@@ -272,6 +280,12 @@ impl Server {
 
     /// Moves a player within its dimension. Movement packets are ignored until the client confirms.
     pub fn teleport(&mut self, id: EntityId, pos: Vec3, yaw: f32, pitch: f32) {
+        let Some(p) = self.players.get_mut(&id) else { return };
+        if let Some(v) = p.body.vehicle.take()
+            && let Some(v) = self.body_mut(v)
+        {
+            v.passengers.retain(|p| *p != id);
+        }
         let Some(p) = self.players.get_mut(&id) else { return };
         let t = p.next_teleport;
         p.next_teleport += 1;
