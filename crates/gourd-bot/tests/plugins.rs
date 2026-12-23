@@ -77,6 +77,12 @@ impl Folder {
                 s.players.get_mut(&player).unwrap().op_level = 4;
                 s.resend_commands();
             });
+            native(s, "boom", |s, _| {
+                let dim = gourd_world::Dim::Overworld;
+                gourd_server::combat::explode(s, dim, [8.0, -59.0, 8.0], 9.0, false, None);
+                let there = s.block(dim, (8, -61, 8)) != state::AIR;
+                s.broadcast_message(gourd_protocol::Text::plain(format!("still there {there}")));
+            });
             native(s, "unop", |s, player| s.players.get_mut(&player).unwrap().op_level = 0);
             native(s, "hurt", |s, player| {
                 let mut e = Event::Damage { target: player, source: None, amount: 3.0, cancelled: false };
@@ -544,13 +550,17 @@ fn survival_through_a_plugin() {
     let s = f.start();
     let mut a = Bot::join(s.addr, "Alice").unwrap();
     a.command("t survive");
-    let mut wanted = vec!["survive ok", "explosion 2", "explosion 9", "arrow hit false", "pickup dirt", "pickup diamond"];
+    let mut wanted = vec!["survive ok", "explosion 2", "arrow hit false", "pickup dirt", "pickup diamond"];
     while !wanted.is_empty() {
         let line = a.wait_for(|id, d| (id == s2c::SYSTEM_CHAT).then(|| String::from_utf8_lossy(d).into_owned()));
         let line = line.unwrap_or_else(|e| panic!("{e}, missing {wanted:?}"));
         assert!(!line.contains("FAILED"), "{line}");
         wanted.retain(|w| !line.contains(w));
     }
+    // one that isn't the plugin's own can be cancelled
+    a.command("boom");
+    say(&mut a, "explosion 9");
+    say(&mut a, "still there true");
     a.command("t die");
     say(&mut a, "death of Alice");
     a.send(Packet::new(c2s::CLIENT_COMMAND).varint(0));

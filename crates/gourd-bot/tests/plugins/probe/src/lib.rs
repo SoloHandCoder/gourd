@@ -313,8 +313,7 @@ fn main(server: &mut Setup) {
         w.drop_item(p, "dirt").ok_or("drop")?;
         w.drop_item(p, "diamond").ok_or("drop")?;
         w.explode((30.0, -59.0, 30.0), 2.0);
-        w.explode((40.0, -59.0, 40.0), 9.0);
-        check("explosion", w.block((30, -61, 30)).is_air() && !w.block((40, -61, 40)).is_air())?;
+        check("explosion", w.block((30, -61, 30)).is_air())?;
         w.shoot("arrow", (10.5, -55.0, 10.5), (0.0, -1.0, 0.0), 2.0, Some(p.into())).ok_or("arrow")?;
         ctx.reply("survive ok");
         Ok(())
