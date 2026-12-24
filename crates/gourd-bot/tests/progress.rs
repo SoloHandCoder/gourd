@@ -354,7 +354,7 @@ fn deeds_among_mobs() {
 
     let cows = [spawn(&mut r, e::COW, 1.0), spawn(&mut r, e::COW, 1.5)];
     r.hold(ItemStack::new(item::WHEAT, 2));
-    cows.iter().for_each(|c| r.s.interact_entity(me, *c, 0));
+    cows.iter().for_each(|c| r.s.interact_entity(me, *c, 0, 0.5));
     for _ in 0..400 {
         if !r.done("husbandry/breed_an_animal") {
             r.s.tick();
@@ -366,7 +366,7 @@ fn deeds_among_mobs() {
     let wolf = spawn(&mut r, e::WOLF, 1.0);
     for _ in 0..200 {
         r.hold(ItemStack::new(item::BONE, 1));
-        r.s.interact_entity(me, wolf, 0);
+        r.s.interact_entity(me, wolf, 0, 0.5);
         if r.done("husbandry/tame_an_animal") {
             break;
         }

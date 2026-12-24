@@ -113,6 +113,7 @@ pub fn lightning(s: &mut Server, dim: Dim, pos: Vec3) -> Vec<EntityId> {
     s.spawn(Body::new(entity::LIGHTNING_BOLT, dim, pos), Kind::Other);
     s.sound(dim, pos, sound::ENTITY_LIGHTNING_BOLT_THUNDER, 3, 10000.0, 0.8 + rand::random::<f32>() * 0.2, None);
     s.sound(dim, pos, sound::ENTITY_LIGHTNING_BOLT_IMPACT, 3, 2.0, 0.5 + rand::random::<f32>() * 0.2, None);
+    crate::devices::vibration::emit(s, dim, gourd_data::game_event::LIGHTNING_STRIKE, pos, None);
     let p = crate::entity::block_pos(pos);
     if s.difficulty() >= 2 && s.block(dim, p) == 0 && info(s.block(dim, (p.0, p.1 - 1, p.2))).face_sturdy(1) {
         s.set_block(dim, p, state::FIRE);

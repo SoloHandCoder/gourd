@@ -21,6 +21,10 @@ enum Shape {
     Nbt,
     /// Packed long on the wire, int array on disk.
     Pos,
+    /// Int array on disk.
+    Uuid,
+    /// Player profile: whole or in parts, and a skin of its own.
+    Profile,
     /// Registry entry by id.
     Reg(&'static str),
     /// Registry entry by id + 1; 0 would be an inline definition, which is not supported.
@@ -70,6 +74,8 @@ const COLORS: Shape = Enum(&[
     "red",
     "black",
 ]);
+/// One byte, so the same as a bool on the wire.
+const SKIN_MODEL: Shape = Enum(&["wide", "slim"]);
 const ENCHANTMENTS: Shape = Map(&Reg("enchantment"), &VarInt);
 static EFFECT_DETAILS: [Field; 6] = [
     Field("amplifier", VarInt, Num(0)),
@@ -97,6 +103,12 @@ static MODIFIER: [Field; 6] = [
     Field("slot", Enum(&["any", "mainhand", "offhand", "hand", "feet", "legs", "chest", "head", "armor", "body", "saddle"]), Num(0)),
     Field("display", Dispatch(&[("default", &[]), ("hidden", &[]), ("override", &[Field("value", Nbt, Error)])]), Num(0)),
 ];
+
+const PROPERTIES: Shape = List(&Record(&[Field("name", Str, Error), Field("value", Str, Error), Field("signature", Str, Absent)]));
+static PROFILE: [Field; 3] = [Field("id", Uuid, Error), Field("name", Str, Error), Field("properties", PROPERTIES, EmptyList)];
+static PARTIAL_PROFILE: [Field; 3] = [Field("name", Str, Absent), Field("id", Uuid, Absent), Field("properties", PROPERTIES, EmptyList)];
+static SKIN: [Field; 4] =
+    [Field("texture", Str, Absent), Field("cape", Str, Absent), Field("elytra", Str, Absent), Field("model", SKIN_MODEL, Absent)];
 
 static SHAPES: &[(&str, Shape)] = &[
     ("custom_data", Nbt),
@@ -187,6 +199,22 @@ static SHAPES: &[(&str, Shape)] = &[
         Record(&[Field("back", Item, Absent), Field("left", Item, Absent), Field("right", Item, Absent), Field("front", Item, Absent)]),
     ),
     ("container", Slots),
+    ("profile", Profile),
+    (
+        "bees",
+        List(&Record(&[
+            Field("entity_data", Typed("entity_type"), Error),
+            Field("ticks_in_hive", VarInt, Error),
+            Field("min_ticks_in_hive", VarInt, Error),
+        ])),
+    ),
+    ("lock", Nbt),
+    ("container_loot", Nbt),
+    ("debug_stick_state", Nbt),
+    ("recipes", Nbt),
+    ("painting/variant", Holder("painting_variant")),
+    ("cushion/color", COLORS),
+    ("waxed", Unit),
     ("block_state", Map(&Str, &Str)),
 ];
 
@@ -234,6 +262,16 @@ fn decode(s: &Shape, r: &mut Reader, depth: usize) -> Result<Nbt> {
         Pos => {
             let (x, y, z) = r.pos()?;
             vec![x, y, z].into()
+        }
+        Uuid => {
+            let id = r.uuid()?.as_u128();
+            (0..4).map(|i| (id >> (96 - i * 32)) as i32).collect::<Vec<_>>().into()
+        }
+        Profile => {
+            let mut out = vec![];
+            decode_fields(if r.bool()? { &PROFILE } else { &PARTIAL_PROFILE }, r, depth, &mut out)?;
+            decode_fields(&SKIN, r, depth, &mut out)?;
+            Nbt::Compound(out)
         }
         Reg(reg) => {
             let id = r.varint()?;
@@ -339,6 +377,18 @@ fn encode(s: &Shape, n: &Nbt, p: Packet, depth: usize) -> Result<Packet> {
             Nbt::IntArray(v) if v.len() == 3 => p.pos((v[0], v[1], v[2])),
             _ => bail!("position expected"),
         },
+        Uuid => match n {
+            Nbt::IntArray(v) if v.len() == 4 => p.uuid(uuid::Uuid::from_u128(v.iter().fold(0, |id, v| id << 32 | *v as u32 as u128))),
+            _ => bail!("uuid expected"),
+        },
+        Profile => {
+            // a bare string is a name
+            let named = n.as_str().map(|s| crate::compound! { "name" => s });
+            let n = named.as_ref().unwrap_or(n);
+            let whole = n.get("id").is_some() && n.get("name").is_some();
+            let p = encode_fields(if whole { &PROFILE } else { &PARTIAL_PROFILE }, n, p.bool(whole), depth)?;
+            encode_fields(&SKIN, n, p, depth)?
+        }
         Reg(r) => p.varint(reg(r)? as i32),
         Holder(r) => p.varint(reg(r)? as i32 + 1),
         Enum(names) => {

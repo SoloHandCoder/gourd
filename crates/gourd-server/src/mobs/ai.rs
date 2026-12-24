@@ -29,6 +29,8 @@ pub struct Ai {
     /// Age at which a slime jumps again.
     hop: u32,
     pub panic: i32,
+    /// Where something outside the goals sends it.
+    pub errand: Option<Vec3>,
     pub(super) look: Option<Focus>,
     look_time: i32,
     silence: i32,
@@ -309,6 +311,14 @@ impl Brain<'_> {
     // ---- goals
 
     fn think(&mut self) {
+        if let Some(l) = self.b.leash.filter(|_| self.m.ai.panic == 0 && self.m.target.is_none())
+            && distance(l.at, self.b.pos) > 2.5
+        {
+            return self.walk_to(l.at, 1.0);
+        }
+        if let Some(to) = self.m.ai.errand.filter(|_| self.m.ai.panic == 0 && self.m.target.is_none() && self.m.love == 0) {
+            return self.walk_to(to, 1.0);
+        }
         let current = self.m.ai.goal;
         if self.each(RETHINK) || current.is_some_and(|g| !self.wants(self.def.goals[g], true)) {
             let next = (0..self.def.goals.len()).find(|&i| self.wants(self.def.goals[i], current == Some(i)));

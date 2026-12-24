@@ -102,6 +102,7 @@ fn read(p: &mut Player, n: &Nbt) {
     p.inventory = read_inventory(n);
     read_slots(n.get("EnderItems"), &mut p.ender_chest);
     p.enchant_seed = n.i64("XpSeed").map_or(p.enchant_seed, |s| s as i32);
+    p.warnings = crate::devices::sculk::Warnings::from_nbt(n.get("warden_spawn_tracker"));
     if let Some(b) = n.get("recipeBook") {
         p.progress.recipes = crate::progress::recipes::RecipeBook::from_nbt(b);
     }
@@ -138,6 +139,7 @@ fn write(p: &Player, n: &mut Nbt) {
     write_inventory(&p.inventory, n);
     n.set("EnderItems", write_slots(&p.ender_chest));
     n.set("XpSeed", p.enchant_seed);
+    n.set("warden_spawn_tracker", p.warnings.to_nbt());
     n.set("recipeBook", p.progress.recipes.to_nbt());
     write_vitals(&p.vitals, n);
     write_living(if p.dead { &fresh } else { &b.living }, n);

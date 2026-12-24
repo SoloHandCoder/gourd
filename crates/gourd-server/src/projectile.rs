@@ -99,6 +99,7 @@ pub fn spawn(s: &mut Server, kind: u16, dim: Dim, pos: Vec3, vel: Vec3, mut p: P
         s.sound(dim, pos, sound::ENTITY_FIREWORK_ROCKET_LAUNCH, 8, 3.0, 1.0, None);
     }
     dress(&mut b, &p);
+    crate::devices::vibration::emit(s, dim, gourd_data::game_event::PROJECTILE_SHOOT, pos, p.owner);
     s.spawn(b, Kind::Projectile(Box::new(p)))
 }
 /// Makes an entity of a projectile's kind that was made from data fly like others; `None` for other kinds.
@@ -201,12 +202,14 @@ fn ray_box(from: Vec3, dir: Vec3, b: &Aabb) -> Option<f64> {
 /// First living entity (or other projectile target) on a path.
 pub fn first_hit(s: &Server, dim: Dim, from: Vec3, step: Vec3, skip: impl Fn(EntityId) -> bool) -> Option<(f64, EntityId)> {
     let players = s.players.values().filter(|p| !p.dead && p.gamemode != crate::player::GameMode::Spectator).map(|p| &p.body);
-    let target = |e: &&crate::entity::Entity| matches!(e.kind, Kind::Mob(_) | Kind::Crystal(_)) && e.body.kind != entity::ENDER_DRAGON;
+    let target = |e: &&crate::entity::Entity| {
+        (matches!(e.kind, Kind::Mob(_) | Kind::Crystal(_)) || crate::devices::hanging::breakable(&e.kind)) && e.body.kind != entity::ENDER_DRAGON
+    };
     let others = s.world(dim).entities.values().filter(|e| !e.removed).filter(target).map(|e| &e.body);
     let mut best: Option<(f64, EntityId)> = None;
     let len = distance(step, [0.0; 3]);
     for b in players.chain(others) {
-        if b.dim != dim || distance(b.pos, from) > len + b.ty().height + b.ty().width + 1.0 || skip(b.id) {
+        if b.dim != dim || distance(b.pos, from) > len + b.ty().height + b.ty().width + 3.0 || skip(b.id) {
             continue;
         }
         let a = body_box(b);
@@ -479,6 +482,7 @@ fn hit_block(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, at: Blo
     let (kind, vel) = (b.kind, b.vel);
     let out = crate::blocks::FACES[face];
     crate::redstone::projectile_hit(s, dim, at, face, point, id);
+    crate::devices::projectile_hit(s, dim, at, face, id, p);
     if let Some(o) = p.owner.filter(|_| gourd_data::block_of(s.block(dim, at)).name == "target") {
         let power = gourd_data::prop(s.block(dim, at), "power").and_then(|p| p.parse().ok()).unwrap_or(0);
         crate::progress::count(s, o, "target_hit", 1);

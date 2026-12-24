@@ -286,6 +286,19 @@ fn sees(s: &Server, id: EntityId, b: &Body) -> bool {
 
 // ---- building one ----
 
+/// Is there a body of a wither below, with this as the place of one of its heads?
+pub fn wants_skull(s: &Server, dim: Dim, at: BlockPos) -> bool {
+    let soul = |p| block_in_tag(s.block(dim, p), "wither_summon_base_blocks");
+    s.difficulty() != 0
+        && at.1 >= dim.min_y() + 2
+        && [(1, 0), (0, 1)].iter().any(|(dx, dz)| {
+            (-1..=1).any(|shift| {
+                let cell = |side: i32, down: i32| (at.0 + dx * (shift + side), at.1 - down, at.2 + dz * (shift + side));
+                let feet_free = [-1, 1].iter().all(|i| super::is_air(s.block(dim, cell(*i, 2))));
+                (-1..=1).all(|i| soul(cell(i, 1))) && soul(cell(0, 2)) && feet_free
+            })
+        })
+}
 /// A wither skeleton skull was put somewhere: maybe it completes a wither. True if one appeared.
 pub fn skull_placed(s: &mut Server, dim: Dim, at: BlockPos) -> bool {
     let is_skull = |s: &Server, p| matches!(info(s.block(dim, p)).block, block::WITHER_SKELETON_SKULL | block::WITHER_SKELETON_WALL_SKULL);

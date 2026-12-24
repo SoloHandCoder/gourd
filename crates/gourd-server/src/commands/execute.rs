@@ -301,7 +301,8 @@ fn related(c: &mut Ctx, out: &mut Vec<Stack>) -> Result<(), Text> {
             Some(Kind::Tnt { owner, .. }) => owner.iter().copied().collect(),
             _ => vec![],
         },
-        _ => vec![], // TODO: leads
+        Some("leasher") => b.leash.map(|l| l.holder).into_iter().collect(),
+        _ => vec![],
     };
     for id in found.into_iter().filter(|id| c.s.body(*id).is_some()) {
         let mut at = c.at.clone();

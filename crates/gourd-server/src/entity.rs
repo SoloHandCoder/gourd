@@ -83,6 +83,10 @@ pub struct Body {
     pub nbt: gourd_protocol::Nbt,
     /// Things like `NoAI` from `nbt`, see [`mark`].
     pub marks: u8,
+    /// Block a hanging entity belongs to, and the box it takes up there. Clients work out the rest from the block.
+    pub block: Option<(BlockPos, gourd_data::Aabb)>,
+    /// Who leads it, see `devices/leash.rs`.
+    pub leash: Option<Leash>,
     /// Set to make clients take over `vel` (knockback, explosions); also sent to the player itself.
     pub push: bool,
     /// Effects, fire, breath...
@@ -106,6 +110,13 @@ struct Sent {
     gear: [ItemStack; 2],
     passengers: Vec<EntityId>,
     riding: bool,
+    holder: EntityId,
+}
+/// The other end of a lead and where that is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leash {
+    pub holder: EntityId,
+    pub at: Vec3,
 }
 
 fn angle(d: f32) -> u8 {
@@ -162,6 +173,8 @@ impl Body {
             attributes: BTreeMap::new(),
             nbt: gourd_protocol::Nbt::Compound(vec![]),
             marks: 0,
+            block: None,
+            leash: None,
             push: false,
             living: Default::default(),
             vehicle: None,
@@ -215,14 +228,15 @@ impl Body {
 
     fn spawn_packets(&self) -> Vec<Bytes> {
         let s = &self.sent;
+        let pos = self.block.map_or(s.pos, |((x, y, z), _)| [x as f64, y as f64, z as f64]);
         let mut out = vec![
             Packet::new(s2c::ADD_ENTITY)
                 .varint(self.id)
                 .uuid(self.uuid)
                 .varint(self.kind as i32)
-                .f64(s.pos[0])
-                .f64(s.pos[1])
-                .f64(s.pos[2])
+                .f64(pos[0])
+                .f64(pos[1])
+                .f64(pos[2])
                 .lp_vec3(self.vel)
                 .u8(s.pitch)
                 .u8(s.yaw)
@@ -249,6 +263,9 @@ impl Body {
         if !s.passengers.is_empty() {
             out.push(self.passengers_packet());
         }
+        if s.holder != 0 {
+            out.push(self.link_packet());
+        }
         out
     }
     /// Item in an equipment slot, 0-7.
@@ -263,13 +280,20 @@ impl Body {
         }
         p.build()
     }
+    fn link_packet(&self) -> Bytes {
+        Packet::new(s2c::SET_ENTITY_LINK).i32(self.id).i32(self.sent.holder).build()
+    }
     fn passengers_packet(&self) -> Bytes {
         Packet::new(s2c::SET_PASSENGERS).varint(self.id).list(self.passengers.iter(), |p, i| p.varint(*i)).build()
     }
 
     /// Has changes that can't wait for the update interval.
     fn urgent(&self) -> bool {
-        self.push || !self.meta.dirty.is_empty() || self.sent.passengers != self.passengers || self.sent.riding != self.vehicle.is_some()
+        self.push
+            || !self.meta.dirty.is_empty()
+            || self.sent.passengers != self.passengers
+            || self.sent.riding != self.vehicle.is_some()
+            || self.sent.holder != self.leash.map_or(0, |l| l.holder)
     }
     /// Packets describing what changed since the last call: (for watchers, also for the player itself).
     fn changes(&mut self) -> (Vec<Bytes>, Vec<Bytes>) {
@@ -278,6 +302,11 @@ impl Body {
         if self.sent.passengers != self.passengers {
             self.sent.passengers = self.passengers.clone();
             own.push(self.passengers_packet());
+        }
+        let holder = self.leash.map_or(0, |l| l.holder);
+        if holder != self.sent.holder {
+            self.sent.holder = holder;
+            out.push(self.link_packet());
         }
         // clients placed a passenger themselves, so tell them exactly where it got off
         let left = self.sent.riding && self.vehicle.is_none();
@@ -398,6 +427,8 @@ pub enum Kind {
     },
     /// Boats and minecarts.
     Vehicle(crate::mobs::Vehicle),
+    /// Item frames, paintings, knots of leads.
+    Hanging(Box<crate::devices::hanging::Hanging>),
     /// Evoker fangs and who cast them.
     Fangs(EntityId),
     Crystal(crate::bosses::crystal::Crystal),
@@ -410,6 +441,7 @@ impl Server {
     /// Adds an entity to its dimension and returns its id.
     pub fn spawn(&mut self, body: Body, kind: Kind) -> EntityId {
         let (id, dim, mob) = (body.id, body.dim, matches!(kind, Kind::Mob(_)));
+        crate::devices::spawned(self, &body);
         self.world_mut(dim).entities.insert(id, Entity { body, kind, removed: false });
         if mob
             && !self.allowed(crate::events::Event::MobSpawn { entity: id, cancelled: false })

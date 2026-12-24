@@ -478,11 +478,16 @@ pub fn tick(s: &mut Server) {
         }
     }
     for (id, map) in &mut s.maps.list {
-        let Some(m) = map else { continue };
-        let old: Vec<EntityId> = m.viewers.iter().filter(|v| v.1.until < now).map(|v| *v.0).collect();
+        let (Some(m), map_no) = (map, *id) else { continue };
+        // who put the map into a frame may still look at it
+        let ended = |(id, v): (&EntityId, &Viewer)| v.until < now || v.carries && !carried.iter().any(|c| c.0 == *id && c.1 == map_no);
+        let old: Vec<EntityId> = m.viewers.iter().filter(|(i, v)| ended((i, v))).map(|v| *v.0).collect();
         for viewer in old {
-            let carried = m.viewers.remove(&viewer).is_some_and(|v| v.carries);
-            if carried {
+            let carries = m.viewers.get_mut(&viewer).is_some_and(|v| std::mem::take(&mut v.carries));
+            if m.viewers.get(&viewer).is_some_and(|v| v.until < now) {
+                m.viewers.remove(&viewer);
+            }
+            if carries {
                 match s.players.get(&viewer) {
                     Some(p) => m.unmark(&p.profile.name),
                     None => forget_players(m, &s.players),

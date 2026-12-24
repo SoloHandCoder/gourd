@@ -18,6 +18,7 @@ mod wire;
 pub use crate::combat::prime_tnt;
 pub use piston::{Moving, boxes as moving_boxes};
 pub use sensors::{projectile_hit, sky_darken};
+pub use signal::{opposite, signal as power_from};
 
 use crate::blocks::{center, offset};
 use crate::entity::EntityId;
@@ -25,7 +26,7 @@ use crate::server::Server;
 use crate::world::World;
 use gourd_data::{Block, State, block, block_of, flag, id_of, info, prop, prop_int, prop_on, sound, with};
 use gourd_world::{BlockPos, Dim};
-use signal::{DOWN, Kind, UP, facts, opposite, powered};
+use signal::{DOWN, Kind, UP, facts, powered};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Redstone's own data of a world, in `World::redstone`.
@@ -143,6 +144,9 @@ fn run_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {
         Kind::Target | Kind::LightningRod => {}
         Kind::Dispenser => dispense::dispense(s, dim, p, st),
         Kind::Command => crate::command_block::run(s, dim, p, st),
+        Kind::Crafter => crate::devices::crafter::craft(s, dim, p, st),
+        Kind::Lectern => unturn(s, dim, p, st),
+        Kind::Sculk => return crate::devices::sculk::scheduled(s, dim, p, st),
         _ => return false,
     }
     true
@@ -211,6 +215,23 @@ pub fn container_changed(s: &mut Server, dim: Dim, p: BlockPos) {
         }
     }
 }
+/// A block without states for it gives more or less power than before.
+pub fn power_changed(s: &mut Server, dim: Dim, p: BlockPos) {
+    let from = info(s.block(dim, p)).block;
+    around(s, dim, p, from, None);
+}
+/// Someone turned a page: a short pulse.
+pub fn page_turned(s: &mut Server, dim: Dim, p: BlockPos) {
+    let st = s.block(dim, p);
+    s.set_block(dim, p, set(st, "powered", true));
+    around(s, dim, offset(p, DOWN), info(st).block, None);
+    schedule(s, dim, p, 2, 0);
+    s.level_event(dim, p, 1043, 0, None);
+}
+fn unturn(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
+    s.set_block(dim, p, set(st, "powered", false));
+    around(s, dim, offset(p, DOWN), info(st).block, None);
+}
 /// How many players have a trapped chest open.
 pub fn chest_viewers(s: &mut Server, dim: Dim, p: BlockPos, viewers: usize) {
     let old = s.world_mut(dim).redstone.viewers.insert(p, viewers).unwrap_or(0);
@@ -270,10 +291,11 @@ fn quiet(s: &mut Server, dim: Dim, p: BlockPos, new: State) {
         crate::light::block_changed(s, dim, p, old, new);
         placed(s, dim, p, new, false);
         shapes(s, dim, p, old, new);
+        crate::devices::switched(s, dim, p, old, new);
     }
 }
 /// A tick for the block at `p`; components with a lower priority value go first when several are due.
-fn schedule(s: &mut Server, dim: Dim, p: BlockPos, delay: u64, priority: i8) {
+pub(crate) fn schedule(s: &mut Server, dim: Dim, p: BlockPos, delay: u64, priority: i8) {
     let now = s.game_time;
     if waiting(s, dim, p) {
         return;
@@ -489,7 +511,11 @@ fn neighbor_changed(s: &mut Server, dim: Dim, p: BlockPos, from: u16) {
         Kind::Crafter => {
             let on = powered(w, p);
             if on != has("triggered") {
-                quiet(s, dim, p, set(st, "triggered", on));
+                if on {
+                    schedule(s, dim, p, 4, 0);
+                }
+                let crafting = on && has("crafting");
+                quiet(s, dim, p, set(set(st, "triggered", on), "crafting", crafting));
             }
         }
         Kind::Hopper => {
@@ -654,6 +680,7 @@ fn instrument(w: &World, p: BlockPos) -> &'static str {
 fn play_note(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if is_head_instrument(prop(st, "instrument").unwrap_or("")) || info(s.block(dim, offset(p, UP))).is(flag::AIR) {
         block_event(s, dim, p, 0, 0);
+        crate::devices::vibration::emit(s, dim, gourd_data::game_event::NOTE_BLOCK_PLAY, center(p), None);
     }
 }
 fn note_sound(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {
