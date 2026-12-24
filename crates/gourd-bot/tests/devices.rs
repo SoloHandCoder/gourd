@@ -983,6 +983,19 @@ fn dispensers_dress_shear_and_place_stands() {
     assert_eq!((shears.id, shears.damage()), (SHEARS, 0), "nothing left to cut, and it stays inside");
     r.s.world_mut(W).entities.clear();
 
+    // a shorn mooshroom is another animal, but still on its lead
+    let me = r.id();
+    let cow = gourd_server::mobs::spawn_with(&mut r.s, W, [3.5, -60.0, 1.5], entity::MOOSHROOM, |_, m| m.age = 0).unwrap();
+    r.settle();
+    r.hold(ItemStack::new(LEAD, 1));
+    r.use_on(cow, 0.5);
+    r.hold(ItemStack::EMPTY);
+    assert!(gourd_server::mobs::shear(&mut r.s, cow));
+    r.ticks(5);
+    let cow = r.all(entity::COW)[0];
+    assert_eq!(r.s.body(cow).unwrap().leash.map(|l| l.holder), Some(me));
+    r.s.world_mut(W).entities.clear();
+
     r.set((8, -59, 8), "beehive", &[("honey_level", "5")]);
     dispense(&mut r, p, "dispenser", ItemStack::new(SHEARS, 1));
     assert_eq!(prop(r.at((8, -59, 8)), "honey_level"), Some("0"));

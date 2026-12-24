@@ -505,6 +505,9 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
                 looks::sync(&mut b, &mut m);
                 Kind::Mob(Box::new(m))
             }
+            None if matches!(k, e::ARROW | e::SPECTRAL_ARROW | e::TRIDENT) => {
+                crate::projectile::from_nbt(&mut b).map_or(Kind::Other, |p| Kind::Projectile(Box::new(p)))
+            }
             None => Kind::Other,
         },
     };

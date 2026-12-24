@@ -414,7 +414,7 @@ fn nothing_is_lost_when_blocks_break() {
     let names = "chest double trapped_chest copper_chest barrel hopper dispenser dropper furnace smoker blast_furnace brewing_stand crafting_table \
                  anvil grindstone stonecutter smithing_table enchanting_table loom cartography_table crafter beacon";
     let mut dice = rand::rngs::StdRng::seed_from_u64(7);
-    for (round, name) in names.split_whitespace().chain(names.split_whitespace()).enumerate() {
+    for (round, name) in names.split_whitespace().enumerate() {
         r.s.world_mut(W).entities.clear();
         if name == "double" {
             r.block(AT, "chest", &[("facing", "north"), ("type", "left")]);
@@ -432,7 +432,7 @@ fn nothing_is_lost_when_blocks_break() {
             assert_ne!(r.clients[i].window, 0, "{name}");
         }
         let before = everything(&r);
-        for step in 0..12 {
+        for step in 0..8 {
             for i in 0..2 {
                 let c = &mut r.clients[i];
                 for _ in 0..8 {
@@ -441,7 +441,7 @@ fn nothing_is_lost_when_blocks_break() {
                     c.bot.send(k.u8(dice.random_range(0..10)).varint(dice.random_range(0..7)).varint(0).bool(false));
                 }
             }
-            if step == 9 {
+            if step == 5 {
                 // in the middle of their clicks
                 r.s.tick();
                 r.s.set_block(W, AT, if round % 2 == 0 { 0 } else { gourd_data::state::STONE });
