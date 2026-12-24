@@ -1,30 +1,37 @@
-# Builds everything for a tag like v0.2.0 and makes a draft release of it. See docs/LAUNCHER.md.
+# Builds everything and makes a draft release of it: with the button "Run workflow" on GitHub, or for a pushed tag like v0.2.0.
+# See docs/LAUNCHER.md.
 name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 permissions:
   contents: read
 defaults:
   run:
     shell: bash
-env:
-  TAG: ${{ github.ref_name }}
 
 jobs:
   version:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
-      - name: Compare the tag with both versions
+      - name: Compare the versions, and the tag if there is one
+        id: version
+        env:
+          PUSHED: ${{ github.event_name == 'push' && github.ref_name || '' }}
         run: |
           server=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)".*/\1/p' Cargo.toml)
           launcher=$(sed -n '/^\[package\]/,/^\[/s/^version = "\([^"]*\)".*/\1/p' launcher/Cargo.toml)
+          TAG=${PUSHED:-v$server}
           echo "tag $TAG, server $server, launcher $launcher"
           if [ "$TAG" != "v$server" ] || [ "$TAG" != "v$launcher" ]; then
             echo "::error::The tag and the versions in Cargo.toml and launcher/Cargo.toml must be the same"
             exit 1
           fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -79,7 +86,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -93,10 +100,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           sha256sum gourd-* > SHA256SUMS
           cat SHA256SUMS
           test "$(wc -l < SHA256SUMS)" = 8
-          options=(--draft --verify-tag --generate-notes --title "Gourd ${TAG#v}")
+          # a draft of an earlier run is replaced, a published release never
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then gh release delete "$TAG" --yes; fi
+          # publishing the draft makes the tag if there is none yet
+          options=(--draft --target "$GITHUB_SHA" --generate-notes --title "Gourd ${TAG#v}")
           case "$TAG" in *-*) options+=(--prerelease) ;; esac
           gh release create "$TAG" "${options[@]}" gourd-* SHA256SUMS
