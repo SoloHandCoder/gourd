@@ -521,7 +521,8 @@ fn hit_block(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, at: Blo
         }
         entity::SMALL_FIREBALL => {
             let next = crate::blocks::offset(at, face);
-            if s.block(dim, next) == 0 {
+            let tamed = p.owner.is_some_and(|o| s.mob(o).is_some()) && !s.rules.mob_griefing;
+            if s.block(dim, next) == 0 && !tamed {
                 s.set_block(dim, next, gourd_data::state::FIRE);
             }
             false

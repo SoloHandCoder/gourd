@@ -483,6 +483,38 @@ fn storage_carts_have_no_seat_and_wild_wolves_no_love() {
     assert_eq!((t.mob(wolf).love, t.s.players[&t.me].inventory.held().count), (0, 4));
 }
 
+#[test]
+fn walls_smother_who_is_inside_and_spare_who_crawls() {
+    let mut t = Sim::new(|_| {});
+    let me = t.me;
+    let set = |t: &mut Sim, x: i32, y: i32, st| _ = t.s.world_mut(D).set_raw((x, -60 + y, 0), st);
+    // a cow next to a player, standing still in dirt
+    let cow = t.spawn(e::COW, 4.5, 0.5);
+    (0..2).for_each(|y| set(&mut t, 4, y, state::DIRT));
+    assert!(t.until(100, |s| s.mob(cow).unwrap().health < 10.0));
+    // a gap of one block is enough for a player
+    t.s.players.get_mut(&me).unwrap().body.pos = [0.5, FLOOR, 0.5];
+    (1..3).for_each(|y| set(&mut t, 0, y, state::STONE));
+    t.ticks(100);
+    assert_eq!(t.s.players[&me].vitals.health, 20.0);
+    set(&mut t, 0, 0, state::STONE);
+    assert!(t.until(100, |s| s.players[&me].vitals.health < 20.0));
+}
+
+#[test]
+fn sleepers_leave_a_stopped_clock_alone() {
+    let mut t = Sim::new(|_| {});
+    let me = t.me;
+    let bed = gourd_data::parse_state("red_bed[facing=south,part=head,occupied=true]").unwrap();
+    t.s.world_mut(D).set_raw((2, -60, 1), bed);
+    for (runs, after) in [(false, 14000), (true, 24000)] {
+        (t.s.day_time, t.s.rules.advance_time) = (14000, runs);
+        t.s.players.get_mut(&me).unwrap().vitals.sleeping = Some(((2, -60, 1), 100));
+        gourd_server::sleep::tick(&mut t.s);
+        assert_eq!((t.s.day_time, t.s.players[&me].vitals.sleeping), (after, None));
+    }
+}
+
 /// `cargo test --release -p gourd-bot --test mobs -- --ignored --nocapture`
 #[test]
 #[ignore = "measures speed"]
