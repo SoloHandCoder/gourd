@@ -1,6 +1,7 @@
 use gourd_server::{Config, Server};
 
 fn main() -> anyhow::Result<()> {
+    let began = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(result) = gourd_server::plugins::cli::run(&args) {
         return result;
@@ -8,6 +9,9 @@ fn main() -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
     let config = Config::load("gourd.toml")?;
-    Server::start(config)?.run();
+    let server = Server::start(config)?;
+    // the launcher looks for this line
+    tracing::info!("Done! Online in {} ms", began.elapsed().as_millis());
+    server.run();
     Ok(())
 }
