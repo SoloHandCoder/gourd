@@ -5,7 +5,7 @@
 //!
 //! If your own plugin causes an event (say `entity.damage(5.0)` inside a handler), other plugins see it at once, but your
 //! own handlers run after the current one has finished, when it's too late to cancel.
-use crate::rt::{rt, run_event, subscribe};
+use crate::rt::{new_id, rt, run_event, subscribe};
 use crate::{Block, Entity, Item, Location, Outcome, Player, Pos, Setup};
 use gourd_plugin_types::EventKind;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,35 @@ pub trait Event: Serialize + serde::de::DeserializeOwned + 'static {
     #[doc(hidden)]
     const KIND: EventKind;
     fn is_cancelled(&self) -> bool;
+}
+
+/// Starts listening to an event at any time, not only in `main`. The type of `e` says which one.
+/// ```no_run
+/// # use gourd_plugin::*;
+/// # fn f() {
+/// let listener = listen(|e: &mut ChatEvent| e.message = e.message.to_uppercase());
+/// after(minutes(1), move || listener.remove());
+/// # }
+/// ```
+#[track_caller]
+pub fn listen<E: Event, R: Outcome>(mut f: impl FnMut(&mut E) -> R + 'static) -> Listener {
+    subscribe(E::KIND);
+    let (id, at) = (new_id(), CodeLocation::caller());
+    let f = Box::new(move |e: &mut dyn std::any::Any| f(e.downcast_mut().expect("event type")).into_result());
+    rt(|r| r.events.entry(E::KIND as u8).or_default().push(crate::rt::EventHandler { id, f, at }));
+    Listener { kind: E::KIND, id }
+}
+/// A handler that was added with [`listen`].
+#[derive(Clone, Copy, Debug)]
+pub struct Listener {
+    kind: EventKind,
+    id: u32,
+}
+impl Listener {
+    /// Fine from inside the handler, too.
+    pub fn remove(self) {
+        crate::rt::unlisten(self.kind, self.id);
+    }
 }
 
 macro_rules! define {
@@ -29,11 +58,8 @@ macro_rules! define {
             $(
                 $(#[$d])*
                 #[track_caller]
-                pub fn $on<R: Outcome>(&mut self, mut f: impl FnMut(&mut $st) -> R + 'static) {
-                    subscribe(EventKind::$name);
-                    let at = CodeLocation::caller();
-                    let handler = move |e: &mut dyn std::any::Any| f(e.downcast_mut().expect("event type")).into_result();
-                    rt(|r| r.events.entry(EventKind::$name as u8).or_default().push((Box::new(handler), at)));
+                pub fn $on<R: Outcome>(&mut self, f: impl FnMut(&mut $st) -> R + 'static) {
+                    listen::<$st, R>(f);
                 }
             )*
         }

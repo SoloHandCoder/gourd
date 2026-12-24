@@ -21,7 +21,7 @@ pub fn minutes(n: impl Into<f64>) -> Ticks {
 
 /// A timer that was started with [`every`], [`after`] or the like.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Timer(u32);
+pub struct Timer(pub(crate) u32);
 impl Timer {
     /// Stops it. Fine to call more than once, and from inside the timer.
     pub fn cancel(self) {
@@ -115,6 +115,11 @@ pub fn server_tick() -> u64 {
 /// Seconds since 1970, for things that must survive a restart (daily rewards, bans).
 pub fn unix_time() -> u64 {
     ask::<u64>(Request::Now) / 1000
+}
+
+/// Time since the server started, exact to a microsecond. Works in workers, too; `std::time::Instant` doesn't work in plugins.
+pub fn clock() -> std::time::Duration {
+    std::time::Duration::from_micros(crate::rt::clock())
 }
 
 pub(crate) fn cooldown(p: Player, name: &str, time: Ticks) -> bool {

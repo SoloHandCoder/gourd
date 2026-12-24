@@ -52,6 +52,20 @@ pub fn find_player(name: &str) -> Option<Player> {
 }
 
 impl Player {
+    /// Sends bytes to a mod of the client on a channel such as `"mymod:hello"`. Clients without the mod ignore it. How the
+    /// content is written is up to the mod, see [`PacketWriter`](crate::PacketWriter).
+    #[track_caller]
+    pub fn send_payload(&self, channel: &str, data: &[u8]) {
+        act(Request::SendPayload(self.0.0, channel.into(), data.into()));
+    }
+    /// Did the client say that it listens to this channel? Usually true from the start for mods that use it.
+    pub fn has_channel(&self, channel: &str) -> bool {
+        ask::<Vec<String>>(Request::PlayerChannels(self.0.0)).iter().any(|c| c == channel)
+    }
+    /// What the client calls itself: `vanilla`, `fabric`, ... It could lie.
+    pub fn brand(&self) -> String {
+        ask(Request::PlayerBrand(self.0.0))
+    }
     #[track_caller]
     fn set(&self, c: PlayerChange) {
         act(Request::ChangePlayer(self.0.0, c));
