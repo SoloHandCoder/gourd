@@ -148,6 +148,8 @@ fn eating_and_potions() {
     spawned(&mut b, entity::PLAYER);
     a.use_item();
     assert_eq!(wait_item(&mut a, item::GOLDEN_APPLE), 1);
+    // they come after the item, as it has to be gone before an effect can kill
+    a.idle(100).unwrap();
     let e = a.log.iter().filter(|p| p.0 == s2c::UPDATE_MOB_EFFECT).count();
     assert_eq!(e, 2, "regeneration and absorption");
     a.send(Packet::new(c2s::SET_CARRIED_ITEM).u16(1));
