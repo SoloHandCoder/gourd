@@ -2,6 +2,7 @@
 use crate::install::Folder;
 use crate::process;
 use crate::settings::{FILE, Settings};
+use crate::upgrade;
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Stdio};
@@ -16,9 +17,13 @@ const MAX_LINES: usize = 2000;
 pub enum State {
     Stopped,
     Starting,
-    Online { ms: u64 },
+    Online {
+        ms: u64,
+    },
     Stopping,
     Crashed(String),
+    /// It didn't start because the world is of an older version of Minecraft.
+    Outdated,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,7 +49,7 @@ pub type Wake = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 pub struct Server {
     folder: Folder,
-    wake: Wake,
+    pub wake: Wake,
     pub state: State,
     /// When the current state began.
     pub since: Instant,
@@ -143,6 +148,8 @@ impl Server {
         self.players.clear();
         if status.success() || self.killed {
             self.set(State::Stopped);
+        } else if status.code() == Some(upgrade::EXIT_CODE) {
+            self.set(State::Outdated);
         } else {
             let why = self.explain(status.code());
             self.set(State::Crashed(why));
@@ -186,6 +193,11 @@ impl Server {
             self.lines.pop_front();
         }
         self.lines.push_back(Line { time: chrono::Local::now().format("%H:%M:%S").to_string(), kind, text });
+    }
+
+    /// Adds a line of the launcher's own.
+    pub fn note(&mut self, kind: Kind, text: String) {
+        self.push(kind, text);
     }
 
     /// Runs a command on the server's console.

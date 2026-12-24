@@ -5,6 +5,7 @@ pub mod release;
 pub mod server;
 pub mod settings;
 pub mod terminal;
+pub mod upgrade;
 pub mod usage;
 pub mod window;
 

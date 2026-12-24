@@ -2,7 +2,7 @@
 pub mod anvil;
 pub mod chunk;
 pub mod light;
-mod region;
+pub mod region;
 pub use anvil::Anvil;
 pub use chunk::{BlockEntity, Chunk, Light, Section, Spawn, StructureArea};
 

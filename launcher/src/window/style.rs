@@ -1,6 +1,7 @@
 //! Colours and the few widgets that every screen uses.
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Response, RichText, Sense, Stroke, TextStyle, Theme, Ui, Vec2, vec2,
+    self, Align, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Response, RichText, Sense, Spinner, Stroke, TextStyle, Theme, Ui, Vec2,
+    vec2,
 };
 
 #[derive(Clone, Copy)]
@@ -162,4 +163,32 @@ pub fn icon() -> egui::IconData {
 
 pub fn right_to_left<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     ui.with_layout(Layout::right_to_left(Align::Center), content).inner
+}
+
+pub enum Mark {
+    Done,
+    Busy,
+    Later,
+}
+/// One line in a list of steps.
+pub fn step(ui: &mut Ui, name: &str, mark: Mark) {
+    let p = palette(ui);
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+        let (c, paint) = (rect.center(), ui.painter());
+        match mark {
+            Mark::Done => {
+                let stroke = Stroke::new(2.5, p.green);
+                paint.line_segment([c + vec2(-6.0, 0.0), c + vec2(-2.0, 5.0)], stroke);
+                paint.line_segment([c + vec2(-2.0, 5.0), c + vec2(7.0, -6.0)], stroke);
+            }
+            Mark::Busy => drop(ui.put(rect, Spinner::new().size(18.0))),
+            Mark::Later => drop(paint.circle_stroke(c, 5.0, Stroke::new(1.5, p.line))),
+        }
+        if matches!(mark, Mark::Later) {
+            dim(ui, name)
+        } else {
+            ui.label(name)
+        };
+    });
 }

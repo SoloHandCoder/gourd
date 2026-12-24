@@ -11,6 +11,8 @@ const HELP: &str = "Usage:
   gourd                                    start the server
   gourd init                               write gourd.toml if it is missing, and check it
   gourd setup                              download Minecraft's own files from Mojang, if they are missing
+  gourd upgrade-world                      upgrade a world of an older Minecraft version, after asking
+      --yes                                don't ask; this also accepts Mojang's EULA
   gourd --version                          show the version
   gourd new-plugin <name>                  make a new plugin project
       --gourd <folder>                     use the plugin API from a local copy of Gourd
@@ -39,6 +41,7 @@ pub fn run(args: &[String]) -> Option<Result<()>> {
             let say = |text: String| drop(writeln!(std::io::stdout(), "{text}"));
             gourd_data::setup(&|step| explain(step).into_iter().for_each(say)).map(|_| say("Minecraft's own files are ready".into()))
         }
+        "upgrade-world" => crate::upgrade::command(rest),
         "--version" | "-V" => {
             println!("gourd {} for Minecraft {}", env!("CARGO_PKG_VERSION"), gourd_data::VERSION);
             Ok(())

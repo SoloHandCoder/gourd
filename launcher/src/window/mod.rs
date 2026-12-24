@@ -2,6 +2,7 @@
 mod main_view;
 mod stats;
 mod style;
+mod upgrade_view;
 
 use crate::install::{Folder, Installed, Next, Step, install_server, update_launcher};
 use crate::plain;
@@ -13,7 +14,7 @@ use semver::Version;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use style::{card, dim, notice, palette, small, yes_no};
+use style::{Mark, card, dim, notice, palette, small, yes_no};
 
 /// Fails if no window can be opened.
 pub fn run(folder: Folder, source: Source) -> eframe::Result {
@@ -182,11 +183,11 @@ impl eframe::App for App {
             if let Screen::Working(job) = &self.screen {
                 job.cancel.store(true, Ordering::Relaxed);
                 self.closing = true;
-            } else if self.main.server.is_active() {
+            } else if self.main.is_busy() {
                 self.main.ask_to_close();
             }
         }
-        let busy = working || self.main.server.is_active();
+        let busy = working || self.main.is_busy();
         if ctx.input(|i| i.viewport().close_requested()) && busy {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
@@ -389,24 +390,14 @@ fn progress(ui: &mut Ui, job: &Job) {
             continue;
         }
         let done = step < job.step || step == job.step && job.part >= 1.0;
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
-            let (c, paint) = (rect.center(), ui.painter());
-            if done {
-                let stroke = egui::Stroke::new(2.5, p.green);
-                paint.line_segment([c + vec2(-6.0, 0.0), c + vec2(-2.0, 5.0)], stroke);
-                paint.line_segment([c + vec2(-2.0, 5.0), c + vec2(7.0, -6.0)], stroke);
-            } else if step == job.step {
-                ui.put(rect, Spinner::new().size(18.0));
-            } else {
-                paint.circle_stroke(c, 5.0, egui::Stroke::new(1.5, p.line));
-            }
-            if done || step == job.step {
-                ui.label(name)
-            } else {
-                dim(ui, name)
-            };
-        });
+        let mark = if done {
+            Mark::Done
+        } else if step == job.step {
+            Mark::Busy
+        } else {
+            Mark::Later
+        };
+        style::step(ui, name, mark);
     }
     ui.add_space(10.0);
     if matches!(job.step, Step::Download | Step::Files | Step::Launcher) {
