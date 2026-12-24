@@ -162,7 +162,8 @@ pub fn player_moves(s: &mut Server, id: EntityId, to: Vec3) -> bool {
     let Some(p) = s.players.get_mut(&id) else { return false };
     let top = if p.vitals.gliding.is_some() { MAX_STEP.1 } else { MAX_STEP.0 };
     let top = top * p.fly_speed.max(p.walk_speed).max(1.0) as f64;
-    if !p.guard.slow_enough(to, top) {
+    let checked = s.rules.player_movement_check && (p.vitals.gliding.is_none() || s.rules.elytra_movement_check);
+    if !p.guard.slow_enough(to, top) && checked {
         let d: Vec3 = std::array::from_fn(|i| to[i] - p.guard.start[i]);
         tracing::warn!("{} moved too quickly: {:.1} {:.1} {:.1} in {} steps", p.profile.name, d[0], d[1], d[2], p.guard.steps);
         return false;

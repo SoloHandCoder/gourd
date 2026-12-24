@@ -970,7 +970,7 @@ fn dispensers_dress_shear_and_place_stands() {
     assert_eq!(r.s.body(z).unwrap().equipment[5].id, IRON_HELMET);
     r.reload();
     let z = r.all(entity::ZOMBIE)[0];
-    gourd_server::mobs::died(&mut r.s, z, gourd_server::survival::Cause::new(gourd_data::damage_type::GENERIC), true);
+    gourd_server::mobs::died(&mut r.s, z, gourd_server::survival::Cause::new(gourd_data::damage_type::GENERIC), true, None);
     assert_eq!(r.drops().iter().filter(|i| i.id == IRON_HELMET).count(), 1);
     r.s.world_mut(W).entities.clear();
 

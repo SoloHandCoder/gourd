@@ -97,7 +97,12 @@ pub fn randomize(b: &mut Body, m: &mut Mob, biome: u16, difficulty: i32) {
             }
         }
         e::HORSE => m.look.variant = random_range(0..7) | random_range(0..5) << 8,
-        e::LLAMA | e::TRADER_LLAMA => m.look.variant = random_range(0..4),
+        e::LLAMA | e::TRADER_LLAMA => {
+            m.look.variant = random_range(0..4);
+            if b.nbt.get("Strength").is_none() {
+                b.nbt.set("Strength", crate::cargo::random_strength());
+            }
+        }
         e::PARROT => m.look.variant = random_range(0..5),
         e::AXOLOTL => m.look.variant = random_range(0..4),
         e::FOX => m.look.variant = in_tag("worldgen/biome", "spawns_snow_foxes", biome) as i32,

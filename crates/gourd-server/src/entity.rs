@@ -99,6 +99,8 @@ pub struct Body {
     pub equipment: [ItemStack; 6],
     /// Animal armour and saddle, equipment slots 6 and 7.
     pub gear: [ItemStack; 2],
+    /// Items in its chest, one entry for each slot, see `cargo.rs`.
+    pub cargo: Vec<ItemStack>,
     /// Size compared to the entity type: babies, slimes.
     pub scale: f64,
     /// Base attributes that differ from the entity type's, such as the health of a horse.
@@ -195,6 +197,7 @@ impl Body {
             data: 0,
             equipment: Default::default(),
             gear: Default::default(),
+            cargo: vec![],
             scale: 1.0,
             attributes: BTreeMap::new(),
             nbt: gourd_protocol::Nbt::Compound(vec![]),
@@ -541,8 +544,11 @@ pub enum Kind {
 
 impl Server {
     /// Adds an entity to its dimension and returns its id.
-    pub fn spawn(&mut self, body: Body, kind: Kind) -> EntityId {
+    pub fn spawn(&mut self, mut body: Body, kind: Kind) -> EntityId {
         let (id, dim, mob) = (body.id, body.dim, matches!(kind, Kind::Mob(_)));
+        if body.cargo.is_empty() {
+            crate::cargo::load(&mut body);
+        }
         let item = match &kind {
             Kind::Item(i) if crate::plugins::hooks::hears(self, gourd_plugin_types::EventKind::ItemSpawn) => Some(i.item.clone()),
             _ => None,
@@ -606,13 +612,19 @@ impl Server {
         }
         for w in &mut self.worlds {
             let around = &viewers[w.dim as usize];
+            let failed = std::sync::Mutex::new(vec![]);
             let run = |all: &mut [&mut Entity]| {
                 let mut boarded = vec![];
                 for e in all {
                     e.body.age += 1;
-                    // mobs move every tick but clients only need a position every few
-                    let quiet = matches!(e.kind, Kind::Mob(_)) && (e.body.age as i32 + e.body.id) % e.body.ty().interval.max(1) != 0;
-                    e.body.show(around.at(e.body.pos), &conns, quiet, hidden, &mut boarded);
+                    let shown = crate::contain::survives(|| {
+                        // mobs move every tick but clients only need a position every few
+                        let quiet = matches!(e.kind, Kind::Mob(_)) && (e.body.age as i32 + e.body.id) % e.body.ty().interval.max(1) != 0;
+                        e.body.show(around.at(e.body.pos), &conns, quiet, hidden, &mut boarded);
+                    });
+                    if !shown {
+                        failed.lock().unwrap().push(e.body.id);
+                    }
                 }
                 boarded
             };
@@ -622,6 +634,7 @@ impl Server {
             } else {
                 boarded.extend(all.par_chunks_mut(256).flat_map_iter(run).collect::<Vec<_>>());
             }
+            w.faulty.extend(failed.into_inner().unwrap());
         }
         for (vehicle, viewer, conn) in boarded {
             if let Some(b) = self.body(vehicle) {

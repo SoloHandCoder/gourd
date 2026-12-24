@@ -251,11 +251,12 @@ fn location(v: &Value, dim: Dim, at: Vec3, scene: &Scene) -> bool {
             })
         }
         "fluid" => {
-            let kind = match info(w.get(p)) {
-                i if i.fluid_kind() == 0 => "empty",
-                i => [["flowing_water", "water"], ["flowing_lava", "lava"]][i.fluid_kind() as usize - 1][i.fluid_source() as usize],
-            };
-            entries(v).all(|(k, v)| k == "fluids" && listed("fluid", v, id_of("fluid", kind).unwrap_or(0)))
+            let st = w.get(p);
+            entries(v).all(|(k, v)| match k {
+                "fluids" => listed("fluid", v, crate::predicate::fluid(st)),
+                "state" => entries(v).all(|(k, v)| crate::predicate::fluid_property(st, k, v)),
+                _ => false,
+            })
         }
         _ => false,
     })
@@ -348,6 +349,10 @@ fn entity(v: &Value, who: Who, at: &Scene) -> bool {
         }),
         "type_specific/lightning" => entries(v).all(|(k, v)| k == "blocks_set_on_fire" && within(v, at.f.number as f64)),
         "type_specific/fishing_hook" => entries(v).all(|(k, v)| k == "in_open_water" && v.as_bool() == Some(at.f.number != 0)),
+        "type_specific/raider" => {
+            let bit = |k: &str, has: bool| v[k].as_bool().is_none_or(|w| w == has);
+            bit("has_raid", crate::mobs::raid::in_raid(b)) && bit("is_captain", crate::mobs::raid::is_captain(b))
+        }
         "type_specific/cube_mob" => mob.is_some_and(|m| within(&v["size"], m.look.size as f64)),
         "type_specific/sheep" => mob.is_some_and(|m| v["sheared"].as_bool().is_none_or(|w| w == m.look.sheared)),
         "type_specific/player" => player.is_some_and(|p| {

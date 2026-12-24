@@ -708,6 +708,7 @@ fn flooding_the_chat() {
 #[test]
 fn a_panic_costs_one_player() {
     let (mut s, mut bot, id) = server_with_bot(test_config());
+    s.faults.strict = false;
     let other_bot = join(&mut s, "Other");
     let other = other_bot.entity_id;
     // broken in a way that saving and leaving fail as well
@@ -719,8 +720,7 @@ fn a_panic_costs_one_player() {
         if !s.players.contains_key(&id) {
             break;
         }
-        let r = catch_unwind(AssertUnwindSafe(|| s.tick()));
-        assert!(r.is_ok() || s.players.contains_key(&id));
+        s.tick();
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(!s.players.contains_key(&id) && s.players.contains_key(&other));

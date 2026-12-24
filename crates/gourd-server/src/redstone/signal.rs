@@ -265,6 +265,15 @@ pub fn analog(w: &World, p: BlockPos, s: State, side: usize) -> u8 {
         "LecternBlock" => 0,
         "ShelfBlock" if side == opposite(facts(s).facing as usize) => (filled(0) | filled(1) << 1 | filled(2) << 2) as i32,
         "CreakingHeartBlock" => w.devices.heart_output(p) as i32,
+        "DetectorRailBlock" if prop_on(s, "powered") => {
+            let (min, max) = ([p.0 as f64 + 0.2, p.1 as f64, p.2 as f64 + 0.2], [p.0 as f64 + 0.8, p.1 as f64 + 0.8, p.2 as f64 + 0.8]);
+            let on = |b: &&crate::entity::Body| {
+                let b = crate::physics::body_box(b);
+                (0..3).all(|i| b.min[i] < max[i] && b.max[i] > min[i])
+            };
+            let carts = w.entities.values().filter(|e| !e.removed && !e.body.cargo.is_empty()).map(|e| &e.body);
+            carts.filter(|b| b.ty().supers.contains(&"AbstractMinecart")).find(on).map_or(0, |b| fullness(b.cargo.iter()) as i32)
+        }
         "ShelfBlock" | "DetectorRailBlock" => 0,
         "SculkSensorBlock" | "CalibratedSculkSensorBlock" => crate::devices::sculk::output(be.map(|b| &b.nbt), s) as i32,
         "CrafterBlock" => {

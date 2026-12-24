@@ -245,12 +245,14 @@ pub fn save(s: &Server, player: EntityId) {
 pub fn tick(s: &mut Server) {
     let ids: Vec<EntityId> = s.players.keys().copied().collect();
     for id in ids {
-        watch::tick(s, id);
-        if let Some(p) = s.players.get_mut(&id)
-            && let Some(packet) = p.progress.update()
-        {
-            p.conn.send(packet);
-        }
+        s.contained(crate::contain::Culprit::Player(id), |s| {
+            watch::tick(s, id);
+            if let Some(p) = s.players.get_mut(&id)
+                && let Some(packet) = p.progress.update()
+            {
+                p.conn.send(packet);
+            }
+        });
     }
 }
 

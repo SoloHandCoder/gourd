@@ -1,6 +1,6 @@
 use crate::player::ItemMatch;
 use crate::rt::{act, ask};
-use crate::{Block, Item, World};
+use crate::{Block, Entity, Item, World};
 use gourd_plugin_types::{ContainerRef, ItemData, Request, SignData};
 use std::fmt::Display;
 
@@ -33,12 +33,16 @@ impl Container {
     pub fn exists(&self) -> bool {
         self.size() > 0
     }
-    /// The block it belongs to; `None` for the ender chest of a player.
+    /// The block it belongs to; `None` for ender chests and for minecarts, boats and animals.
     pub fn block(&self) -> Option<Block> {
         match self.0 {
             ContainerRef::Block(world, pos) => Some(World(world).block(pos)),
-            ContainerRef::Ender(_) => None,
+            ContainerRef::Ender(_) | ContainerRef::Entity(_) => None,
         }
+    }
+    /// The minecart, boat or animal it belongs to, if it isn't a block.
+    pub fn entity(&self) -> Option<Entity> {
+        if let ContainerRef::Entity(e) = self.0 { Some(Entity(e)) } else { None }
     }
     /// How many slots it has; 0 if it is gone.
     pub fn size(&self) -> usize {
@@ -57,7 +61,7 @@ impl Container {
     pub fn set_item(&self, slot: usize, item: impl Into<Item>) {
         act(Request::SetContainerSlot(self.0, slot as u32, item.into().0));
     }
-    /// Puts an item where there is room and returns what didn't fit.
+    /// Puts an item where there is room and returns what didn't fit: all of it if the container is gone.
     #[track_caller]
     pub fn add(&self, item: impl Into<Item>) -> Item {
         Item(ask(Request::AddToContainer(self.0, item.into().0)))

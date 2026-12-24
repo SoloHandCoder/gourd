@@ -112,7 +112,9 @@ fn broken_carts_drop_their_cargo() {
     let cart = |s: &mut Server| {
         let id = vehicle::place(s, D, [8.0, -60.0, 8.0], 0.0, e::CHEST_MINECART);
         let goods = compound! { "id" => "minecraft:diamond", "count" => 5, "Slot" => 0i8 };
-        s.body_mut(id).unwrap().nbt.set("Items", vec![goods]);
+        let b = s.body_mut(id).unwrap();
+        b.nbt.set("Items", vec![goods]);
+        crate::cargo::load(b);
         id
     };
     let id = cart(&mut s);
@@ -165,13 +167,15 @@ fn villagers_restock_by_their_own_clock() {
     let v = s.mob_mut(id).unwrap().villager.as_mut().unwrap();
     let goods = |n| ItemStack::new(n, 1);
     let (wants, gives) = (goods(item::EMERALD), goods(item::BREAD));
-    v.offers.push(trade::Offer { wants, also: ItemStack::EMPTY, gives, uses: 3, max_uses: 4, xp: 1, factor: 0.0, stored: Default::default() });
-    (v.restocked, s.game_time, s.tick) = (1000, 5000, 100);
+    v.offers.push(trade::Offer { wants, gives, uses: 3, max_uses: 4, xp: 1, factor: 0.0, ..Default::default() });
+    (v.restocked, v.life.restocks, v.life.settled, v.life.job) = (1000, 2, true, Some((8, -60, 8)));
+    s.set_block(D, (8, -60, 8), gourd_data::block_by_name("composter").unwrap().default);
+    s.game_time = 5000;
     let uses = |s: &Server| s.mob(id).unwrap().villager.as_ref().unwrap().offers[0].uses;
-    trade::tick(&mut s);
-    assert_eq!(uses(&s), 3);
-    s.game_time = 13000;
-    trade::tick(&mut s);
+    village::work(&mut s, id);
+    assert_eq!(uses(&s), 3, "twice a day is enough");
+    s.game_time = 13001;
+    village::work(&mut s, id);
     assert_eq!(uses(&s), 0);
 }
 
@@ -224,7 +228,7 @@ fn nothing_worn_drops_without_mob_drops() {
     s.rules.mob_drops = false;
     let id = mob(&mut s, e::PIG, 8.0);
     s.body_mut(id).unwrap().gear[1] = ItemStack::new(item::SADDLE, 1);
-    died(&mut s, id, Cause::new(damage_type::GENERIC), true);
+    died(&mut s, id, Cause::new(damage_type::GENERIC), true, None);
     assert_eq!(items(&s, item::SADDLE), 0);
 }
 

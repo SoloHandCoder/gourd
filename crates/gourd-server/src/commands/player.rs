@@ -84,6 +84,9 @@ pub fn register(c: &mut Commands) {
         for &id in &targets {
             let hurt = survival::hurt(c.s, id, f32::MAX, Cause::new(damage_type::GENERIC_KILL));
             // items, arrows and the like have no health
+            if !hurt && c.s.rules.entity_drops {
+                crate::cargo::spill(c.s, id);
+            }
             if !hurt && let Some(e) = c.s.entity_mut(id) {
                 e.removed = true;
             }

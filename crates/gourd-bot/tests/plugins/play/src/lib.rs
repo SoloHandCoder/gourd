@@ -46,8 +46,8 @@ fn main(server: &mut Setup) {
         on_creative_click "creative" e Some(e.player), format!("{} {:?}", e.item.kind(), e.slot) => cancel;
         on_teleport "teleport" e Some(e.player), format!("{} to {}", e.from.world, e.to.world) => cancel;
         on_change_world "world" e Some(e.player), e.from.world;
-        on_open_container "open" e Some(e.player), e.block.name() => cancel;
-        on_close_container "close" e Some(e.player), e.block.name();
+        on_open_container "open" e Some(e.player), e.entity.map_or_else(|| e.block.name().to_string(), |x| x.kind().to_string()) => cancel;
+        on_close_container "close" e Some(e.player), e.entity.map_or_else(|| e.block.name().to_string(), |x| x.kind().to_string());
         on_craft "craft" e Some(e.player), e.item.kind();
         on_enchant "enchant" e Some(e.player), e.item.kind();
         on_jump "jump" e Some(e.player), e.player;
@@ -89,6 +89,8 @@ fn main(server: &mut Setup) {
             e.set_drops([("stick", 2)]);
             e.add_drop("diamond");
             broadcast(format!("~pig {before:?} now {:?}", list(e)));
+        } else if e.entity.is("donkey") {
+            broadcast(format!("~donkey {:?}", list(e)));
         } else if e.player().is_some() {
             broadcast(format!("~died {:?}", list(e)));
             e.add_drop("emerald");
@@ -146,6 +148,14 @@ fn main(server: &mut Setup) {
             }
             e.remove();
         }
+        same!((wolf.container().is_none(), zombie.container().is_none()), (true, true));
+        let cart = w.spawn("chest_minecart", at).unwrap();
+        let c = cart.container().ok_or("no chest in the cart")?;
+        same!((c.size(), c.entity(), c.block().is_none()), (27, Some(cart), true));
+        same!(c.add(("diamond", 70)).amount(), 0);
+        same!((c.count("diamond"), c.take("diamond", 6), c.count("diamond")), (70, true, 64));
+        cart.remove();
+        same!((c.exists(), c.add("dirt").amount()), (false, 1));
         // these only get a warning in the log
         stand.set_baby(true);
         stand.tame(me);
@@ -219,6 +229,14 @@ fn main(server: &mut Setup) {
         Ok(())
     });
     server.command("p open", |ctx| Ok(ctx.player()?.open_container(overworld().block((1, -60, 1)).container().ok_or("no chest")?)));
+    server.command("p cart", |ctx| {
+        let p = ctx.player()?;
+        let cart = p.world().entities_near((0, -60, 2), 5.0).into_iter().find(|e| e.is("chest_minecart")).ok_or("no cart")?;
+        let chest = cart.container().ok_or("no chest")?;
+        p.open_container(chest);
+        ctx.reply(format!("cart {}", p.opened_container() == Some(chest)));
+        Ok(())
+    });
     server.command("p ender", |ctx| {
         let p = ctx.player()?;
         p.open_container(p.ender_chest());

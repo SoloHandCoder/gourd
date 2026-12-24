@@ -474,7 +474,7 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
         }
         Request::AddToContainer(c, i) => {
             let mut i = item::from_data(&i)?;
-            let c = container(s, c)?.ok_or("there is no container")?;
+            let Some(c) = container(s, c)? else { return ok(item::to_data(&i)) };
             let (items, max) = (c.items(s), i.max_stack());
             // first onto what is there, then into empty slots
             for onto in [true, false] {
@@ -495,6 +495,7 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             ok(m.and_then(|m| match m.holds() {
                 Holds::Blocks(at) => Some(ContainerRef::Block(dim(m.dim), at.into())),
                 Holds::Ender => Some(ContainerRef::Ender(e)),
+                Holds::Cargo(id) => entity_ref(s, id).map(ContainerRef::Entity),
                 Holds::Nothing => None,
             }))
         }
@@ -503,6 +504,7 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             match c {
                 Store::Ender(owner) if owner != id => return Err("a player can only look into their own ender chest".into()),
                 Store::Ender(_) => crate::containers::open_ender(s, id),
+                Store::Cargo(e) => crate::cargo::show(s, id, e),
                 Store::Blocks(d, slots) => {
                     let at = slots.first().ok_or("there is no container")?.0;
                     if !crate::containers::open_remote(s, id, d, at) {
@@ -643,6 +645,7 @@ const DYES: [&str; 16] = [
 enum Store {
     Blocks(Dim, Vec<(gourd_world::BlockPos, usize)>),
     Ender(EntityId),
+    Cargo(EntityId),
 }
 fn container(s: &mut Server, c: ContainerRef) -> Result<Option<Store>, String> {
     Ok(match c {
@@ -652,6 +655,11 @@ fn container(s: &mut Server, c: ContainerRef) -> Result<Option<Store>, String> {
             (!slots.is_empty()).then_some(Store::Blocks(d, slots))
         }
         ContainerRef::Ender(e) => player_id(s, e).map(Store::Ender),
+        ContainerRef::Entity(e) => {
+            let Some(id) = find(s, e).filter(|id| !is_removed(s, *id) && s.mob(*id).is_none_or(|m| m.alive())) else { return Ok(None) };
+            crate::cargo::fill(s, id, None);
+            s.body(id).filter(|b| !b.cargo.is_empty()).map(|_| Store::Cargo(id))
+        }
     })
 }
 impl Store {
@@ -659,12 +667,14 @@ impl Store {
         match self {
             Store::Blocks(_, slots) => slots.len(),
             Store::Ender(p) => s.players.get(p).map_or(0, |p| p.ender_chest.len()),
+            Store::Cargo(e) => s.body(*e).map_or(0, |b| b.cargo.len()),
         }
     }
     fn items(&self, s: &Server) -> Vec<ItemStack> {
         match self {
             Store::Blocks(d, slots) => slots.iter().map(|at| crate::containers::item_at(s, *d, *at).clone()).collect(),
             Store::Ender(p) => s.players.get(p).map_or(vec![], |p| p.ender_chest.clone()),
+            Store::Cargo(e) => s.body(*e).map_or(vec![], |b| b.cargo.clone()),
         }
     }
     fn set(&self, s: &mut Server, slot: usize, i: ItemStack) {
@@ -672,6 +682,11 @@ impl Store {
             Store::Blocks(d, slots) => crate::containers::set_item(s, *d, slots[slot], i),
             Store::Ender(p) => {
                 if let Some(to) = s.players.get_mut(p).and_then(|p| p.ender_chest.get_mut(slot)) {
+                    *to = i;
+                }
+            }
+            Store::Cargo(e) => {
+                if let Some(to) = s.body_mut(*e).and_then(|b| b.cargo.get_mut(slot)) {
                     *to = i;
                 }
             }

@@ -3,6 +3,7 @@ use super::acts::{convert, cry, event, spawn_child};
 use super::table::def;
 use super::{looks, mount, spawn_with, spawning, trade, vehicle};
 use crate::blocks::offset;
+use crate::components::ItemExt;
 use crate::entity::{Body, EntityId, Kind, Vec3};
 use crate::player::GameMode;
 use crate::progress::Facts;
@@ -55,13 +56,15 @@ impl Click {
     }
     /// Uses up one item, unless in creative mode. `left` is what remains of it, like an empty bucket.
     fn consume(&self, s: &mut Server, left: Option<u16>) {
+        self.swap(s, left.map_or(ItemStack::EMPTY, |i| ItemStack::new(i, 1)));
+    }
+    fn swap(&self, s: &mut Server, left: ItemStack) {
         let Some(p) = s.players.get(&self.player) else { return };
         let slot = p.inventory.hand_slot(self.hand);
         let mut held = p.inventory.slots[slot].clone();
         if !p.creative() {
             held.take(1);
         }
-        let left = left.map_or(ItemStack::EMPTY, |i| ItemStack::new(i, 1));
         if held.is_empty() {
             s.set_slot(self.player, slot, left);
         } else {
@@ -79,6 +82,9 @@ impl Click {
 
 /// Right click of a player on an entity. True if something came of it.
 pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32) -> bool {
+    if let Some(done) = crate::cargo::interact(s, player, target, hand) {
+        return done;
+    }
     let Some(c) = Click::new(s, player, hand) else { return false };
     let p = &s.players[&player];
     let (sneaking, dim) = (p.sneaking, p.body.dim);
@@ -91,8 +97,17 @@ pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32) -
     if entity.mob().is_none_or(|m| !m.alive()) {
         return false;
     }
+    if use_egg_on(s, target, &c) || name(s, target, &c) {
+        return true;
+    }
+    if let Some(taken) = super::gifts::offer(s, target, player, hand, &c.held) {
+        if taken {
+            c.consume(s, None);
+        }
+        return true;
+    }
     // each of these returns true if it did something
-    if use_egg_on(s, target, &c) || name(s, target, &c) || tool(s, target, &c) || pet(s, target, &c) || feed(s, target, &c) || gear(s, target, &c) {
+    if tool(s, target, &c) || pet(s, target, &c) || feed(s, target, &c) || gear(s, target, &c) {
         return true;
     }
     let Some(entity) = s.entity_mut(target).filter(|_| hand == 0) else { return false };
@@ -144,14 +159,18 @@ pub(super) fn text(n: &Nbt) -> Text {
 
 /// Shears, buckets, dyes, flint and steel...
 fn tool(s: &mut Server, target: EntityId, c: &Click) -> bool {
-    if c.held.id == item::SHEARS && shear(s, target) {
+    if c.held.id == item::SHEARS && (shear(s, target) || super::gifts::undress(s, target, c.player)) {
         c.wear(s);
         return true;
     }
     let Some(entity) = s.entity_mut(target) else { return false };
     let (kind, dim, pos) = (entity.body.kind, entity.body.dim, entity.body.pos);
-    let caught = id_of("item", &format!("{}_bucket", entity.body.ty().name));
+    // sulfur cubes are not fish
+    let cube = kind == e::SULFUR_CUBE;
+    let bucket = c.held.id == if cube { item::BUCKET } else { item::WATER_BUCKET };
+    let caught = super::bucket::caught(entity).filter(|_| bucket && entity.body.gear[0].is_empty());
     let weak = crate::effects::has(&entity.body, effect::WEAKNESS);
+    let worn_armor = entity.body.gear[0].damage() > 0;
     let Some(m) = entity.mob_mut() else { return false };
     let baby = m.baby();
     match (c.held.id, kind) {
@@ -163,12 +182,11 @@ fn tool(s: &mut Server, target: EntityId, c: &Click) -> bool {
             cry(s, target, sound::ENTITY_MOOSHROOM_MILK, 1.0);
             c.consume(s, Some(item::MUSHROOM_STEW));
         }
-        (item::WATER_BUCKET, _) if caught.is_some() => {
+        (item::WATER_BUCKET | item::BUCKET, _) if let Some(full) = &caught => {
             entity.removed = true;
             s.sound(dim, pos, sound::ITEM_BUCKET_FILL_FISH, 6, 1.0, 1.0, None);
-            let full = ItemStack::new(caught.unwrap_or(0), 1);
-            crate::progress::trigger(s, c.player, "filled_bucket", Facts { item: Some(&full), ..Default::default() });
-            c.consume(s, caught);
+            crate::progress::trigger(s, c.player, "filled_bucket", Facts { item: Some(full), ..Default::default() });
+            c.swap(s, full.clone());
         }
         (item::FLINT_AND_STEEL | item::FIRE_CHARGE, e::CREEPER) => {
             (m.ignited, m.changed) = (true, true);
@@ -181,6 +199,18 @@ fn tool(s: &mut Server, target: EntityId, c: &Click) -> bool {
             crate::effects::clear(s, target, Some(effect::WEAKNESS));
             survival::add_effect(s, target, effect::STRENGTH, (s.difficulty() - 1).clamp(0, 2), ticks);
             event(s, target, 16);
+            c.consume(s, None);
+        }
+        (item::BRUSH, e::ARMADILLO) if !baby => {
+            let scutes = crate::loot::roll("brush/armadillo", crate::loot::Context { tool: Some(&c.held), entity: Some(kind), ..Default::default() });
+            scutes.into_iter().for_each(|i| _ = s.drop_item(dim, [pos[0], pos[1] + 0.3, pos[2]], [0.0, 0.1, 0.0], i, 10));
+            cry(s, target, sound::ENTITY_ARMADILLO_BRUSH, 1.0);
+            s.wear_equipment(c.player, c.hand as usize & 1, 16);
+        }
+        (item::ARMADILLO_SCUTE, e::WOLF) if m.tame && m.owner == Some(c.uuid) && m.sitting && worn_armor => {
+            let armor = &mut entity.body.gear[0];
+            armor.set_damage((armor.damage() - armor.max_damage() / 8).max(0));
+            cry(s, target, sound::ITEM_WOLF_ARMOR_REPAIR, 1.0);
             c.consume(s, None);
         }
         (item::IRON_INGOT, e::IRON_GOLEM) if m.health < m.max => {
@@ -329,21 +359,25 @@ pub fn equip(s: &mut Server, target: EntityId, one: &ItemStack) -> bool {
     }
     true
 }
-fn saddle_up(s: &mut Server, target: EntityId, item: &ItemStack) -> bool {
-    let wearable = &gourd_data::item_components(item.id)["equippable"];
+/// Which of `Body::gear` an item can be for a kind of animal.
+pub fn gear_slot(kind: u16, item: u16) -> Option<usize> {
+    let wearable = &gourd_data::item_components(item)["equippable"];
     let slot = match wearable["slot"].as_str() {
         Some("saddle") => 1,
         Some("body") => 0,
-        _ => return false,
+        _ => return None,
     };
-    let Some(entity) = s.entity_mut(target) else { return false };
-    let kind = entity.body.kind;
     let fits = |v: &str| v.strip_prefix('#').map_or(strip_ns(v) == name_of("entity_type", kind), |t| in_tag("entity_type", strip_ns(t), kind));
     let allowed = &wearable["allowed_entities"];
-    let fits = allowed.as_str().into_iter().chain(allowed.as_array().into_iter().flatten().filter_map(|v| v.as_str())).any(fits);
+    allowed.as_str().into_iter().chain(allowed.as_array().into_iter().flatten().filter_map(|v| v.as_str())).any(fits).then_some(slot)
+}
+fn saddle_up(s: &mut Server, target: EntityId, item: &ItemStack) -> bool {
+    let Some(entity) = s.entity_mut(target) else { return false };
+    let kind = entity.body.kind;
+    let Some(slot) = gear_slot(kind, item.id) else { return false };
     let Some(m) = entity.mob_mut() else { return false };
     let willing = !m.baby() && (m.tame || matches!(kind, e::PIG | e::STRIDER | e::HAPPY_GHAST | e::CAMEL));
-    if !fits || !willing || !entity.body.gear[slot].is_empty() {
+    if !willing || !entity.body.gear[slot].is_empty() {
         return false;
     }
     entity.body.gear[slot] = ItemStack { count: 1, ..item.clone() };

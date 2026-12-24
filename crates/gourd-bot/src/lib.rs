@@ -19,6 +19,8 @@ pub struct TestServer {
 }
 /// Offline, flat, creative, without mobs, and in memory only.
 pub fn test_config() -> Config {
+    // a mistake that the server would survive must still fail the test
+    gourd_server::contain::STRICT.store(true, std::sync::atomic::Ordering::Relaxed);
     Config {
         address: "127.0.0.1:0".into(),
         online_mode: false,

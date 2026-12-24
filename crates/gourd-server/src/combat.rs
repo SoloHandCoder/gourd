@@ -27,6 +27,12 @@ pub fn in_reach(p: &crate::player::Player, area: &Aabb) -> bool {
     distance(eye, closest(area, eye)) <= attribute(&p.body, attr::ENTITY_INTERACTION_RANGE) + if p.creative() { 5.0 } else { 3.0 }
 }
 
+/// Is it close enough to keep using what it opened?
+pub fn within(p: &crate::player::Player, area: &Aabb, extra: f64) -> bool {
+    let eye = p.body.eye();
+    distance(eye, closest(area, eye)) <= attribute(&p.body, attr::ENTITY_INTERACTION_RANGE) + extra
+}
+
 /// Left click on an entity.
 pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
     let Some(p) = s.players.get(&attacker) else { return };
@@ -155,16 +161,6 @@ pub fn burden(s: &mut Server, target: EntityId, weapon: &ItemStack) {
         crate::survival::add_effect(s, target, effect::SLOWNESS, 3, rand::random_range(30..=20 + bane * 10));
     }
 }
-/// Thrust with a spear: hits whatever is in line.
-pub fn stab(s: &mut Server, attacker: EntityId) {
-    let Some(p) = s.players.get(&attacker).filter(|p| component(p.inventory.held(), "piercing_weapon").is_object()) else { return };
-    let (dim, eye, look) = (p.body.dim, p.body.eye(), p.body.look().map(|c| c * 4.5));
-    let wall = raycast_solid(s.world(dim), eye, look).map_or(f64::INFINITY, |(_, _, at)| distance(at, eye) / 4.5);
-    if let Some((_, target)) = crate::projectile::first_hit(s, dim, eye, look, |e| e == attacker).filter(|h| h.0 < wall) {
-        player_attack(s, attacker, target);
-        crate::progress::trigger(s, attacker, "spear_mobs", crate::progress::Facts { number: 1, ..Default::default() });
-    }
-}
 /// Bonus of a falling mace.
 fn smash_damage(fallen: f32) -> f32 {
     match fallen {
@@ -289,7 +285,16 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
     s.fire(&mut e);
     let Event::Explode { power, cancelled: false, .. } = e else { return };
     let tnt = source.and_then(|i| s.world(dim).entities.get(&i)).is_some_and(|e| matches!(e.kind, Kind::Tnt { .. }));
-    let by_mob = blame(s, dim, source).is_some_and(|b| s.mob(b).is_some());
+    let missile = source.and_then(|i| s.world(dim).entities.get(&i)).is_some_and(|e| matches!(e.kind, Kind::Projectile(_)));
+    let by_mob = !tnt && (missile || blame(s, dim, source).is_some_and(|b| s.mob(b).is_some()));
+    let r = &s.rules;
+    let decay = if tnt {
+        r.tnt_explosion_drop_decay
+    } else if by_mob {
+        r.mob_explosion_drop_decay
+    } else {
+        r.block_explosion_drop_decay
+    };
     let soft = source.and_then(|i| s.body(i)).is_some_and(crate::bosses::dangerous);
     let blocks = if by_mob && !s.rules.mob_griefing { Default::default() } else { blasted(s, dim, pos, power, soft) };
     let cause = Cause { kind: damage, attacker: blame(s, dim, source), direct: source, at: None };
@@ -309,7 +314,7 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
             continue;
         }
         let ctx =
-            crate::loot::Context { block: state, explosion: (!tnt).then_some(power), data: crate::devices::entity(s, dim, p), ..Default::default() };
+            crate::loot::Context { block: state, explosion: decay.then_some(power), data: crate::devices::entity(s, dim, p), ..Default::default() };
         let dropped = if b.loot.is_empty() { vec![] } else { crate::loot::roll(b.loot, ctx) };
         s.set_block(dim, p, 0);
         for mut i in dropped {

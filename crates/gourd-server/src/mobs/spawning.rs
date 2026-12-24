@@ -11,7 +11,7 @@ use gourd_data::{
 };
 use gourd_protocol::{Nbt, compound};
 use gourd_world::{BlockEntity, BlockPos, Chunk, ChunkPos, Dim, Spawn as Entry};
-use rand::{Rng, SeedableRng, rngs::SmallRng, seq::IteratorRandom};
+use rand::{Rng, SeedableRng, rngs::SmallRng};
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -186,9 +186,6 @@ pub fn tick(s: &mut Server) {
     }
     if s.config.spawn_mobs && s.rules.spawn_mobs {
         (0..s.worlds.len()).for_each(|i| natural(s, i));
-        if s.tick.is_multiple_of(24000) {
-            wandering_trader(s);
-        }
         // every one or two minutes
         if s.rules.spawn_monsters && s.rules.spawn_phantoms && s.tick.is_multiple_of(20) && rand::random_range(0..90) == 0 {
             phantoms(s);
@@ -321,7 +318,7 @@ fn natural(s: &mut Server, i: usize) {
         }
         left[c] = left[c].saturating_sub(born.len());
         for (kind, pos) in born {
-            spawn_with(s, dim, pos, kind, |_, _| {});
+            spawn_with(s, dim, pos, kind, |b, _| super::raid::finish_spawn(b));
         }
     }
 }
@@ -433,25 +430,6 @@ fn phantoms(s: &mut Server) {
     }
     for at in born {
         spawn_with(s, Dim::Overworld, at, e::PHANTOM, |_, _| {});
-    }
-}
-
-/// Now and then a trader with two llamas visits someone.
-fn wandering_trader(s: &mut Server) {
-    let mut rng = SmallRng::from_rng(&mut rand::rng());
-    let Some(p) = s.players.values().filter(|p| p.body.dim == Dim::Overworld).choose(&mut rng) else { return };
-    let here = p.body.block_pos();
-    if rng.random_range(0..10) > 0 || s.worlds[0].entities.values().any(|e| e.body.kind == e::WANDERING_TRADER) {
-        return;
-    }
-    let (x, z) = (here.0 + rng.random_range(-40..=40), here.2 + rng.random_range(-40..=40));
-    let Some(c) = s.worlds[0].chunk_at((x, 0, z)) else { return };
-    let at = [x as f64 + 0.5, c.surface(x, z) as f64, z as f64 + 0.5];
-    if physics::medium(&s.worlds[0], &crate::entity::Body::new(e::WANDERING_TRADER, Dim::Overworld, at)).water > 0.0 {
-        return;
-    }
-    for kind in [e::WANDERING_TRADER, e::TRADER_LLAMA, e::TRADER_LLAMA] {
-        spawn_with(s, Dim::Overworld, at, kind, |_, _| {});
     }
 }
 

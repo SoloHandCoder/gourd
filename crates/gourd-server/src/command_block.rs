@@ -200,7 +200,7 @@ pub fn tick(s: &mut Server) {
     let carts = carts.filter(|(w, e)| e.body.kind == gourd_data::entity::COMMAND_BLOCK_MINECART && !e.removed && on_rail(w, &e.body));
     let due: Vec<EntityId> = carts.filter(|(_, e)| e.body.age.is_multiple_of(CART_DELAY)).map(|(_, e)| e.body.id).collect();
     for id in due {
-        perform(s, Source::Minecart(id));
+        s.contained(crate::contain::Culprit::Entity(id), |s| _ = perform(s, Source::Minecart(id)));
     }
 }
 /// The client opens the window of a cart by itself, from its metadata.

@@ -28,7 +28,7 @@ pub fn tick(s: &mut Server) {
         let orbs: Vec<EntityId> =
             s.world(d).entities.iter().filter(|(_, e)| matches!(e.kind, Kind::Xp { .. }) && !e.removed).map(|(i, _)| *i).collect();
         for &id in &orbs {
-            tick_orb(s, d, id);
+            s.contained(crate::contain::Culprit::Entity(id), |s| tick_orb(s, d, id));
         }
         if s.tick % 20 == 0 {
             merge(s, d, &orbs);
@@ -37,7 +37,7 @@ pub fn tick(s: &mut Server) {
 }
 fn tick_orb(s: &mut Server, dim: Dim, id: EntityId) {
     let near = {
-        let b = &s.world(dim).entities[&id].body;
+        let Some(b) = s.world(dim).entities.get(&id).map(|e| &e.body) else { return };
         let dist = |p: &crate::player::Player| crate::entity::distance(p.body.pos, b.pos);
         let players = s.players.values().filter(|p| p.body.dim == dim && !p.dead && p.gamemode != crate::player::GameMode::Spectator);
         players.map(|p| (p.body.id, dist(p), p.body.eye())).filter(|p| p.1 < 8.0).min_by(|a, b| a.1.total_cmp(&b.1))

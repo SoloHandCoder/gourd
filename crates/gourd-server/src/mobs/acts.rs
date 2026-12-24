@@ -1,6 +1,7 @@
 //! What mobs do to others, carried out after all of them decided.
 use super::table::{Shot, Target, def};
-use super::{Look, drop_xp, fangs, looks, spawn_mob, spawn_with};
+use super::{Look, drop_xp, fangs, gifts, looks, raid, spawn_mob, spawn_with, village};
+use crate::contain::Culprit;
 use crate::entity::{EntityId, Kind, Vec3, distance};
 use crate::physics;
 use crate::progress::Facts;
@@ -30,6 +31,12 @@ pub enum Act {
     SummonVexes,
     /// Has a child with someone.
     Breed(EntityId),
+    /// A villager thinks about its life, works, or finds no way to its work.
+    Village,
+    Work,
+    GiveUp,
+    /// What kept it busy is over.
+    Done,
     /// Entity event shown by clients.
     Event(u8),
     /// Its own noise: sound id and volume.
@@ -50,7 +57,8 @@ pub fn run(s: &mut Server, acts: Vec<(EntityId, Act)>) {
         // earlier acts of the same tick may have killed or removed it
         let still_there = s.entity(id).is_none_or(|e| !e.removed && e.mob().is_none_or(super::Mob::alive));
         if still_there || matches!(a, Act::Vanish | Act::Event(_) | Act::Sound(..)) {
-            act(s, id, a);
+            let who = if s.players.contains_key(&id) { Culprit::Player(id) } else { Culprit::Entity(id) };
+            s.contained(who, |s| act(s, id, a));
         }
     }
 }
@@ -93,7 +101,12 @@ fn act(s: &mut Server, id: EntityId, a: Act) {
                 spawn_with(s, dim, p, e::VEX, |_, m| m.target = target);
             }
         }
+        Act::Breed(with) if kind == e::VILLAGER => village::birth(s, id, with),
         Act::Breed(with) => breed(s, id, with),
+        Act::Village => village::think(s, id),
+        Act::Work => village::work(s, id),
+        Act::Done => gifts::done(s, id),
+        Act::GiveUp => village::give_up(s, id),
         Act::Event(n) => event(s, id, n),
         Act::Sound(sound, volume) => cry(s, id, sound, volume),
         Act::EatGrass if s.rules.mob_griefing => {
@@ -140,7 +153,7 @@ fn act(s: &mut Server, id: EntityId, a: Act) {
                 s.sound(dim, pos, if open { sound::BLOCK_WOODEN_DOOR_OPEN } else { sound::BLOCK_WOODEN_DOOR_CLOSE }, 4, 1.0, 1.0, None);
             }
         }
-        Act::Convert(into) => convert(s, id, into),
+        Act::Convert(into) => _ = convert(s, id, into),
         Act::Buck => buck(s, id),
         Act::Vanish => {
             event(s, id, 60);
@@ -314,26 +327,34 @@ fn mix(a: u8, b: u8) -> u8 {
     made.unwrap_or(if rand::random() { a } else { b })
 }
 
-pub fn convert(s: &mut Server, id: EntityId, into: u16) {
+pub fn convert(s: &mut Server, id: EntityId, into: u16) -> Option<EntityId> {
+    gifts::spill(s, id);
     super::dismount(s, id);
     for rider in s.body(id).map_or(vec![], |b| b.passengers.clone()) {
         super::dismount(s, rider);
     }
-    let Some(old) = s.entity_mut(id) else { return };
+    let old = s.entity_mut(id)?;
     old.removed = true;
+    let own = matches!(into, e::WITCH | e::ZOMBIFIED_PIGLIN);
     let (dim, pos, yaw, gear, leash) = (old.body.dim, old.body.pos, old.body.yaw, old.body.equipment.clone(), old.body.leash);
     let kept = ["drop_chances", "CanPickUpLoot"].map(|k| (k, old.body.nbt.get(k).cloned()));
-    let Some(m) = old.mob() else { return };
+    let m = old.mob()?;
     let (small, name, persistent, villager, age) = (m.small, m.name.clone(), m.persistent, m.villager.clone(), m.age);
     let healer = m.cure.and_then(|c| c.1);
     let new = spawn_with(s, dim, pos, into, |b, m| {
-        (b.yaw, b.equipment, b.leash) = (yaw, gear, leash);
+        (b.yaw, b.leash) = (yaw, leash);
+        if !own {
+            b.equipment = gear;
+        }
         kept.into_iter().filter_map(|(k, v)| Some((k, v?))).for_each(|(k, v)| b.nbt.set(k, v));
         // villagers grow up, their undead cousins don't
         m.small = into != e::VILLAGER && (small || into == e::ZOMBIE_VILLAGER && age < 0);
         m.age = if into == e::VILLAGER && small { -24000 } else { 0 };
         (m.name, m.persistent) = (name, persistent);
-        m.villager = villager.or(m.villager.take());
+        m.villager = if own { None } else { villager.or(m.villager.take()) };
+        if let Some(v) = m.villager.as_mut().filter(|_| into != e::VILLAGER) {
+            v.life.leave();
+        }
     });
     if into == e::DROWNED {
         s.sound(dim, pos, sound::ENTITY_ZOMBIE_CONVERTED_TO_DROWNED, 5, 1.0, 1.0, None);
@@ -343,9 +364,12 @@ pub fn convert(s: &mut Server, id: EntityId, into: u16) {
         s.level_event(dim, crate::entity::block_pos(pos), 1027, 0, None);
         let healer = s.players.values().find(|p| Some(p.profile.uuid) == healer).map(|p| p.body.id);
         if let Some(p) = healer {
+            let uuid = s.players[&p].profile.uuid;
+            village::remember(s, new, uuid, village::Deed::Cured);
             crate::progress::trigger(s, p, "cured_zombie_villager", Facts { entity: Some(new), ..Default::default() });
         }
     }
+    new
 }
 
 fn buck(s: &mut Server, id: EntityId) {
@@ -370,19 +394,34 @@ fn buck(s: &mut Server, id: EntityId) {
     }
 }
 
+/// Whose doing it is: the player itself, or the owner of a tame wolf if they are here. The first says whether it counts as a player's.
+pub fn master(s: &Server, attacker: Option<EntityId>) -> (bool, Option<EntityId>) {
+    let Some(a) = attacker else { return (false, None) };
+    if s.players.contains_key(&a) {
+        return (true, Some(a));
+    }
+    let wolf = s.body(a).is_some_and(|b| b.kind == e::WOLF);
+    let Some(m) = s.mob(a).filter(|m| wolf && m.tame) else { return (false, None) };
+    (true, s.players.values().find(|p| Some(p.profile.uuid) == m.owner).map(|p| p.body.id))
+}
 /// Called by `survival::hurt` after a mob lost health: it gets angry or runs.
 pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
     let by_player = cause.attacker.is_some_and(|a| s.players.contains_key(&a));
+    if cause.attacker.is_some() {
+        gifts::disturbed(s, id, by_player);
+    }
     // creative players are not worth fighting
     let foe = cause.attacker.filter(|a| *a != id && s.players.get(a).is_none_or(|p| p.can_be_hurt()));
+    let counts = master(s, cause.attacker).0;
     let owner = foe.and_then(|f| s.players.get(&f)).map(|p| p.profile.uuid);
+    let universal = s.rules.universal_anger;
     let Some(e) = s.entity_mut(id) else { return };
     let (kind, dim, pos, age) = (e.body.kind, e.body.dim, e.body.pos, e.body.age);
     let (Some(d), Some(m)) = (def(kind), e.mob_mut()) else { return };
     m.ai.panic = 100;
     m.love = 0;
     m.idle = 0;
-    if by_player {
+    if counts {
         m.hit_by_player = Some(age);
     }
     if m.sitting && kind != e::PARROT {
@@ -395,14 +434,19 @@ pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
         && !own
     {
         let tame = m.tame;
-        anger(m, foe);
+        let rage_all = universal && by_player;
+        if rage_all {
+            rage(m)
+        } else {
+            anger(m, foe)
+        }
         if group {
             for e in s.world_mut(dim).entities.values_mut() {
                 let near = e.body.kind == kind && distance(e.body.pos, pos) < 20.0;
                 if let Some(m) =
                     e.mob_mut().filter(|m| near && m.target.is_none() && m.tame == tame && m.alive() && m.owner.is_none_or(|o| Some(o) != owner))
                 {
-                    anger(m, foe);
+                    if rage_all { rage(m) } else { anger(m, foe) }
                 }
             }
         }
@@ -414,6 +458,9 @@ pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
     }
     if kind == e::VILLAGER {
         event(s, id, 13);
+        if let Some(uuid) = attacker {
+            village::remember(s, id, uuid, village::Deed::Hurt);
+        }
         for e in s.world_mut(dim).entities.values_mut() {
             if e.body.kind == e::IRON_GOLEM
                 && distance(e.body.pos, pos) < 24.0
@@ -424,9 +471,25 @@ pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
         }
     }
 }
-fn anger(m: &mut super::Mob, foe: EntityId) {
+pub(super) fn anger(m: &mut super::Mob, foe: EntityId) {
     m.target = Some(foe);
+    m.grudge = Some(foe);
     m.anger = random_range(400..800);
+}
+/// Angry at every player rather than the one who did it.
+fn rage(m: &mut super::Mob) {
+    (m.target, m.grudge, m.anger) = (None, None, random_range(400..800));
+}
+/// Those who were after a player let it be.
+pub fn forgive(s: &mut Server, player: EntityId) {
+    let Some((dim, pos)) = s.body(player).map(|b| (b.dim, b.pos)) else { return };
+    let apart = |p: Vec3, i: usize| (p[i] - pos[i]).abs();
+    let near = |p: Vec3| apart(p, 0).max(apart(p, 2)) <= 32.0 && apart(p, 1) <= 10.0;
+    for x in s.world_mut(dim).entities.values_mut().filter(|x| near(x.body.pos)) {
+        if let Some(m) = x.mob_mut().filter(|m| m.grudge == Some(player)) {
+            (m.target, m.grudge, m.anger) = (None, None, 0);
+        }
+    }
 }
 /// Tame wolves near `pos` attack `foe`.
 fn set_pets(s: &mut Server, dim: gourd_world::Dim, pos: Vec3, owner: uuid::Uuid, foe: EntityId) {
@@ -447,7 +510,7 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool, items: Opti
     if crate::bosses::died(s, id) {
         return;
     }
-    let by_player = cause.attacker.is_some_and(|a| s.players.contains_key(&a));
+    let by_player = master(s, cause.attacker).0;
     let loot = items.unwrap_or_else(|| if drops { loot(s, id, cause) } else { vec![] });
     let Some(entity) = s.entity_mut(id) else { return };
     let (b, Kind::Mob(m)) = (&mut entity.body, &mut entity.kind) else { return };
@@ -459,6 +522,15 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool, items: Opti
     let (dim, pos, kind) = (b.dim, b.pos, b.kind);
     let (size, baby, small, villager) = (m.look.size, m.baby(), m.small, m.villager.is_some());
     let by_player = by_player || m.hit_by_player.is_some_and(|a| b.age - a < 100);
+    // all of it is in the loot already
+    b.gear.iter_mut().for_each(|i| *i = ItemStack::EMPTY);
+    crate::cargo::unload(b);
+    gifts::unload(b);
+    let killer = cause.attacker.and_then(|a| s.players.get(&a)).map(|p| p.profile.uuid);
+    raid::died(s, id, killer);
+    if let Some(killer) = cause.attacker.filter(|a| s.players.contains_key(a)) {
+        gifts::thank(s, dim, id, killer);
+    }
     super::dismount(s, id);
     for p in s.body(id).map_or(vec![], |b| b.passengers.clone()) {
         super::dismount(s, p);
@@ -477,13 +549,19 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool, items: Opti
             });
         }
     }
+    if kind == e::VILLAGER
+        && let Some(uuid) = cause.attacker.and_then(|a| s.players.get(&a)).map(|p| p.profile.uuid)
+    {
+        village::witness(s, dim, pos, uuid, village::Deed::Killed);
+    }
     // villagers killed by zombies may come back
     if kind == e::VILLAGER
         && villager
         && cause.attacker.and_then(|a| s.body(a)).is_some_and(|a| a.ty().supers.contains(&"Zombie"))
         && random_range(0..2) < s.difficulty() - 1
     {
-        return convert(s, id, e::ZOMBIE_VILLAGER);
+        convert(s, id, e::ZOMBIE_VILLAGER);
+        return;
     }
     let base = def(kind).map_or(0, |d| d.xp) as i32;
     let worth = match kind {
@@ -505,7 +583,8 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool, items: Opti
 
 /// What a mob would leave now. Saddles, armour and what it picked up are only there with some luck.
 pub fn loot(s: &mut Server, id: EntityId, cause: Cause) -> Vec<ItemStack> {
-    let by_player = cause.attacker.is_some_and(|a| s.players.contains_key(&a));
+    let by_player = master(s, cause.attacker).0;
+    crate::cargo::fill(s, id, None);
     let Some(crate::entity::Entity { body: b, kind: Kind::Mob(m), .. }) = s.entity(id) else { return vec![] };
     let (kind, size, baby, small, look) = (b.kind, m.look.size, m.baby(), m.small, m.look.clone());
     let by_player = by_player || m.hit_by_player.is_some_and(|a| b.age - a < 100);
@@ -527,9 +606,12 @@ pub fn loot(s: &mut Server, id: EntityId, cause: Cause) -> Vec<ItemStack> {
         }
         worn.push(item);
     }
+    let mut carried = gifts::carried(b);
     if baby && !small {
-        return vec![];
+        return carried;
     }
+    carried.extend(crate::cargo::carried(b));
+    let captain = s.body(id).is_some_and(raid::is_captain);
     let tool = cause.attacker.and_then(|a| s.body(a)).map(|a| a.equipment[0].clone());
     let killer = cause.attacker.and_then(|a| s.body(a)).map(|a| a.kind);
     let ctx = crate::loot::Context {
@@ -540,6 +622,7 @@ pub fn loot(s: &mut Server, id: EntityId, cause: Cause) -> Vec<ItemStack> {
         killer,
         size,
         baby,
+        captain,
         ..Default::default()
     };
     let mut loot = if s.rules.mob_drops { crate::loot::roll(gourd_data::entity_type(kind).loot, ctx) } else { vec![] };
@@ -551,6 +634,7 @@ pub fn loot(s: &mut Server, id: EntityId, cause: Cause) -> Vec<ItemStack> {
     if kind == e::WITHER && s.rules.mob_drops {
         loot.push(ItemStack::new(item::NETHER_STAR, 1));
     }
+    loot.extend(carried);
     if s.rules.mob_drops {
         loot.extend(gear);
         loot.extend(worn);

@@ -4,6 +4,8 @@ use gourd_data::State;
 use gourd_data::fast::{HashMap, HashSet};
 use gourd_world::{BlockPos, Chunk, ChunkPos, Dim};
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
 
 pub struct World {
     pub dim: Dim,
@@ -48,6 +50,8 @@ pub struct World {
     pub unknown_entities: HashMap<ChunkPos, Vec<gourd_protocol::Nbt>>,
     /// Chunks whose last save contained entities.
     pub(crate) stored_entities: gourd_data::fast::HashSet<ChunkPos>,
+    /// Entities whose handling failed on some thread, see `contain`.
+    pub(crate) faulty: Vec<EntityId>,
 }
 
 impl World {
@@ -78,6 +82,7 @@ impl World {
             held: HashMap::default(),
             unknown_entities: HashMap::default(),
             stored_entities: Default::default(),
+            faulty: vec![],
         }
     }
     pub fn chunk_at(&self, (x, _, z): BlockPos) -> Option<&Chunk> {
@@ -112,8 +117,17 @@ impl World {
     pub fn ask<T: Send>(&mut self, f: impl Fn(&World, EntityId, &mut Entity) -> Option<T> + Sync) -> Vec<T> {
         let mut entities = std::mem::take(&mut self.entities);
         let mut all: Vec<_> = entities.iter_mut().filter(|(_, e)| !e.removed).collect();
-        let out = crate::near::pieces(&mut all, 256, |all| all.iter_mut().filter_map(|(id, e)| f(self, **id, e)).collect());
+        let failed = Mutex::new(vec![]);
+        let one = |id: EntityId, e: &mut Entity| {
+            // a panic must not take all the others along
+            catch_unwind(AssertUnwindSafe(|| f(self, id, e))).unwrap_or_else(|_| {
+                failed.lock().unwrap().push(id);
+                None
+            })
+        };
+        let out = crate::near::pieces(&mut all, 256, |all| all.iter_mut().filter_map(|(id, e)| one(**id, e)).collect());
         self.entities = entities;
+        self.faulty.extend(failed.into_inner().unwrap());
         out
     }
     /// Block state, air where nothing is loaded.

@@ -234,9 +234,9 @@ impl Server {
             .varint(self.config.max_players as i32)
             .varint(self.config.view_distance)
             .varint(self.config.simulation_distance)
-            .bool(false) // reduced debug info
+            .bool(self.rules.reduced_debug_info)
             .bool(!self.rules.immediate_respawn) // death screen
-            .bool(false); // limited crafting
+            .bool(self.rules.limited_crafting);
         p.send(p.spawn_info(login, self.config.world_type == "flat").bool(self.config.online_mode).bool(false));
         p.send(Packet::new(s2c::CHANGE_DIFFICULTY).varint(self.difficulty()).bool(false));
         p.send_abilities();

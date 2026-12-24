@@ -215,6 +215,7 @@ impl Server {
         let read = |r: Result<Option<Nbt>>| r.inspect_err(|e| tracing::error!("could not read saved data: {e:#}")).ok().flatten();
         self.scoreboard = crate::scoreboard::Scoreboard::load(read(read_data(&*storage, "scoreboard")));
         self.bossbars = crate::bossbar::BossBars::load(read(read_data(&*storage, "custom_boss_events")));
+        self.raids = crate::mobs::raid::Raids::load(&*storage);
         self.sequences = crate::sequences::Sequences::load(read(read_data(&*storage, "random_sequences")));
         if let Some(own) = read(read_data(&*storage, "world_clocks")).as_ref().and_then(|c| c.get("minecraft:overworld")) {
             let c = &mut self.clock;
@@ -237,6 +238,7 @@ impl Server {
         write_data(storage, "scoreboard", self.scoreboard.save())?;
         write_data(storage, "custom_boss_events", self.bossbars.save())?;
         write_data(storage, "scheduled_events", self.functions.save_events())?;
+        self.raids.save(storage, self.tick)?;
         write_data(storage, "random_sequences", self.sequences.save())?;
         self.storages.save()?;
         for w in &self.worlds {
@@ -343,7 +345,7 @@ mod tests {
         std::fs::write(dir.0.join("gamerules.json"), r#"{ "mob_griefing": false }"#).unwrap();
         let storage = open(&mut c).unwrap().storage;
         assert!(!crate::rules::Rules::load(&c, &*storage).mob_griefing);
-        let saved = compound! { "minecraft:keep_inventory" => true, "minecraft:random_tick_speed" => 0, "minecraft:raids" => false };
+        let saved = compound! { "minecraft:keep_inventory" => true, "minecraft:random_tick_speed" => 0, "minecraft:max_minecart_speed" => 9 };
         write_data(&*storage, "game_rules", saved).unwrap();
         let mut rules = crate::rules::Rules::load(&c, &*storage);
         assert_eq!((rules.keep_inventory, rules.random_tick_speed, rules.mob_griefing), (true, 0, true));
@@ -351,8 +353,8 @@ mod tests {
         rules.save(&*storage).unwrap();
         let n = read_data(&*storage, "game_rules").unwrap().unwrap();
         let value = |k: &str| n.i64(&format!("minecraft:{k}"));
-        let all = ["keep_inventory", "random_tick_speed", "raids", "fall_damage", "mob_drops"].map(value);
-        assert_eq!(all, [Some(1), Some(0), Some(0), Some(0), Some(1)]);
+        let all = ["keep_inventory", "random_tick_speed", "max_minecart_speed", "fall_damage", "mob_drops"].map(value);
+        assert_eq!(all, [Some(1), Some(0), Some(9), Some(0), Some(1)]);
     }
 
     #[test]

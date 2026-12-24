@@ -1,7 +1,7 @@
 use crate::rt::{act, ask};
-use crate::{Block, Item, Player, Pos, Ticks, World};
+use crate::{Block, Container, Item, Player, Pos, Ticks, World};
 use gourd_plugin_types::state;
-use gourd_plugin_types::{BlockPos, EntityChange, EntityInfo, EntityRef, Request, Slot};
+use gourd_plugin_types::{BlockPos, ContainerRef, EntityChange, EntityInfo, EntityRef, Request, Slot};
 use serde::{Deserialize, Serialize};
 
 /// Anything that isn't a block: mobs, dropped items, arrows, holograms and [players](Player).
@@ -341,6 +341,18 @@ impl Entity {
     #[track_caller]
     pub fn untame(&self) {
         self.change(EntityChange::Owner(None));
+    }
+    /// What a minecart or boat with a chest, or a donkey, mule or llama with one carries. `None` if it has no chest.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(player: Player) {
+    /// if let Some(chest) = player.vehicle().and_then(|donkey| donkey.container()) {
+    ///     chest.add(("wheat", 16));
+    /// }
+    /// # }
+    /// ```
+    pub fn container(&self) -> Option<Container> {
+        Some(Container(ContainerRef::Entity(self.0))).filter(Container::exists)
     }
     /// Whom a mob is attacking.
     pub fn target(&self) -> Option<Entity> {

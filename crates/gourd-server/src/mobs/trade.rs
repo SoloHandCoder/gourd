@@ -14,7 +14,7 @@ pub const NONE: u16 = 0;
 /// Experience needed to reach each level.
 const LEVELS: [i32; 5] = [0, 10, 70, 150, 250];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Offer {
     pub wants: ItemStack,
     pub also: ItemStack,
@@ -24,6 +24,10 @@ pub struct Offer {
     pub xp: i32,
     /// How strongly reputation and demand change the price.
     pub factor: f32,
+    /// Rises while it sells out, and with it the price.
+    pub demand: i32,
+    /// Added to the price for the player who looks at it.
+    pub special: i32,
     /// As it was stored, with things we don't use.
     pub stored: Option<Nbt>,
 }
@@ -38,9 +42,8 @@ pub struct Villager {
     pub offers: Vec<Offer>,
     /// `Server::game_time` when goods last came back.
     pub restocked: u64,
+    pub life: super::village::Life,
 }
-/// Ticks between two restocks, half a day.
-const RESTOCK: u64 = 12000;
 
 impl Villager {
     pub fn new(biome: u16) -> Self {
@@ -55,7 +58,15 @@ impl Villager {
             _ if b.contains("taiga") || b.contains("windswept") => "taiga",
             _ => "plains",
         };
-        Self { home: id_of("villager_type", home).unwrap_or(0), profession: NONE, level: 1, xp: 0, offers: vec![], restocked: 0 }
+        Self {
+            home: id_of("villager_type", home).unwrap_or(0),
+            profession: NONE,
+            level: 1,
+            xp: 0,
+            offers: vec![],
+            restocked: 0,
+            life: Default::default(),
+        }
     }
     /// Wandering traders sell a bit of everything.
     pub fn wandering() -> Self {
@@ -169,24 +180,34 @@ fn offer(t: &Value) -> Option<Offer> {
         max_uses: t["max_uses"].as_i64().unwrap_or(4) as i32,
         xp: t["xp"].as_i64().unwrap_or(1) as i32,
         factor: t["reputation_discount"].as_f64().unwrap_or(0.0) as f32,
-        stored: None,
+        ..Offer::default()
     })
 }
 
 impl Offer {
+    /// What it costs right now, of the first item.
+    pub fn price(&self) -> i32 {
+        let more = (self.wants.count as f32 * self.demand as f32 * self.factor).floor().max(0.0) as i32;
+        (self.wants.count.saturating_add(more).saturating_add(self.special)).clamp(1, self.wants.max_stack().max(1))
+    }
+    /// New goods: what sold well gets more expensive, the rest cheaper.
+    pub fn settle(&mut self) {
+        self.demand = self.demand.saturating_add(2 * self.uses - self.max_uses);
+        self.uses = 0;
+    }
     /// Is this enough payment? Damage and names don't matter to them, only the item.
     pub fn paid(&self, a: &ItemStack, b: &ItemStack) -> bool {
         let enough = |have: &ItemStack, want: &ItemStack| want.is_empty() && have.is_empty() || have.id == want.id && have.count >= want.count;
         self.uses < self.max_uses && enough(a, &self.wants) && enough(b, &self.also)
     }
     pub fn to_nbt(&self) -> Nbt {
-        let mut n = self.stored.clone().unwrap_or(compound! { "rewardExp" => true, "demand" => 0, "specialPrice" => 0 });
+        let mut n = self.stored.clone().unwrap_or(compound! { "rewardExp" => true });
         n.set("buy", self.wants.to_nbt());
         n.set("sell", self.gives.to_nbt());
         if !self.also.is_empty() {
             n.set("buyB", self.also.to_nbt());
         }
-        for (key, v) in [("uses", self.uses), ("maxUses", self.max_uses), ("xp", self.xp)] {
+        for (key, v) in [("uses", self.uses), ("maxUses", self.max_uses), ("xp", self.xp), ("demand", self.demand), ("specialPrice", self.special)] {
             n.set(key, v);
         }
         n.set("priceMultiplier", self.factor);
@@ -201,6 +222,8 @@ impl Offer {
             max_uses: n.i64("maxUses").unwrap_or(4) as i32,
             xp: n.i64("xp").unwrap_or(1) as i32,
             factor: n.f64("priceMultiplier").unwrap_or(0.0) as f32,
+            demand: n.i64("demand").unwrap_or(0) as i32,
+            special: n.i64("specialPrice").unwrap_or(0) as i32,
             stored: Some(n.clone()),
         })
     }
@@ -213,6 +236,9 @@ pub fn open(s: &mut Server, player: EntityId, merchant: EntityId) -> bool {
         v.restock();
     }
     draw_maps(s, merchant);
+    if !busy {
+        haggle(s, player, merchant);
+    }
     let Some(entity) = s.entity_mut(merchant) else { return false };
     let kind = entity.body.kind;
     let Some(m) = entity.mob_mut() else { return false };
@@ -233,6 +259,25 @@ pub fn open(s: &mut Server, player: EntityId, merchant: EntityId) -> bool {
         send_offers(s, player, merchant, window);
     }
     true
+}
+
+/// Prices for a player: friends pay less, and so do heroes.
+fn haggle(s: &mut Server, player: EntityId, merchant: EntityId) {
+    let Some(p) = s.players.get(&player) else { return };
+    let (uuid, hero) = (p.profile.uuid, crate::effects::level(&p.body, gourd_data::effect::HERO_OF_THE_VILLAGE));
+    let Some(v) = s.mob_mut(merchant).and_then(|m| m.villager.as_mut()) else { return };
+    let opinion = v.life.opinion(uuid);
+    for o in &mut v.offers {
+        o.special = -((opinion as f32 * o.factor).floor() as i32);
+        if let Some(level) = hero {
+            o.special -= (((0.3 + 0.0625 * level as f64) * o.wants.count as f64) as i32).max(1);
+        }
+    }
+}
+/// The offers as someone sees them who has to pay for them.
+pub fn priced(offers: &[Offer]) -> Vec<Offer> {
+    let real = |o: &Offer| Offer { wants: ItemStack { count: o.price(), ..o.wants.clone() }, ..o.clone() };
+    offers.iter().map(real).collect()
 }
 
 /// Finds what the maps on offer lead to, and drops those that lead nowhere.
@@ -265,9 +310,9 @@ fn send_offers(s: &Server, player: EntityId, merchant: EntityId, window: i32) {
             .i32(o.uses)
             .i32(o.max_uses)
             .i32(o.xp)
-            .i32(0)
+            .i32(o.special)
             .f32(o.factor)
-            .i32(0)
+            .i32(o.demand)
     });
     let villager = s.body(merchant).is_some_and(|b| b.kind == e::VILLAGER);
     p.send(k.varint(v.level).varint(v.xp).bool(villager).bool(villager));
@@ -294,8 +339,13 @@ pub fn sold(s: &mut Server, player: EntityId, merchant: EntityId, i: usize) {
         }
         acts.push((merchant, Act::Event(14)));
         draw_maps(s, merchant);
+        crate::survival::add_effect(s, merchant, gourd_data::effect::REGENERATION, 0, 200);
     }
     super::acts::run(s, acts);
+    if let Some(uuid) = s.players.get(&player).map(|p| p.profile.uuid) {
+        super::village::remember(s, merchant, uuid, super::village::Deed::Traded);
+        haggle(s, player, merchant);
+    }
     crate::progress::count(s, player, "traded_with_villager", 1);
     crate::progress::made(s, player, None, &gives, &[]);
     let f = crate::progress::Facts { item: Some(&gives), entity: Some(merchant), ..Default::default() };
@@ -305,23 +355,6 @@ pub fn sold(s: &mut Server, player: EntityId, merchant: EntityId, i: usize) {
     }
 }
 
-/// Goods come back twice a day.
-pub fn tick(s: &mut Server) {
-    // by the clock of each villager: nobody misses it for being unloaded or because the time was changed
-    if s.tick.is_multiple_of(100) {
-        let now = s.game_time;
-        let busy: Vec<EntityId> = s.players.values().filter_map(|p| Some(containers::merchant(p)?.0)).collect();
-        for e in s.worlds.iter_mut().flat_map(|w| w.entities.values_mut()).filter(|e| e.body.kind == e::VILLAGER && !busy.contains(&e.body.id)) {
-            if let Some(v) = e.mob_mut().and_then(|m| m.villager.as_mut())
-                && (now >= v.restocked + RESTOCK || now < v.restocked)
-                && v.offers.iter().any(|o| o.uses > 0)
-            {
-                v.offers.iter_mut().for_each(|o| o.uses = 0);
-                v.restocked = now;
-            }
-        }
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

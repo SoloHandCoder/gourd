@@ -2,7 +2,7 @@
 use crate::entity::{Body, EntityId, Kind, Vec3};
 use crate::server::Server;
 use crate::survival::{Cause, hurt, ignite};
-use gourd_data::{damage_type, entity, info, sound, state};
+use gourd_data::{block_in_tag, block_of, damage_type, entity, info, prop, sound, state};
 use gourd_protocol::{Nbt, Packet, compound};
 use gourd_world::{BlockPos, Dim};
 
@@ -137,9 +137,12 @@ pub fn lightning(s: &mut Server, dim: Dim, pos: Vec3) -> Vec<EntityId> {
     let mut struck = vec![];
     for (id, at) in crate::projectile::living_near(s, dim, pos, 6.0) {
         if (at[0] - pos[0]).abs() <= 3.0 && (at[2] - pos[2]).abs() <= 3.0 {
+            struck.push(id);
+            if crate::mobs::struck(s, id) {
+                continue;
+            }
             ignite(s, id, 160);
             hurt(s, id, 5.0, Cause::new(damage_type::LIGHTNING_BOLT));
-            struck.push(id);
         }
     }
     let spared: Vec<EntityId> = crate::projectile::living_near(s, dim, pos, 15.0).into_iter().map(|n| n.0).filter(|n| !struck.contains(n)).collect();
@@ -153,11 +156,64 @@ impl Server {
         dim == Dim::Overworld && self.weather.raining() && open_to_rain(self.world(dim), p)
     }
 }
+/// Height of the sea; far above it gets colder.
+const SEA: i32 = 63;
+
+/// Water freezes, snow piles up and cauldrons fill at one place of the chunk.
+pub fn precipitation(s: &mut Server, dim: Dim, chunk: gourd_world::ChunkPos) {
+    let (x, z) = (chunk.0 * 16 + rand::random_range(0..16), chunk.1 * 16 + rand::random_range(0..16));
+    let w = s.world(dim);
+    let Some(c) = w.chunk_at((x, 0, z)) else { return };
+    let y = c.surface(x, z);
+    let (top, below) = ((x, y, z), (x, y - 1, z));
+    if !w.in_height(y - 1) {
+        return;
+    }
+    let biome = c.biome(x, y, z);
+    let cold = |y| gourd_worldgen::cold(biome, x, y, z, SEA);
+    let (here, ground) = (c.get(x, y, z), c.get(x, y - 1, z));
+    let dark = |y| c.light(x, y, z).1 < 10;
+    let water = |p| info(w.get(p)).fluid_kind() == 1;
+    let shore = || ![(x + 1, y - 1, z), (x - 1, y - 1, z), (x, y - 1, z + 1), (x, y - 1, z - 1)].into_iter().all(water);
+    let freezes = block_of(ground).name == "water" && info(ground).fluid_source() && cold(y - 1) && dark(y - 1) && shore();
+    let dim_above = dark(y);
+    if freezes {
+        s.set_block(dim, below, state::ICE);
+    }
+    if !s.weather.raining() || gourd_data::BIOMES[gourd_data::name_of("worldgen/biome", biome)]["has_precipitation"] == false {
+        return;
+    }
+    let most = s.rules.max_snow_accumulation_height.clamp(0, 8);
+    let snow = block_of(here).name == "snow";
+    if most > 0 && cold(y) && dim_above && !freezes {
+        let layers: i32 = prop(here, "layers").and_then(|l| l.parse().ok()).unwrap_or(0);
+        if snow && layers < most {
+            s.set_block(dim, top, gourd_data::with(here, "layers", &(layers + 1).to_string()));
+        } else if here == 0 && holds_snow(ground) {
+            s.set_block(dim, top, state::SNOW);
+        }
+    }
+    let (name, cold) = (block_of(ground).name, cold(y - 1));
+    if !name.ends_with("cauldron") || rand::random::<f32>() >= if cold { 0.1 } else { 0.05 } {
+        return;
+    }
+    let full = if cold { "powder_snow_cauldron" } else { "water_cauldron" };
+    let level: i32 = prop(ground, "level").and_then(|l| l.parse().ok()).unwrap_or(0);
+    if (name == "cauldron" || name == full && level < 3)
+        && let Some(b) = gourd_data::block_by_name(full)
+    {
+        s.set_block(dim, below, gourd_data::with(b.default, "level", &(level + 1).to_string()));
+    }
+}
+/// Can a layer of snow lie on this?
+pub fn holds_snow(ground: gourd_data::State) -> bool {
+    !block_in_tag(ground, "cannot_support_snow_layer") && (block_in_tag(ground, "support_override_snow_layer") || info(ground).face_sturdy(1))
+}
 /// Would rain fall on this block if the weather was bad?
 pub fn open_to_rain(w: &crate::world::World, p: BlockPos) -> bool {
     let Some(c) = w.chunk_at(p) else { return false };
     let biome = &gourd_data::BIOMES[gourd_data::name_of("worldgen/biome", c.biome(p.0, p.1, p.2))];
-    biome["has_precipitation"] != false && biome["temperature"].as_f64().is_none_or(|t| t >= 0.15) && p.1 >= c.surface(p.0, p.2)
+    biome["has_precipitation"] != false && !gourd_worldgen::cold(c.biome(p.0, p.1, p.2), p.0, p.1, p.2, SEA) && p.1 >= c.surface(p.0, p.2)
 }
 
 #[cfg(test)]

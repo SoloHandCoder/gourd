@@ -236,6 +236,24 @@ fn chests() {
     containers::close(&mut r.s, alice);
     r.ask("p steal Bob", "open false");
 
+    // carts, also from far away, and not twice when they break
+    let before = r.total(item::DIAMOND, &[]);
+    let cart = r.summon("chest_minecart 0 -60 2");
+    r.ask("p cart", "cart true");
+    r.say(0, "~open chest_minecart");
+    r.ask("p put 0 diamond 9", "put into 27");
+    r.click(0, 0, 0, 0);
+    r.settle();
+    assert!(r.s.players[&alice].menu.is_some());
+    for _ in 0..20 {
+        r.clients[1].bot.send(Packet::new(c2s::ATTACK).varint(cart));
+        r.settle();
+    }
+    r.say(0, "~close chest_minecart");
+    assert!(r.s.players[&alice].menu.is_none());
+    assert_eq!(r.total(item::DIAMOND, &[]), 9 + before);
+    r.s.world_mut(W).entities.values_mut().for_each(|e| e.removed = true);
+
     // refusing to open a chest
     r.block(AT, "barrel", &[]);
     r.s.teleport(alice, [0.5, -60.0, 0.5], 0.0, 0.0);
@@ -341,6 +359,14 @@ fn death_drops() {
     survival::kill(&mut r.s, pig);
     assert_eq!(ground(&r), sorted(vec![(item::DIAMOND, 1), (item::STICK, 2)]));
     r.say(0, r#"now ["2 stick", "1 diamond"]"#);
+    r.s.world_mut(W).entities.values_mut().for_each(|e| e.removed = true);
+    r.s.tick();
+    // so is what a donkey carries, together with its chest
+    let donkey = r.summon(r#"donkey 20 -60 20 {Tame:1b,ChestedHorse:1b,Items:[{Slot:2b,id:"diamond",count:7}]}"#);
+    survival::kill(&mut r.s, donkey);
+    let (lying, count) = (ground(&r), |l: &[(u16, i32)], id| l.iter().filter(|i| i.0 == id).map(|i| i.1).sum::<i32>());
+    assert_eq!((count(&lying, item::DIAMOND), count(&lying, item::CHEST)), (7, 1), "{lying:?}");
+    r.say(0, "7 diamond");
     r.s.world_mut(W).entities.values_mut().for_each(|e| e.removed = true);
     r.s.tick();
     // what a player carries is there only once, whoever asks for it

@@ -153,7 +153,7 @@ fn empty(s: &mut Server, dim: Dim, p: BlockPos, st: State, mut stored: Vec<Nbt>,
                 b.out = 400;
             }
         } else if let (Some(t), Some(m)) = (guilty, s.mob_mut(id)) {
-            (m.target, m.anger) = (Some(t), random_range(400..800));
+            (m.target, m.grudge, m.anger) = (Some(t), Some(t), random_range(400..800));
         }
     }
 }
@@ -168,7 +168,8 @@ fn anger(s: &mut Server, dim: Dim, p: BlockPos) {
     let bees: Vec<EntityId> = s.world(dim).devices.bees.keys().copied().filter(|b| s.body(*b).is_some_and(|b| near(b.pos))).collect();
     for id in bees {
         if let Some(m) = s.mob_mut(id).filter(|m| m.target.is_none()) {
-            (m.target, m.anger) = (Some(players[random_range(0..players.len())]), random_range(400..800));
+            let foe = Some(players[random_range(0..players.len())]);
+            (m.target, m.grudge, m.anger) = (foe, foe, random_range(400..800));
         }
     }
 }

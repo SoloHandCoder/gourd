@@ -72,6 +72,8 @@ fn hand_out(s: &mut Server, dim: Dim, p: BlockPos, st: State, mut item: ItemStac
         } else {
             item = insert(s, dim, to, front ^ 1, item);
         }
+    } else if let Some(cart) = crate::cargo::cart_at(s, dim, to) {
+        item = crate::cargo::insert(s, cart, item);
     }
     if item.is_empty() {
         return false;

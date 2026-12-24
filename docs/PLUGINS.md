@@ -1122,7 +1122,7 @@ Everything has `e.player` unless noted. Those with a ✋ can be stopped with `e.
 | `on_drop_item` ✋, `on_pickup_item` ✋ | | `item` |
 | `on_inventory_click` ✋ | a click in a window | `slot`, `button`, `item` |
 | `on_creative_click` ✋ | someone in creative mode puts an item into a slot of their inventory | `slot`, `item` |
-| `on_open_container` ✋, `on_close_container` | a chest, furnace or anything else with a window | `block` |
+| `on_open_container` ✋, `on_close_container` | a chest, furnace or anything else with a window | `block`; `entity` for minecarts, boats and animals |
 | `on_craft`, `on_enchant` | they took what they crafted or smelted, or enchanted something | `item`; `levels` |
 | `on_swap_hands` ✋ | the F key | `hand`, `off_hand` |
 | `on_sign_edit` ✋ | they finished writing | `block`, `front`, `lines` (can be changed) |

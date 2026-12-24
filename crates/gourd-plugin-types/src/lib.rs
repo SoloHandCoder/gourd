@@ -798,6 +798,8 @@ pub enum ContainerRef {
     Block(Dim, BlockPos),
     /// The ender chest of a player.
     Ender(EntityRef),
+    /// A minecart, boat or animal with a chest.
+    Entity(EntityRef),
 }
 /// One side of a sign. Text uses `&` colour codes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1000,10 +1002,11 @@ macro_rules! for_each_event {
             Teleport on_teleport TeleportEvent [cancel] { player: Player, from: Location } { to: Location }
             /// A player arrived in another world. `from` is where they left.
             ChangeWorld on_change_world ChangeWorldEvent [] { player: Player, from: Location } {}
-            /// A player is about to open a chest, furnace or anything else with a window.
-            OpenContainer on_open_container OpenContainerEvent [cancel] { player: Player, block: Block } {}
+            /// A player is about to open a chest, furnace or anything else with a window. `entity` is the minecart, boat or
+            /// animal it belongs to; `block` is only the place then.
+            OpenContainer on_open_container OpenContainerEvent [cancel] { player: Player, block: Block, entity: Option<Entity> } {}
             /// A player closed such a window.
-            CloseContainer on_close_container CloseContainerEvent [] { player: Player, block: Block } {}
+            CloseContainer on_close_container CloseContainerEvent [] { player: Player, block: Block, entity: Option<Entity> } {}
             /// A player made something and took it: crafted, smelted, cut or forged.
             Craft on_craft CraftEvent [] { player: Player, item: Item } {}
             /// A player enchanted something at a table. `item` has the enchantments already.

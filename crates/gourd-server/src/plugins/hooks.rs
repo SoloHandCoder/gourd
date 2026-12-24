@@ -92,11 +92,14 @@ pub fn swap_hands(s: &mut Server, id: EntityId) -> bool {
 pub fn creative_click(s: &mut Server, id: EntityId, slot: i32, i: &ItemStack) -> bool {
     allowed(s, |s| Some(CreativeClickEvent { player: player(s, id)?, slot, item: item::to_data(i), cancelled: false }))
 }
-pub fn open_container(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos) -> bool {
-    allowed(s, |s| Some(OpenContainerEvent { player: player(s, id)?, block: block(s, dim, pos), cancelled: false }))
+/// `cargo` is the cart, boat or animal at `pos` if it isn't about a block.
+pub fn open_container(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos, cargo: Option<EntityId>) -> bool {
+    allowed(s, |s| {
+        Some(OpenContainerEvent { player: player(s, id)?, block: block(s, dim, pos), entity: cargo.and_then(|e| who(s, e)), cancelled: false })
+    })
 }
-pub fn close_container(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos) {
-    send(s, |s| Some(CloseContainerEvent { player: player(s, id)?, block: block(s, dim, pos) }));
+pub fn close_container(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos, cargo: Option<EntityId>) {
+    send(s, |s| Some(CloseContainerEvent { player: player(s, id)?, block: block(s, dim, pos), entity: cargo.and_then(|e| who(s, e)) }));
 }
 pub fn craft(s: &mut Server, id: EntityId, i: &ItemStack) {
     send(s, |s| Some(CraftEvent { player: player(s, id)?, item: item::to_data(i) }));
