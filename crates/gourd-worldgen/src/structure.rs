@@ -74,20 +74,30 @@ pub struct Piece {
 pub struct Context<'a> {
     pub t: &'a Terrain,
     pub chunk: ChunkPos,
+    /// Any if empty.
     biomes: &'a [u16],
+    /// Height of flat ground, instead of what the terrain would have.
+    ground: Option<i32>,
     scratch: RefCell<Scratch>,
     columns: RefCell<HashMap<(i32, i32), [i32; 2]>>,
 }
 
 impl<'a> Context<'a> {
     fn new(t: &'a Terrain, chunk: ChunkPos, biomes: &'a [u16]) -> Self {
-        Self { t, chunk, biomes, scratch: RefCell::default(), columns: RefCell::default() }
+        Self { t, chunk, biomes, ground: None, scratch: RefCell::default(), columns: RefCell::default() }
+    }
+    /// For something that is built on demand.
+    pub fn free(t: &'a Terrain, chunk: ChunkPos, ground: Option<i32>) -> Self {
+        Self { ground, ..Self::new(t, chunk, &[]) }
     }
     /// Whether the structure may stand here by its biome.
     pub fn fits(&self, p: BlockPos) -> bool {
-        self.biomes.contains(&self.t.biome_at(p))
+        self.biomes.is_empty() || self.biomes.contains(&self.t.biome_at(p))
     }
     fn tops(&self, x: i32, z: i32) -> [i32; 2] {
+        if let Some(y) = self.ground {
+            return [y; 2];
+        }
         *self.columns.borrow_mut().entry((x, z)).or_insert_with(|| self.t.tops_at(x, z, &mut self.scratch.borrow_mut()))
     }
     /// First free y of the bare terrain, or of what is under water.
@@ -103,6 +113,10 @@ impl<'a> Context<'a> {
     }
     /// Blocks of the bare terrain without its surface: stone, fluids and air.
     pub fn column(&self, x: i32, z: i32) -> Vec<State> {
+        if let Some(y) = self.ground {
+            let (min, height) = (self.t.dim.min_y(), self.t.dim.height());
+            return (min..min + height).map(|i| if i < y { state::STONE } else { state::AIR }).collect();
+        }
         let mut c = self.t.column_at(x, z, &mut self.scratch.borrow_mut());
         c.iter_mut().filter(|s| **s == SOLID).for_each(|s| *s = state::STONE);
         c
@@ -135,6 +149,24 @@ struct Kind {
     spawns: Arc<Vec<(String, bool, Vec<Spawn>)>>,
     /// Name and tags.
     names: Arc<Vec<String>>,
+}
+
+impl Kind {
+    fn new(name: &str, j: &Value, t: &Terrain, pools: &Arc<Pools>, (step, index): (usize, usize), biomes: Vec<u16>) -> Self {
+        let adapt = match j["terrain_adaptation"].as_str() {
+            Some("bury") => Adapt::Bury,
+            Some("beard_thin") => Adapt::Thin,
+            Some("beard_box") => Adapt::Box,
+            Some("encapsulate") => Adapt::Encase,
+            _ => Adapt::None,
+        };
+        let plan = plan(j, t, pools);
+        if plan.is_none() {
+            tracing::warn!("unknown structure {name}");
+        }
+        let (spawns, names) = (Arc::new(spawns_of(&j["spawn_overrides"])), Arc::new(names_of(name)));
+        Self { name: name.into(), step, index, biomes, adapt, plan, spawns, names }
+    }
 }
 
 /// Structures sharing a grid.
@@ -291,6 +323,22 @@ pub struct Start {
     pub bounds: Bounds,
 }
 
+impl Start {
+    fn new(kind: Kind, pieces: Vec<Piece>) -> Option<Start> {
+        let bounds = pieces.iter().map(|p| p.bounds).reduce(|a, b| a.join(&b))?;
+        Some(Start { kind: Arc::new(kind), pieces, bounds })
+    }
+    /// Pieces without a structure they belong to.
+    pub fn loose(pieces: Vec<Piece>) -> Option<Start> {
+        let (spawns, names, step) = (Arc::default(), Arc::default(), 4);
+        Self::new(Kind { name: String::new(), step, index: 0, biomes: vec![], adapt: Adapt::None, plan: None, spawns, names }, pieces)
+    }
+}
+
+pub fn pools(t: &Terrain) -> Pools {
+    Pools::new(Loader { heights: t.heights, seed: t.seed, biomes: None })
+}
+
 /// All structures of a dimension.
 pub struct Structures {
     /// Every set of the game; those that don't occur here have no options.
@@ -317,7 +365,7 @@ pub type Features = Vec<(Arc<Placed>, BlockPos)>;
 impl Structures {
     pub fn new(t: &Terrain) -> Self {
         let possible = t.possible_biomes();
-        let pools = Arc::new(Pools::new(Loader { heights: t.heights, seed: t.seed, biomes: None }));
+        let pools = Arc::new(pools(t));
         let mut counts = [0; STEPS.len()];
         let names: BTreeMap<&String, &Value> = WG["structure"].as_object().into_iter().flatten().collect();
         let mut kinds: HashMap<&str, Arc<Kind>> = HashMap::default();
@@ -329,30 +377,7 @@ impl Structures {
             if !biomes.iter().any(|b| possible.contains(b)) {
                 continue;
             }
-            let adapt = match j["terrain_adaptation"].as_str() {
-                Some("bury") => Adapt::Bury,
-                Some("beard_thin") => Adapt::Thin,
-                Some("beard_box") => Adapt::Box,
-                Some("encapsulate") => Adapt::Encase,
-                _ => Adapt::None,
-            };
-            let plan = plan(j, t, &pools);
-            if plan.is_none() {
-                tracing::warn!("unknown structure {name}");
-            }
-            kinds.insert(
-                name,
-                Arc::new(Kind {
-                    name: name.clone(),
-                    step,
-                    index,
-                    biomes,
-                    adapt,
-                    plan,
-                    spawns: Arc::new(spawns_of(&j["spawn_overrides"])),
-                    names: Arc::new(names_of(name)),
-                }),
-            );
+            kinds.insert(name, Arc::new(Kind::new(name, j, t, &pools, (step, index), biomes)));
         }
         let all: Vec<(&String, &Value)> = WG["structure_set"].as_object().into_iter().flatten().collect();
         let sets: Vec<SetOf> = all
@@ -554,9 +579,22 @@ impl Structures {
         best.map(|p| (p.0 * 16, 0, p.1 * 16))
     }
 
+    /// One of a kind in a certain chunk, whatever the biome or the dimension.
+    pub fn single(t: &Terrain, name: &str, at: ChunkPos, ground: Option<i32>) -> Option<Start> {
+        let j = &WG["structure"][name];
+        let step = STEPS.iter().position(|s| j["step"] == *s)?;
+        let kind = Kind::new(name, j, t, &Arc::new(pools(t)), (step, 0), vec![]);
+        let mut r = Rng::legacy(0);
+        r.set_large_feature_seed(t.seed, at.0, at.1);
+        let pieces = kind.plan.as_ref()?.lay_out(&Context::free(t, at, ground), &mut r)?;
+        Start::new(kind, pieces)
+    }
+
     /// Builds the parts inside a chunk.
     pub fn build(&self, t: &Terrain, starts: &[Arc<Option<Start>>], base: &mut Base) {
-        let mut starts: Vec<&Start> = starts.iter().filter_map(|s| s.as_ref().as_ref()).collect();
+        Self::raise(t, starts.iter().filter_map(|s| s.as_ref().as_ref()).collect(), base);
+    }
+    pub fn raise(t: &Terrain, mut starts: Vec<&Start>, base: &mut Base) {
         if starts.is_empty() {
             return;
         }
@@ -692,7 +730,7 @@ impl crate::template::Place for Site<'_> {
 }
 
 impl Base {
-    fn count_heights(&self, min: i32) -> Box<[[i16; 256]; 4]> {
+    pub fn count_heights(&self, min: i32) -> Box<[[i16; 256]; 4]> {
         let mut out = Box::new([[min as i16; 256]; 4]);
         for i in 0..256 {
             let mut missing = [true; 4];
