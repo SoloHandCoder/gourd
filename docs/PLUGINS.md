@@ -920,6 +920,7 @@ start_worker(play, ())?;
 - Bans, the whitelist and the player limit count for them too; they get a `disconnect` packet then.
 - `online_mode()` tells whether the server checks accounts. If it does, your plugin must check its players just as strictly.
 - Texts in packets often are only a key like `multiplayer.player.joined`, which clients translate. `english_texts()` has them all.
+- `tag("item", "planks")` lists what is in a tag, and `registry("tag/item")` the names of all tags of items.
 - `packet_id` looks up a number by name, so that your plugin survives a new version. Do it once, not for every packet.
 
 ### Clients of other versions

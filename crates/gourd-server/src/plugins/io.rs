@@ -113,6 +113,7 @@ fn slow(c: &mut Ctx, shared: &Arc<Shared>, io: Io) -> Answer {
             Ok(None)
         }
 
+        Io::Registry(name) if name.starts_with("tag/") => data(tag_names(&name[4..])),
         Io::Registry(name) => data(match name.strip_prefix("packet/") {
             Some(state) => gourd_data::packet::NAMES.iter().find(|n| n.0 == state).map_or(&[][..], |n| n.1),
             None => gourd_data::registry(name),
@@ -127,6 +128,19 @@ fn slow(c: &mut Ctx, shared: &Arc<Shared>, io: Io) -> Answer {
         }
         _ => Err("the server doesn't understand this".into()),
     }
+}
+
+/// `item` gives the tags of items, `item/planks` what is in one of them.
+fn tag_names(what: &str) -> Vec<&'static str> {
+    let find = |(registry, tags): (&String, &'static gourd_data::Tags)| {
+        let tag = what.strip_prefix(registry.as_str())?;
+        if tag.is_empty() {
+            return Some(tags.keys().map(|t| t.as_str()).collect());
+        }
+        let ids = tags.get(tag.strip_prefix('/')?)?;
+        Some(ids.iter().map(|i| gourd_data::name_of(registry, *i)).collect())
+    };
+    gourd_data::TAGS.iter().find_map(|t| find(t)).unwrap_or_default()
 }
 
 /// The normal requests, as far as they work without the game.

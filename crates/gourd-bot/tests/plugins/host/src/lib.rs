@@ -96,6 +96,8 @@ fn main(server: &mut Setup) -> Result {
             }
             "registry" => {
                 check!(registry("block")[1] == "stone" && registry("nonsense").is_empty());
+                check!(tag("item", "planks").contains(&"oak_planks".into()) && tag("item", "nonsense").is_empty());
+                check!(registry("tag/item").contains(&"planks".into()) && tag("worldgen/biome", "is_nether").len() > 2);
                 check!(block_states().len() > 20_000 && block_states()[1] == "stone");
                 check!(packet_id("login_c2s", "hello") == 0);
                 check!(english_texts()["multiplayer.player.joined"] == "%s joined the game");

@@ -82,7 +82,7 @@ pub use files::{append_file, delete_file, file_exists, list_files, read_bytes, r
 pub use gourd_plugin_types::{BlockPos, FileInfo, GameMode, NameKind, Permit, Pos, Slot, VirtualPlayer};
 pub use item::{Item, find_item, item};
 pub use menu::{Click, Menu, menu};
-pub use names::{block_states, english_texts, names, registry};
+pub use names::{block_states, english_texts, names, registry, tag};
 pub use net::{Fetch, PlayerConnection, Response, TcpConnection, TcpListener, UdpSocket, fetch};
 pub use packet::{PacketReader, PacketWriter, packet_id};
 pub use player::{ItemMatch, Player, find_player, players};
