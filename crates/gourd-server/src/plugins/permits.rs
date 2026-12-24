@@ -102,38 +102,36 @@ impl Permits {
         if missing.is_empty() {
             return None;
         }
-        let (mut grant, mut what) = (self.grant.clone(), vec![]);
-        for m in missing {
+        let mut grant = self.grant.clone();
+        for m in &missing {
             match m {
-                Permit::ListenUdp(p) => {
-                    grant.listen.push(format!("udp:{p}"));
-                    what.push(format!("take packets from anyone on UDP port {p}"));
-                }
-                Permit::ListenTcp(p) => {
-                    grant.listen.push(format!("tcp:{p}"));
-                    what.push(format!("take connections from anyone on TCP port {p}"));
-                }
-                Permit::Connect(to) => {
-                    grant.connect.push(to.clone());
-                    what.push(format!("connect to {to}"));
-                }
-                Permit::VirtualPlayers => {
-                    grant.virtual_players = true;
-                    what.push("let players in without the server checking their account".into());
-                }
-                Permit::Translate => {
-                    grant.translate = true;
-                    what.push("read and change everything that clients of other versions send and get".into());
-                }
+                Permit::ListenUdp(p) => grant.listen.push(format!("udp:{p}")),
+                Permit::ListenTcp(p) => grant.listen.push(format!("tcp:{p}")),
+                Permit::Connect(to) => grant.connect.push(to.clone()),
+                Permit::VirtualPlayers => grant.virtual_players = true,
+                Permit::Translate => grant.translate = true,
             }
         }
         let section = toml::to_string(&grant).unwrap_or_default();
         let how = if self.grant == Grant::default() { "put this at the end of" } else { "change its section in" };
         Some(format!(
             "{plugin} is not allowed to {}. If you trust it, {how} {file}, then run /plugin reload {plugin}\n\n[plugins.\"{plugin}\"]\n{section}",
-            what.join(", or to ")
+            describe(&missing)
         ))
     }
+}
+
+/// For sentences such as "it is not allowed to ...".
+pub fn describe(wanted: &[&Permit]) -> String {
+    let what = wanted.iter().map(|w| match w {
+        Permit::ListenUdp(p) => format!("take packets from anyone on UDP port {p}"),
+        Permit::ListenTcp(p) => format!("take connections from anyone on TCP port {p}"),
+        // from the plugin, which could try to write more lines
+        Permit::Connect(to) => format!("connect to {}", to.escape_debug()),
+        Permit::VirtualPlayers => "let players in without the server checking their account".into(),
+        Permit::Translate => "read and change everything that clients of other versions send and get".into(),
+    });
+    what.collect::<Vec<_>>().join(", or to ")
 }
 
 /// Is this an address on the internet, and not in the owner's own network or on this computer?

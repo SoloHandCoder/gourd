@@ -74,6 +74,8 @@ pub struct Client<'a> {
     pub protocol: i32,
     /// Added to the numbers of all packets after the handshake, for tests of translators.
     pub shift: i32,
+    /// The same, for the play state only.
+    pub play_shift: i32,
     /// Sent in the configuration phase: channel and content.
     pub payloads: Vec<(&'a str, Vec<u8>)>,
     /// Answers a payload in the configuration phase.
@@ -83,7 +85,7 @@ pub struct Client<'a> {
 }
 impl Default for Client<'_> {
     fn default() -> Self {
-        Self { protocol: gourd_data::PROTOCOL, shift: 0, payloads: vec![], answer: &|_, _| None, announce: &|_| {} }
+        Self { protocol: gourd_data::PROTOCOL, shift: 0, play_shift: 0, payloads: vec![], answer: &|_, _| None, announce: &|_| {} }
     }
 }
 
@@ -226,6 +228,7 @@ impl Bot {
             }
         }
         b.send(Packet::new(configuration_c2s::FINISH_CONFIGURATION));
+        b.shift += client.play_shift;
         b.playing = true;
         let d = b.wait(play_s2c::LOGIN)?;
         b.entity_id = Reader::new(&d).i32()?;

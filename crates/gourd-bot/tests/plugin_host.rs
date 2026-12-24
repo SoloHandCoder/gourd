@@ -75,7 +75,7 @@ fn files_commands_events() {
     // no plugins/Host next to plugins/host
     assert!(!f.0.join("Host").exists() || f.0.join("Host/scripts").exists() == f.0.join("host/scripts").exists());
 
-    ask(&mut a, "fresh 1", "Unknown command");
+    ask(&mut a, "fresh 1", "unknown.command");
     a.log.clear();
     ask(&mut a, "h commands", "commands ok");
     let tree =
@@ -86,8 +86,8 @@ fn files_commands_events() {
     ask(&mut a, "list", "our list");
     ask(&mut a, "gone", "all gone");
     assert!(!tree(&mut a, "fresh"));
-    ask(&mut a, "gone", "Unknown command");
-    ask(&mut a, "fr 1", "Unknown command");
+    ask(&mut a, "gone", "unknown.command");
+    ask(&mut a, "fr 1", "unknown.command");
     ask(&mut a, "list", "Alice"); // the server's own again
 
     ask(&mut a, "h events", "events ok");
@@ -390,4 +390,115 @@ fn translated_accounts() {
     }
     let e = Bot::join_with(s.addr, "Tester", Client { announce: &|_| sessions.send("another".into()).unwrap(), ..other(700) }).err().unwrap();
     assert!(e.to_string().contains("unverified_username"), "{e}");
+}
+
+/// The examples for all of this, one after the other.
+#[test]
+fn examples() {
+    let all = ["texts", "udp_echo", "mod_hello", "guests", "other_version", "news"];
+    let Some(f) = Folder::new("host-examples", &all) else { return };
+    let s = TestServer::start(|c| {
+        f.config()(c);
+        // the port is a fixed one here, so take one that is free now
+        let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        std::fs::create_dir_all(f.0.join("UDP Echo")).unwrap();
+        std::fs::write(f.0.join("UDP Echo/config.toml"), format!("port = {port}")).unwrap();
+        allow("UDP Echo", &format!("listen = [\"udp:{port}\"]"))(c);
+        allow("Guests", "virtual_players = true")(c);
+        allow("Other Version", "translate = true")(c);
+    });
+    let mut a = Bot::join(s.addr, "Alice").unwrap();
+    say(&mut a, "Be nice");
+    ask(&mut a, "rules", "No cheating");
+    std::fs::write(f.0.join("Texts/shop.txt"), "&aOpen on Sundays").unwrap();
+    ask(&mut a, "texts reload", "There are 2 texts");
+    ask(&mut a, "shop", "Open on Sundays");
+    std::fs::remove_file(f.0.join("Texts/shop.txt")).unwrap();
+    ask(&mut a, "texts reload", "There are 1 texts");
+    ask(&mut a, "shop", "unknown.command");
+
+    let port = std::fs::read_to_string(f.0.join("UDP Echo/config.toml")).unwrap().split_once("port = ").unwrap().1.trim().parse().unwrap();
+    let c = echo_client(port);
+    c.send(b"hello").unwrap();
+    assert_eq!(c.recv(&mut [0; 100]).unwrap(), 5);
+    // told twice a second
+    let told = (0..20).any(|_| {
+        a.command("echo");
+        let text = |d: &[u8]| Some(String::from_utf8_lossy(d).into_owned()).filter(|t| t.contains("packets came back"));
+        let done = a.wait_for(|id, d| (id == s2c::SYSTEM_CHAT).then(|| text(d))?).unwrap().contains("1 packets");
+        std::thread::sleep(Duration::from_millis(100));
+        done
+    });
+    assert!(told);
+
+    a.send(payload("hello:world", &Packet::new(7).buf));
+    say(&mut a, "You use version 7 of the mod");
+    ask(&mut a, "client Alice", "doesn't have the mod");
+
+    a.command("guest add Gerda");
+    a.wait(s2c::ADD_ENTITY).unwrap();
+    a.command("guest remove Gerda");
+    a.wait(s2c::PLAYER_INFO_REMOVE).unwrap();
+
+    let mut b = Bot::join_with(s.addr, "Bob", Client { protocol: 100_000, play_shift: 1, ..Client::default() }).unwrap();
+    b.chat("from the future");
+    say(&mut a, "from the future");
+    say(&mut b, "from the future");
+    ask(&mut a, "news", "doesn't allow");
+}
+
+/// `cargo test --release -p gourd-bot --test plugin_host -- --ignored --nocapture translator_cost`
+#[test]
+#[ignore = "measures"]
+fn translator_cost() {
+    const CLIENTS: usize = 50;
+    let Some((f, s)) = host("cost", "translate = true", "translate = true") else { return };
+    drop(s);
+    let cpu = || {
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let v: Vec<u64> = stat.rsplit_once(") ").unwrap().1.split(' ').skip(11).take(2).map(|n| n.parse().unwrap()).collect();
+        Duration::from_millis((v[0] + v[1]) * 10)
+    };
+    for (plugins, translated) in [(false, false), (true, false), (true, true)].repeat(2) {
+        let s = TestServer::start(|c| {
+            if plugins {
+                f.config()(c);
+                allow("Host", "translate = true")(c);
+            }
+            (c.view_distance, c.world_type, c.max_players) = (10, "normal".into(), 100);
+        });
+        // the world is made only once, and stays loaded
+        let mut first = Bot::join(s.addr, "First").unwrap();
+        let load = |b: &mut Bot| {
+            let (mut chunks, mut bytes, mut packets) = (0, 0, 0);
+            while chunks < 280 {
+                let (id, d) = b.read(Duration::from_secs(120)).unwrap();
+                chunks += (id == s2c::LEVEL_CHUNK_WITH_LIGHT) as usize;
+                (bytes, packets) = (bytes + d.len(), packets + 1);
+            }
+            (bytes, packets)
+        };
+        load(&mut first);
+        std::thread::spawn(move || while first.idle(1000).is_ok() {});
+        let (start, before) = (Instant::now(), cpu());
+        let all: Vec<_> = (0..CLIENTS)
+            .map(|i| {
+                let addr = s.addr;
+                std::thread::spawn(move || {
+                    let kind = if translated { other(900) } else { Client::default() };
+                    let mut b = Bot::join_with(addr, &format!("Bot{i}"), kind).unwrap();
+                    (load(&mut b), start.elapsed())
+                })
+            })
+            .collect();
+        let done: Vec<_> = all.into_iter().map(|t| t.join().unwrap()).collect();
+        let (time, cpu) = (start.elapsed(), cpu() - before);
+        let bytes: usize = done.iter().map(|d| d.0.0).sum();
+        let packets: usize = done.iter().map(|d| d.0.1).sum();
+        println!(
+            "translator installed: {plugins}, used: {translated}: {CLIENTS} clients have 280 chunks each after {time:?}, \
+             {packets} packets, {} MB, {cpu:?} of processor time",
+            bytes >> 20
+        );
+    }
 }

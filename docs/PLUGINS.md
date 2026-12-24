@@ -7,6 +7,7 @@ Rust, but you need very little of the language to start. This guide goes from no
 - [Your first plugin](#your-first-plugin)
 - [How plugins work](#how-plugins-work)
 - [How do I ...?](#how-do-i-): [react to things](#react-to-things) · [commands](#commands) · [text](#text-and-screens) · [players](#players) · [items](#items) · [menus](#menus) · [world](#the-world) · [entities](#entities) · [time](#time) · [remember things](#remember-things) · [other plugins](#other-plugins)
+- [Big plugins](#big-plugins): [files](#files) · [commands and events at any time](#commands-and-events-at-any-time) · [workers](#workers) · [permission of the owner](#permission-of-the-owner) · [network](#network) · [client mods](#client-mods) · [players without a Java client](#players-without-a-java-client) · [other versions](#clients-of-other-versions)
 - [All events](#all-events)
 - [When something goes wrong](#when-something-goes-wrong)
 - [A little Rust](#a-little-rust)
@@ -67,7 +68,13 @@ The folder [examples/plugins](../examples/plugins) has complete plugins to learn
 [welcome messages with a config](../examples/plugins/welcome/src/lib.rs),
 [magic items](../examples/plugins/magic-items/src/lib.rs),
 [protected regions](../examples/plugins/regions/src/lib.rs) and a
-[spleef minigame](../examples/plugins/spleef/src/lib.rs).
+[spleef minigame](../examples/plugins/spleef/src/lib.rs). For [big plugins](#big-plugins) there are
+[commands from text files](../examples/plugins/texts/src/lib.rs),
+[an own UDP port](../examples/plugins/udp-echo/src/lib.rs),
+[news from the web](../examples/plugins/news/src/lib.rs),
+[talking to a client mod](../examples/plugins/mod-hello/src/lib.rs),
+[players without a client](../examples/plugins/guests/src/lib.rs) and
+[clients of another version](../examples/plugins/other-version/src/lib.rs).
 
 ## How plugins work
 
@@ -90,8 +97,8 @@ What players type never becomes a colour by accident. If you want to show `&` in
 **Names** are the ones from the game: `"diamond_sword"`, `"zombie"`, `"entity.player.levelup"`. If you misspell one, the log
 shows the line in your code and what you probably meant.
 
-**Your plugin can't break the server.** It runs in a sandbox: it can't touch files, and if it crashes or hangs, only that
-plugin is turned off, with the reason in the log.
+**Your plugin can't break the server.** It runs in a sandbox: it can only touch files in its own folder, only use the network
+if the owner of the server allows it, and if it crashes or hangs, only that plugin is turned off, with the reason in the log.
 
 ## How do I ...?
 
@@ -672,6 +679,298 @@ let prize = pick(&["diamond", "coal", "stick"]).unwrap_or(&"dirt");
 player.give((prize, dice));
 ```
 
+## Big plugins
+
+You don't need this chapter for a normal plugin. It is for those that read their own files, talk to the internet or to client
+mods, or let other kinds of clients in.
+
+### Files
+
+A plugin has the folder `plugins/<its name>/` for itself and needs no permission for it. Names use `/` and are always
+inside that folder:
+
+```rust
+write_file("arenas/desert.txt", "size 20\nplayers 8")?;
+append_file("wins.log", format!("{player} won\n"))?;
+for file in list_files("arenas") {
+    log!("{} has {} bytes: {}", file.path, file.size, read_file(&file.path)?);
+}
+if file_exists("old.txt") {
+    delete_file("old.txt")?;
+}
+```
+
+`list_files("")` lists everything, subfolders too. `read_bytes` is for files that aren't text. `write_file` replaces the whole
+file at once: if the power goes out, the old or the new content is there, never half of it.
+
+Names with `..`, `\`, `:`, a `/` at the start and those that Windows doesn't like (`con`, `a.`) are refused on every system, and
+links that lead out of the folder aren't followed. A file can have 32 MB, the folder 1 GB and 20 000 files.
+
+To save much and often, put it into one or a few files and write them every few seconds from a [worker](#workers), so that the
+game doesn't wait for the disk.
+
+### Commands and events at any time
+
+`server.command` and `server.on_...` only work in `main`. These work everywhere, and can be taken back:
+
+```rust
+let party = new_command("party <what>", |ctx| ctx.reply(format!("Let's {}", ctx.text("what"))))
+    .description("Starts a party")
+    .alias("p")
+    .add()?;
+let quiet = listen(|e: &mut ChatEvent| e.cancel());
+after(minutes(5), move || {
+    party.remove();
+    quiet.remove();
+});
+```
+
+The type of the event says which one it is: `on_block_break` is `BlockBreakEvent`, and so on. Tab completion of all players is
+updated by itself, once per tick. A command may have the name of one of the server's commands and replaces it until it is
+removed; the name of another plugin's command is refused. To add several commands with the same first word, use
+`add_commands([new_command("team join", ...), new_command("team leave", ...)])`.
+
+### Workers
+
+A worker is a second copy of your plugin on its own thread. Use one for work that takes long, and for everything with the
+[network](#network): it wakes up at once when something arrives, while the game only looks 20 times per second.
+
+```rust
+use gourd_plugin::*;
+
+#[data]
+enum Job {
+    Count(u32),
+}
+
+#[plugin(name = "Primes")]
+fn main(server: &mut Setup) -> Result {
+    let worker = start_worker(work, "hello".to_string())?;
+    worker.on_message(|found: u32| broadcast(format!("Found {found} primes")));
+    server.command("primes <limit:int>", move |ctx| worker.send(&Job::Count(ctx.arg("limit")?)));
+    Ok(())
+}
+
+// this runs in the worker
+fn work(worker: Worker, greeting: String) {
+    log!("{greeting} from the worker");
+    let main = worker.main();
+    worker.on_message(move |job: Job| match job {
+        Job::Count(limit) => {
+            let prime = |n: &u32| (2..*n).take_while(|d| d * d <= *n).all(|d| n % d > 0);
+            main.send(&((2..limit).filter(prime).count() as u32))
+        }
+    });
+}
+```
+
+- It is a **copy**: it shares no variables with the rest of the plugin. Both sides send each other messages, of any type with
+  `#[data]`. Put big blocks of bytes into `Bytes`, that is faster than `Vec<u8>`.
+- It can't see or change the game. `players()` is empty there. Files, timers, `log!` and `fetch` work.
+- A handler in a worker may take 2 seconds, the start of a worker 30. It can use 256 MB of memory.
+- If it crashes, it starts again from the beginning, and `worker.on_restart(...)` tells you. After 5 crashes in 10 minutes the
+  plugin is turned off.
+- A message to the main part arrives with the next tick, so don't send one for every packet.
+- `worker.every(Duration::from_millis(20), ...)` can be faster than a tick.
+
+### Permission of the owner
+
+Some things could harm the owner of the server or the players, so nothing of this works until the owner allows it. Ask for all
+your plugin needs, at once:
+
+```rust
+if !server.needs([Permit::ListenUdp(24454), Permit::Connect("example.com:443".into())]) {
+    return Ok(()); // the log tells the owner what to do
+}
+```
+
+The log then shows what the plugin wants, and the lines to put into `gourd.toml`:
+
+```toml
+[plugins."My Plugin"]
+listen = ["udp:24454"]
+connect = ["example.com:443"]
+```
+
+After that, `/plugin reload My Plugin` is enough. **If you are the owner, this is what you allow:**
+
+| In `gourd.toml` | The plugin may | What can go wrong |
+|---|---|---|
+| `listen = ["udp:24454", "tcp:8080"]`, also `"udp:19132-19140"` | take packets or connections from anyone who can reach that port | Everyone on the internet can talk to the plugin. A mistake in it can give away what the plugin knows. |
+| `connect = ["example.com:443"]`, also `"*.example.com:443"`, `"example.com"` for all ports | send and get data there | The plugin can send everything it knows there: names, addresses, chat. |
+| `connect = ["*"]` | the same with the whole internet | As above, and you can't tell where it goes. |
+| `virtual_players = true` | let in players, without the server checking who they are | The plugin can let in anyone under any name and account, **also yours with all your rights**. |
+| `translate = true` | read and change everything between the server and clients of other versions | It sees their commands and private messages, and can do anything in their name. It can't see clients with the version of the server. |
+
+`"*"` never means computers in your own network, such as `192.168.1.5`, or the server's own computer. If a plugin needs one, for
+example for a database, write the address itself: `connect = ["127.0.0.1:3306"]`. A name on the internet that secretly leads
+home is refused, too.
+
+### Network
+
+**Get something from the web.** This needs no worker:
+
+```rust
+fetch("https://example.com/news.txt").send(move |answer| {
+    match answer {
+        Ok(a) if a.is_ok() => player.message(a.text()),
+        Ok(a) => log!("the web server says {}", a.status),
+        Err(e) => log!("{}", e.message()),
+    }
+})?;
+```
+
+`.header(name, value)`, `.method("PUT")`, `.body(...)` and `.json(&value)` change what is sent, `a.json::<MyType>()?` reads an
+answer. It takes at most 30 seconds and 16 MB.
+
+**Open a port.** Sockets only exist in workers:
+
+```rust
+fn talk(worker: Worker, port: u16) -> Result {
+    let udp = worker.listen_udp(port)?;
+    udp.on_packet(move |from, data| udp.send(from, data));
+
+    let tcp = worker.listen_tcp(port)?;
+    tcp.on_connect(|c| {
+        c.on_data(move |data| c.send(data));
+        c.on_close(|why| log!("gone: {why}"));
+    });
+    Ok(())
+}
+start_worker(talk, 24454)?;
+```
+
+The port opens on the same address as the server (`address` in `gourd.toml`). Port 0 takes any free one, `udp.address()?` tells
+which; the owner then has to allow `"udp:0"`.
+
+A UDP socket can only send to addresses that sent it something in the last minutes. If packets come faster than the worker
+reads them, some are lost, like on the internet, but the game doesn't get slower. TCP gives you pieces of any size, not the
+pieces that were sent. When the plugin is reloaded or crashes, all of this is closed.
+
+On one computer, a packet to a worker and back takes about 0.2 milliseconds, instead of up to 50 through the game.
+
+`random_bytes`, `aes_gcm_encrypt`, `aes_gcm_decrypt` and `aes_ctr` use the fast encryption of the server.
+
+### Client mods
+
+Mods and servers talk on *channels* with names such as `mymod:hello`:
+
+```rust
+server.channel("mymod:hello", |player, data| {
+    let version = PacketReader::new(data).varint()?;
+    log!("{player} has version {version}");
+    player.send_payload("mymod:hello", &PacketWriter::new().string("Welcome").finish());
+    Ok(())
+});
+server.command("mods", |ctx| {
+    let p = ctx.player()?;
+    ctx.reply(format!("You play with {}. Mod: {}", p.brand(), p.has_channel("mymod:hello")));
+    Ok(())
+});
+```
+
+The server tells clients about your channels as Fabric expects it. Everything a client sends could be made up, so check it.
+
+Some mods want to talk *before* the player is in the world. While you `hold` someone, they stay in front of the loading screen:
+
+```rust
+server.channel("mymod:version", |_, _| ());
+server.on_connecting(|c| {
+    c.hold();
+    c.send_payload("mymod:version", &[1]);
+});
+server.on_connecting_payload(|c, channel, data| {
+    if channel == "mymod:version" && data == [1] {
+        c.release();
+    } else {
+        c.kick("Please update the mod");
+    }
+});
+```
+
+A client without the mod never answers, so release those after a moment, or everyone needs the mod. After 30 seconds the
+server ends the connection.
+
+### Players without a Java client
+
+With `virtual_players = true` a worker can let someone join and play for them: it gets the packets a Java client would get, and
+sends those a Java client would send. That is how a plugin can translate for another game. For everybody else, and for all
+other plugins, it is a normal player.
+
+```rust
+fn play(worker: Worker, _: ()) -> Result {
+    let who = VirtualPlayer::new("Gerda", 0x1234, "203.0.113.5:4000".parse()?);
+    let c = worker.join_player(who)?;
+    let (alive, answer) = (packet_id("play_s2c", "keep_alive"), packet_id("play_c2s", "keep_alive"));
+    c.on_packet(move |packet| if packet.id == alive { c.send(answer, packet.data) } else { Ok(()) });
+    c.on_close(|| log!("Gerda is gone"));
+    Ok(())
+}
+start_worker(play, ())?;
+```
+
+- The connection starts in the world: there is no login. Check yourself that they are who they say.
+- `VirtualPlayer::new(name, uuid, address).skin(value, signature)`: use UUIDs that no real account has, always the same for the
+  same person, because inventory, bans and rights belong to the UUID.
+- You must answer `keep_alive`, `player_position` (with `accept_teleportation`) and `chunk_batch_finished` (with
+  `chunk_batch_received`), or no more chunks come and the player is thrown out.
+- Bans, the whitelist and the player limit count for them too; they get a `disconnect` packet then.
+- `packet_id` looks up a number by name, so that your plugin survives a new version. Do it once, not for every packet.
+
+### Clients of other versions
+
+With `translate = true` your plugin can stand between the server and clients with other protocol numbers. The
+[docs of `Translator`](../crates/gourd-plugin/src/translator.rs) and the example
+[other-version](../examples/plugins/other-version/src/lib.rs) show how.
+
+```rust
+use gourd_plugin::*;
+
+struct Older {
+    chat: i32,
+}
+impl Translator for Older {
+    fn new(client: Client) -> Self {
+        log!("someone with version {} from {}", client.protocol, client.address);
+        Older { chat: packet_id("play_c2s", "chat") }
+    }
+    fn from_client(&mut self, packet: Packet, wire: &mut Wire) -> Result {
+        match packet.id {
+            // the number was another one
+            5 => wire.pass_as(self.chat),
+            _ => wire.pass(),
+        }
+        Ok(())
+    }
+    fn from_server(&mut self, packet: Packet, wire: &mut Wire) -> Result {
+        // one packet can become none, one or many
+        wire.to_client(packet.id, packet.data);
+        Ok(())
+    }
+}
+
+#[plugin(name = "Older Clients")]
+fn main(server: &mut Setup) -> Result {
+    server.translator::<Older>(&[770, 771])
+}
+```
+
+- There is one `Older` for each connection, from the first packet (the handshake) to the last, also for the server list. You have
+  to keep track of the state yourself: the same number means something else during login.
+- Compression and encryption are done for you. A translator can't see the keys.
+- You don't have to change the protocol number in the handshake or in the server list.
+- Clients before 26.4 (protocol 778) log in with an older kind of encryption. The server speaks it with them, so your translator
+  sees `login_s2c` `key`, `login_c2s` `key` and no `apply_options` as in 26.3 and passes them on. `login_finished` is the new
+  one and has to be changed.
+- Translators run in workers of their own, up to one for each processor core (at most 8). `Translator::prepare` runs once in each,
+  for big tables. A crash disconnects only the clients of that worker.
+- Clients with the version of the server never touch any of this.
+
+**How much it costs.** 50 clients that each load 280 chunks at once (922 MB before compression, 35 000 packets) took about 9.5
+seconds of processor time without a translator, 9 with one installed that nobody uses, and 10.5 with one that all of them use and
+that copies every packet. Such runs differ by a second anyway. So the way through the plugin is cheap; what counts is
+what yours does with a chunk.
+
 ## All events
 
 Everything has `e.player` unless noted. Those with a ✋ can be stopped with `e.cancel()`.
@@ -723,7 +1022,9 @@ Print something to the log with `log!("the value is {x}")`; there also are `warn
 
 The complete list of functions, with examples, opens with `cargo doc --open` in your project.
 
-**What plugins can't do**: open files or network connections, or use threads. Libraries work if they don't need those.
+**What plugins can't do**: use Rust's own `std::fs`, `std::net` and `std::thread`. There are [files](#files),
+[network](#network) and [workers](#workers) instead. Libraries work if they don't need those three. A library that wants random
+numbers through `getrandom` needs its "custom backend", which can call `random_bytes`.
 
 ## A little Rust
 

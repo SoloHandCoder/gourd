@@ -265,8 +265,8 @@ impl Shared {
                 tracing::warn!("{m}");
             }
         }
-        let what = wanted.iter().find(|p| !self.permits.has(p));
-        format!("the owner of the server doesn't allow this ({what:?}), see the log for how to change that")
+        let missing: Vec<&Permit> = wanted.iter().filter(|p| !self.permits.has(p)).collect();
+        format!("the owner of the server doesn't allow this plugin to {}; the log says how to change that", super::permits::describe(&missing))
     }
 
     pub fn start_worker(self: &Arc<Self>, job: Job) -> Result<u32, String> {
