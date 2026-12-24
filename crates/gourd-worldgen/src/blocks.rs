@@ -34,6 +34,11 @@ impl Set {
         s.name(&format!("#{t}"));
         s
     }
+    pub fn of(blocks: &[State]) -> Self {
+        let mut s = Set(vec![false; gourd_data::blocks().len()].into());
+        blocks.iter().for_each(|b| s.0[info(*b).block as usize] = true);
+        s
+    }
     #[inline]
     pub fn has(&self, s: State) -> bool {
         self.0[info(s).block as usize]

@@ -5,6 +5,7 @@ use crate::placement::{Loader, Placed};
 use crate::providers::{IntP, Weighted, float};
 use crate::region::*;
 use crate::rng::Rng;
+use crate::template::{Options, Pose, Process, Template, Turn, turn};
 use gourd_data::{State, block_of, flag, info, prop, prop_on, state, with};
 use gourd_world::BlockPos;
 use serde_json::Value;
@@ -53,6 +54,65 @@ pub fn parse(j: &Value, l: &Loader) -> Made {
                 j["features"].as_array()?.iter().map(|e| Some((float(&e["chance"]), l.placed(&e["feature"])?))).collect::<Option<Vec<_>>>()?;
             let default = l.placed(&j["default"])?;
             make(move |w, r, p| options.iter().find(|o| r.float() < o.0).map_or(&default, |o| &o.1).place(w, r, p))
+        }
+        "template" => {
+            let entry = |e: &Value| {
+                let turns = e["rotations"].as_array().map(|a| a.iter().map(turn_of).collect::<Option<Vec<_>>>());
+                Some((Template::get(e["id"].as_str()?)?, turns.unwrap_or_else(|| Some(vec![0, 1, 2, 3]))?))
+            };
+            let options = Weighted::parse(&j["templates"], entry)?;
+            let steps = Process::list(&j["processors"])?;
+            let seed = l.seed;
+            make(move |w, r, p| {
+                let (template, turns) = options.pick(r);
+                let t = turns[r.int(turns.len() as i32) as usize];
+                let o = turn((-(template.size[0] / 2), 0, -(template.size[2] / 2)), t);
+                let at = add(p, o.0, o.1, o.2);
+                let clip = w.reach(16);
+                template.place(
+                    w,
+                    r,
+                    Pose::new(at, t),
+                    &Options { steps: &steps, clip, water: true, center: at, shared: true, seed, known: true, mobs: true },
+                );
+                true
+            })
+        }
+        "fossil" => {
+            let templates = |k: &str| j[k].as_array()?.iter().map(|n| Template::get(n.as_str()?)).collect::<Option<Vec<_>>>();
+            let (bones, ores) = (templates("fossil_structures")?, templates("overlay_structures")?);
+            let steps = [Process::list(&j["fossil_processors"])?, Process::list(&j["overlay_processors"])?];
+            let (open, seed) = (j["max_empty_corners_allowed"].as_i64()? as i32, l.seed);
+            make(move |w, r, p| {
+                let t = r.int(4);
+                let i = r.int(bones.len() as i32) as usize;
+                let b = bones[i].bounds((0, 0, 0), t);
+                let size = [0, 2].map(|a| b.max[a] - b.min[a] + 1);
+                let low = add(p, -size[0] / 2, 0, -size[1] / 2);
+                let columns = (0..size[0]).flat_map(|x| (0..size[1]).map(move |z| (low.0 + x, low.2 + z)));
+                let ground = columns.map(|(x, z)| w.height(Height::FloorBase, x, z)).fold(p.1, i32::min);
+                let y = (ground - 15 - r.int(10)).max(w.min + 10);
+                let at = (low.0 - b.min[0], y, low.2 - b.min[2]);
+                let b = b.shift(at);
+                let corners = (0..8).map(|c| std::array::from_fn(|a| if c >> a & 1 == 0 { b.min[a] } else { b.max[a] }));
+                let empty = |[x, y, z]: [i32; 3]| {
+                    let i = info(w.get((x, y, z)));
+                    i.is(flag::AIR) || i.block == info(state::WATER).block || i.block == info(state::LAVA).block
+                };
+                if corners.filter(|c| empty(*c)).count() as i32 > open {
+                    return false;
+                }
+                let clip = w.reach(16);
+                for (template, steps) in [&bones[i], &ores[i]].into_iter().zip(&steps) {
+                    template.place(
+                        w,
+                        r,
+                        Pose::new(at, t),
+                        &Options { steps, clip, water: true, center: at, shared: true, seed, known: true, mobs: true },
+                    );
+                }
+                true
+            })
         }
         "simple_random_selector" => {
             let options = list("features")?;
@@ -422,7 +482,11 @@ struct Ore {
     hidden: f32,
 }
 
-enum Rule {
+fn turn_of(j: &Value) -> Option<Turn> {
+    ["none", "clockwise_90", "180", "counterclockwise_90"].iter().position(|n| j == n).map(|t| t as Turn)
+}
+
+pub enum Rule {
     Always,
     Set(Set),
     State(State),
@@ -433,7 +497,7 @@ enum Rule {
 }
 
 impl Rule {
-    fn parse(j: &Value) -> Option<Self> {
+    pub fn parse(j: &Value) -> Option<Self> {
         let rules = || j["rules"].as_array()?.iter().map(Self::parse).collect::<Option<Vec<_>>>();
         let int = |k: &str| j[k].as_i64().map(|v| v as i32);
         Some(match j["predicate_type"].as_str()? {
@@ -448,7 +512,7 @@ impl Rule {
             _ => return None,
         })
     }
-    fn check(&self, s: State, y: i32, r: &mut Rng) -> bool {
+    pub fn check(&self, s: State, y: i32, r: &mut Rng) -> bool {
         match self {
             Rule::Always => true,
             Rule::Set(b) => b.has(s),

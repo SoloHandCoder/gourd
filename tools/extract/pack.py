@@ -1,5 +1,5 @@
 """Packs the generator + extractor output into data/*.json and generated Rust constants."""
-import glob, json, os, re, sys, zipfile
+import glob, gzip, json, os, re, struct, sys, zipfile
 
 ver, gen, ex, root = sys.argv[1:5]
 data = os.path.join(gen, "data/minecraft")
@@ -110,8 +110,144 @@ def climate(dim):
     return {"biomes": list(names), "spans": list(spans), "rows": rows}
 
 
+wg["structure"] = tree("worldgen/structure")
+wg["structure_set"] = tree("worldgen/structure_set")
+raw = tree("tags/worldgen/structure")
+
+
+def members(tag):
+    return list(dict.fromkeys(n for v in raw[tag]["values"] for n in (members(strip(v[1:])) if v[0] == "#" else [v])))
+
+
+wg["structure_tag"] = {t: members(t) for t in raw}
+
+
+def element(e):
+    """[kind, template, processors, projection], or a list of those"""
+    kind = strip(e["element_type"]).removesuffix("_pool_element")
+    if kind == "list":
+        return [kind, [element(x) for x in e["elements"]], None, e["projection"]]
+    p = e.get("processors")
+    return [kind, e.get("location") or e.get("feature"), None if isinstance(p, dict) and not p["processors"] else p, e.get("projection")]
+
+
+wg["template_pool"] = {k: [p["fallback"], [[e["weight"], *element(e["element"])] for e in p["elements"]]] for k, p in tree("worldgen/template_pool").items()}
 wg["biome_parameters"] = {d: climate(d) for d in ("overworld", "nether")}
 save("worldgen.json", json.loads(json.dumps(wg).replace("minecraft:", "")))
+
+
+def read_nbt(b):
+    """Python values with the type numbers of numbers: (type, value)"""
+    at = 0
+
+    def num(f):
+        nonlocal at
+        v = struct.unpack_from(">" + f, b, at)[0]
+        at += struct.calcsize(">" + f)
+        return v
+
+    def raw(n):
+        nonlocal at
+        at += n
+        return b[at - n:at]
+
+    def value(t):
+        if t <= 6:
+            return t, num("_bhiqfd"[t])
+        if t == 7:
+            return t, raw(num("i"))
+        if t == 8:
+            return t, raw(num("H"))
+        if t == 9:
+            e = num("b")
+            return t, [value(e) for _ in range(num("i"))]
+        if t in (11, 12):
+            return t, [num("iq"[t - 11]) for _ in range(num("i"))]
+        d = {}
+        while e := num("b"):
+            k = raw(num("H")).decode()
+            d[k] = value(e)
+        return t, d
+
+    t = num("b")
+    raw(num("H"))
+    return value(t)
+
+
+def write_nbt(v):
+    t, v = v
+    if t <= 6:
+        return struct.pack(">" + "_bhiqfd"[t], v)
+    if t == 7:
+        return struct.pack(">i", len(v)) + bytes(v)
+    if t == 8:
+        return struct.pack(">H", len(v)) + v
+    if t == 9:
+        return struct.pack(">bi", v[0][0] if v else 0, len(v)) + b"".join(map(write_nbt, v))
+    if t in (11, 12):
+        return struct.pack(f">i{len(v)}{'iq'[t - 11]}", len(v), *v)
+    return b"".join(struct.pack(">bH", x[0], len(k)) + k.encode() + write_nbt(x) for k, x in v.items()) + b"\0"
+
+
+# Building blocks of structures: every distinct state once, blocks run-length encoded in the order y, x, z.
+TEMPLATES = "ancient_city abandoned_camp bastion desert_well fossil end_city igloo nether_fossils pillager_outpost ruined_portal shipwreck spring trail_ruins trial_chambers underwater_ruin village woodland_mansion".split()
+# Left from old versions, or the same as when missing.
+USELESS = """UUID Dimension HandItems ArmorItems HurtByTimestamp HurtTime DeathTime FallFlying PortalCooldown Leashed OwnerUUID TimeInOverworld AbsorptionAmount
+Air Fire OnGround Invulnerable fall_distance attributes Motion RecipesUsed lit_total_time cooking_time_spent cooking_total_time lit_time_remaining CookingTimes CookingTotalTimes""".split()
+states = {}
+
+
+def slim(d):
+    return 10, {k: v for k, v in d.items() if k not in USELESS and not (k in ("Items", "components", "patterns", "Brain", "Gossips", "Inventory") and len(v[1]) == 0)}
+
+
+def varint(n):
+    o = []
+    while n > 127:
+        o.append(n & 127 | 128)
+        n >>= 7
+    return o + [n]
+
+
+def template(raw):
+    t = read_nbt(raw)[1]
+    size = [v for _, v in t["size"][1]]
+    palettes = [t["palette"]] if "palette" in t else t["palettes"][1]
+    cells, extra = [0] * (size[0] * size[1] * size[2]), []
+    for _, b in t["blocks"][1]:
+        x, y, z = [v for _, v in b["pos"][1]]
+        i = (y * size[0] + x) * size[2] + z
+        cells[i] = b["state"][1] + 1
+        if "nbt" in b:
+            extra.append((10, {"at": (3, i), "nbt": slim(b["nbt"][1])}))
+
+    def state(s):
+        p = ",".join(f"{k}={v[1].decode()}" for k, v in s.get("Properties", s.get("properties", (10, {})))[1].items())
+        name = strip(s.get("Name", s.get("id"))[1].decode()) + (f"[{p}]" if p else "")
+        return states.setdefault(name, len(states))
+
+    runs, i = [], 0
+    while i < len(cells):
+        j = i
+        while j < len(cells) and cells[j] == cells[i]:
+            j += 1
+        runs += varint(cells[i]) + varint(j - i)
+        i = j
+    o = {"size": (11, size), "palettes": (9, [(11, [state(s) for _, s in p[1]]) for p in palettes]), "blocks": (7, bytes(runs))}
+    if extra:
+        o["extra"] = (9, sorted(extra, key=lambda e: e[1]["at"][1]))
+    if t["entities"][1]:
+        o["entities"] = (9, [(10, {"pos": e["pos"], "at": e["blockPos"], "nbt": slim(e["nbt"][1])}) for _, e in t["entities"][1]])
+    return 10, o
+
+
+with zipfile.ZipFile(glob.glob(os.path.join(gen, "../versions/*/server-*.jar"))[0]) as jar:
+    base = "data/minecraft/structure/"
+    names = sorted(n for n in jar.namelist() if n.endswith(".nbt") and n.removeprefix(base).split("/")[0] in TEMPLATES)
+    templates = {n[len(base):-4]: template(gzip.decompress(jar.read(n))) for n in names}
+root_tag = 10, {"states": (9, [(8, s.encode()) for s in states]), "templates": (10, templates)}
+with open(os.path.join(out, "structures.nbt.gz"), "wb") as f:
+    f.write(gzip.compress(b"\n\0\0" + write_nbt(root_tag), 9, mtime=0))
 for f in ("blocks.json", "entities.json", "serializers.json", "instruments.json", "map_colors.json"):
     save(f, json.load(open(os.path.join(ex, f))))
 

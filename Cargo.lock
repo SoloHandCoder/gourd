@@ -724,6 +724,7 @@ dependencies = [
 name = "gourd-worldgen"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "gourd-data",
  "gourd-protocol",
  "gourd-world",

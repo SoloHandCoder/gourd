@@ -184,6 +184,44 @@ fn item_storage(kind: u16) -> (usize, &'static str) {
     }
 }
 
+/// A kind of mob that appears naturally.
+#[derive(Clone, Debug)]
+pub struct Spawn {
+    /// `gourd_data::entity` id.
+    pub kind: u16,
+    pub weight: u32,
+    /// Size of a group.
+    pub min: i32,
+    pub max: i32,
+}
+
+/// A structure that reaches into a chunk.
+#[derive(Clone, Debug)]
+pub struct StructureArea {
+    /// Its name first, then its `#tags`.
+    pub names: std::sync::Arc<Vec<String>>,
+    /// Lowest and highest corners of its parts in this chunk.
+    pub pieces: Vec<[BlockPos; 2]>,
+    pub whole: [BlockPos; 2],
+    /// Mobs that appear here instead of those of the biome: category, whether only inside of the parts, and which.
+    pub spawns: std::sync::Arc<Vec<(String, bool, Vec<Spawn>)>>,
+}
+impl StructureArea {
+    /// Whether a block is inside of one of its parts.
+    pub fn has(&self, p: BlockPos) -> bool {
+        self.pieces.iter().any(|b| within(b, p))
+    }
+    /// The mobs of a category that appear in a place, given what is below it. `None` for those of the biome.
+    pub fn spawns(&self, category: &str, p: BlockPos, below: State) -> Option<&[Spawn]> {
+        let (_, by_piece, list) = self.spawns.iter().find(|s| s.0 == category)?;
+        let bridge = below == gourd_data::state::NETHER_BRICKS && self.names[0] == "fortress";
+        (if *by_piece && !bridge { self.has(p) } else { within(&self.whole, p) }).then_some(list)
+    }
+}
+fn within([a, b]: &[BlockPos; 2], p: BlockPos) -> bool {
+    (a.0..=b.0).contains(&p.0) && (a.1..=b.1).contains(&p.1) && (a.2..=b.2).contains(&p.2)
+}
+
 #[derive(Clone, Debug)]
 pub struct Chunk {
     pub dim: Dim,
@@ -203,6 +241,8 @@ pub struct Chunk {
     pub extra: Vec<(String, Nbt)>,
     /// Fluids of a new chunk that should start to flow when it is loaded.
     pub flows: Vec<BlockPos>,
+    /// Structures here, found again from the seed whenever the chunk is loaded.
+    pub structures: Vec<StructureArea>,
     /// Changed since it was last saved.
     pub dirty: bool,
 
@@ -238,6 +278,7 @@ impl Chunk {
             ticks: vec![],
             extra: vec![],
             flows: vec![],
+            structures: vec![],
             dirty: false,
             lit: false,
             sky_open: Box::new([0; 256]),

@@ -342,3 +342,14 @@ fn the_console_speaks_english() {
         assert_eq!(gourd_protocol::Text::translate(key, ["%s".into()]).to_plain(), english);
     }
 }
+
+#[test]
+fn structures_of_real_land() {
+    let mut s = Server::start(gourd_server::Config { world_type: "normal".into(), ..test_config() }).unwrap();
+    for what in ["#village", "stronghold"] {
+        let out = s.run_captured(&format!("execute positioned 0 64 0 run locate structure {what}"));
+        assert!(out.starts_with("The nearest ") && out.contains(", ~, "), "{out}");
+    }
+    let out = s.run_captured("execute positioned 0 64 0 run locate structure fortress");
+    assert!(out.starts_with("Could not find a structure of type"), "{out}");
+}
