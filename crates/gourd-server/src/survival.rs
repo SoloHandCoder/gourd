@@ -1,5 +1,6 @@
 //! Being alive: health, damage, hunger, breath, fire, experience, death and respawning.
 use crate::blocks::family::tagged;
+use crate::contain::Culprit;
 use crate::effects::{self, Effect};
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos};
 use crate::events::{Event, Harm};
@@ -60,7 +61,9 @@ pub struct Vitals {
     grounded: bool,
     /// Last reported movement per tick, and the ticks since then.
     pub last_step: Vec3,
-    still: u32,
+    /// Who a charge with a spear hit, and when.
+    pub stabbed: Vec<(EntityId, u64)>,
+    pub still: u32,
     /// Ticks left of a riptide spin.
     pub spin: u32,
     sent: (f32, i32, bool),
@@ -96,6 +99,7 @@ impl Default for Vitals {
             food_timer: 0,
             grounded: true,
             last_step: [0.0; 3],
+            stabbed: vec![],
             still: 0,
             spin: 0,
             sent: (-1.0, 0, false),
@@ -307,7 +311,7 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
         amount -= l.last_hurt;
     }
     l.last_hurt = full;
-    let amount = reduce(s, target, amount, cause);
+    let amount = if crate::mobs::armoured(s, target, amount, cause) { 0.0 } else { reduce(s, target, amount, cause) };
     let b = s.body_mut(target).unwrap();
     let absorbed = amount.min(b.living.absorption);
     b.living.absorption -= absorbed;
@@ -492,7 +496,10 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     let harm = s.fire_harm(&mut Event::Death { entity: id, killer: cause.attacker.or(recent) }, harm);
     s.count_kill(cause.attacker.or(recent), id);
     crate::devices::vibration::emit(s, dim, gourd_data::game_event::ENTITY_DIE, pos, cause.attacker.or(Some(id)));
-    crate::progress::killed(s, id, Cause { attacker: cause.attacker.or(recent), ..cause });
+    // what tame wolves kill counts for their owner
+    let killer = cause.attacker.or(recent);
+    let killer = crate::mobs::master(s, killer).1.or(killer);
+    crate::progress::killed(s, id, Cause { attacker: killer, ..cause });
     let rules = s.rules.clone();
     let Some(p) = s.players.get_mut(&id) else {
         if is_living(s, id) {
@@ -518,6 +525,15 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     p.send(Packet::new(s2c::PLAYER_COMBAT_KILL).varint(id).text(&shown));
     crate::using::stop(s, id);
     crate::containers::close(s, id);
+    if rules.forgive_dead_players {
+        crate::mobs::forgive(s, id);
+    }
+    if rules.ender_pearls_vanish_on_death {
+        let own = |e: &crate::entity::Entity| {
+            e.body.kind == gourd_data::entity::ENDER_PEARL && matches!(&e.kind, Kind::Projectile(p) if p.owner == Some(id))
+        };
+        s.worlds.iter_mut().flat_map(|w| w.entities.values_mut()).filter(|e| own(e)).for_each(|e| e.removed = true);
+    }
     effects::clear(s, id, None);
     s.entity_event(id, 3);
     if let Some(m) = harm.message {
@@ -804,14 +820,17 @@ pub fn tick(s: &mut Server) {
         }));
     }
     for id in ids {
-        if health(s, id).is_some_and(|h| h > 0.0) {
-            effects::tick(s, id);
-            tick_surroundings(s, id);
-        }
+        let who = if s.players.contains_key(&id) { Culprit::Player(id) } else { Culprit::Entity(id) };
+        s.contained(who, |s| {
+            if health(s, id).is_some_and(|h| h > 0.0) {
+                effects::tick(s, id);
+                tick_surroundings(s, id);
+            }
+        });
     }
     let ids: Vec<EntityId> = s.players.keys().copied().collect();
     for id in ids {
-        tick_player(s, id);
+        s.contained(Culprit::Player(id), |s| tick_player(s, id));
     }
     crate::sleep::tick(s);
 }
@@ -1135,6 +1154,7 @@ pub fn release_item(s: &mut Server, id: EntityId) {
 pub fn player_command(s: &mut Server, id: EntityId, action: i32) {
     match action {
         0 => crate::sleep::wake(s, id),
+        5 => crate::cargo::open_ridden(s, id),
         6 => crate::using::start_gliding(s, id),
         _ => {}
     }

@@ -480,14 +480,14 @@ fn push_entities(s: &mut Server, dim: Dim, p: BlockPos, m: &Moving) {
 }
 /// Moves an entity without touching its own motion.
 fn push(w: &mut World, id: EntityId, dir: usize, d: f64) {
-    let Some(mut e) = w.entities.remove(&id) else { return };
-    let (vel, ground, fallen) = (e.body.vel, e.body.on_ground, e.body.fall_distance);
-    e.body.vel = direction(dir).map(|c| c * d);
     w.redstone.pushing = Some(dir);
-    crate::physics::move_body(w, &mut e.body, 0.0);
+    w.with_entity(id, |w, e| {
+        let (vel, ground, fallen) = (e.body.vel, e.body.on_ground, e.body.fall_distance);
+        e.body.vel = direction(dir).map(|c| c * d);
+        crate::physics::move_body(w, &mut e.body, 0.0);
+        (e.body.vel, e.body.on_ground, e.body.fall_distance) = (vel, ground || dir == UP, fallen);
+    });
     w.redstone.pushing = None;
-    (e.body.vel, e.body.on_ground, e.body.fall_distance) = (vel, ground || dir == UP, fallen);
-    w.entities.insert(id, e);
 }
 /// The retracting head must not drag entities into the piston.
 fn push_out_of_base(w: &mut World, p: BlockPos, id: EntityId, dir: usize, step: f64) {

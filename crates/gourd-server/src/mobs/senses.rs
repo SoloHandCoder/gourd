@@ -32,6 +32,10 @@ pub struct Snap {
     /// Wears a carved pumpkin.
     pub masked: bool,
     pub riding: bool,
+    /// Wears gold, players only.
+    pub gilded: bool,
+    /// Leads a patrol.
+    pub captain: bool,
 }
 impl Snap {
     pub fn of(b: &Body) -> Self {
@@ -52,6 +56,8 @@ impl Snap {
             held: [b.equipment[0].id, b.equipment[1].id],
             masked: false,
             riding: b.vehicle.is_some(),
+            gilded: false,
+            captain: !b.equipment[5].is_empty() && super::raid::is_captain(b),
         }
     }
     pub fn eyes(&self) -> Vec3 {
@@ -70,6 +76,10 @@ pub struct Senses {
     /// Merchants with an open window.
     pub trading: Vec<EntityId>,
     pub raining: bool,
+    /// Villagers work from morning to afternoon.
+    pub work_time: bool,
+    pub night: bool,
+    pub universal_anger: bool,
     /// The rule `max_entity_cramming`.
     cramming: usize,
     crowd: Crowd,
@@ -85,6 +95,9 @@ impl Senses {
             players: vec![],
             active: HashSet::default(),
             trading: vec![],
+            work_time: (2000..9000).contains(&(s.day_time % 24000)),
+            night: s.day_time % 24000 >= 12000,
+            universal_anger: s.rules.universal_anger,
             raining: s.weather.raining() && w.dim == gourd_world::Dim::Overworld,
             cramming: s.rules.max_entity_cramming.max(0) as usize,
             crowd: Crowd::default(),
@@ -96,6 +109,7 @@ impl Senses {
                 sneaking: p.sneaking,
                 look: p.body.look(),
                 masked: p.body.equipment[5].id == gourd_data::item::CARVED_PUMPKIN,
+                gilded: p.body.equipment[2..6].iter().any(|i| gourd_data::in_tag("item", "piglin_safe_armor", i.id)),
                 ..Snap::of(&p.body)
             });
         }

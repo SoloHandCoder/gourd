@@ -288,7 +288,6 @@ fn villagers_find_work_and_trade() {
     let mut t = Sim::new(|_| {});
     let me = t.pos(t.me);
     let v = t.spawn(e::VILLAGER, me[0] + 2.0, me[2]);
-    t.s.world_mut(D).set_raw((me[0] as i32 + 3, -60, me[2] as i32 + 2), state::COMPOSTER);
     // walls keep it from strolling away from its work and its customer
     let (x, _, z) = t.s.body(v).unwrap().block_pos();
     for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
@@ -296,6 +295,8 @@ fn villagers_find_work_and_trade() {
             t.s.world_mut(D).set_raw((x + dx, y, z + dz), state::STONE);
         }
     }
+    // one of them is its work station
+    t.s.world_mut(D).set_raw((x, -60, z + 1), state::COMPOSTER);
     assert!(t.until(300, |s| s.mob(v).unwrap().villager.as_ref().unwrap().profession != 0));
     t.click(v);
     let offered = (0..100).any(|_| {

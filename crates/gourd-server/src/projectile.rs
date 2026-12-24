@@ -276,6 +276,26 @@ fn ray_box(from: Vec3, dir: Vec3, b: &Aabb) -> Option<f64> {
     }
     (enter <= exit).then_some(enter)
 }
+/// Everybody alive on a path, the closest first, and how far along it they are.
+pub fn all_hits(s: &Server, dim: Dim, from: Vec3, step: Vec3, margin: f64, skip: impl Fn(EntityId) -> bool) -> Vec<(f64, EntityId)> {
+    let players = s.players.values().filter(|p| !p.dead && p.gamemode != crate::player::GameMode::Spectator).map(|p| &p.body);
+    let living = |e: &&crate::entity::Entity| !e.removed && e.body.kind != entity::ENDER_DRAGON && e.mob().is_some_and(crate::mobs::Mob::alive);
+    let others = s.world(dim).entities.values().filter(living).map(|e| &e.body);
+    let len = distance(step, [0.0; 3]);
+    let near = players.chain(others).filter(|b| b.dim == dim && !skip(b.id) && distance(b.pos, from) <= len + b.ty().height + b.ty().width + 3.0);
+    let hit = |a: Aabb| ray_box(from, step, &Aabb { min: a.min.map(|c| c - margin), max: a.max.map(|c| c + margin) });
+    let mut all: Vec<(f64, EntityId)> = near.filter_map(|b| Some((hit(body_box(b))?, b.id))).collect();
+    all.extend(crate::bosses::parts(s, dim).filter(|p| !skip(p.0)).filter_map(|(id, _, a)| Some((hit(a)?, id))));
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut seen = vec![];
+    all.retain(|h| {
+        !seen.contains(&h.1) && {
+            seen.push(h.1);
+            true
+        }
+    });
+    all
+}
 /// First living entity (or other projectile target) on a path.
 pub fn first_hit(s: &Server, dim: Dim, from: Vec3, step: Vec3, skip: impl Fn(EntityId) -> bool) -> Option<(f64, EntityId)> {
     let players = s.players.values().filter(|p| !p.dead && p.gamemode != crate::player::GameMode::Spectator).map(|p| &p.body);
@@ -308,7 +328,7 @@ pub fn tick(s: &mut Server) {
         let list = s.world(d).entities.iter().filter(|(_, e)| matches!(e.kind, Kind::Projectile(_)) && !e.removed);
         let ids: Vec<EntityId> = list.map(|(i, _)| *i).collect();
         for id in ids {
-            tick_one(s, d, id);
+            s.contained(crate::contain::Culprit::Entity(id), |s| tick_one(s, d, id));
         }
     }
 }

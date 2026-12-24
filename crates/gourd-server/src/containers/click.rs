@@ -42,6 +42,8 @@ pub struct View {
     pub station: Station,
     /// The maps at hand: id, scale, locked.
     pub maps: Vec<(i32, u8, bool)>,
+    /// The only recipes that can be crafted, if there is a limit.
+    pub known: Option<std::collections::BTreeSet<&'static str>>,
     /// Selected entry of the bundle in this slot.
     pub bundle: Option<(usize, usize)>,
     /// Thrown out by the click.
@@ -66,6 +68,7 @@ impl View {
             levels: 0,
             station: Station::default(),
             maps: vec![],
+            known: None,
             bundle: None,
             drops: vec![],
             fx: vec![],
@@ -456,13 +459,19 @@ impl View {
         let (main, hotbar) = (own, own + 27);
         let other = if i < hotbar { (hotbar, end, false) } else { (main, hotbar, false) };
         if i < own {
-            let backward =
-                matches!(self.kind, Kind::Chest | Kind::Shulker | Kind::Hopper | Kind::Dispenser | Kind::Enchanting | Kind::Crafter | Kind::Beacon)
-                    || self.is_result(i);
+            let backward = matches!(
+                self.kind,
+                Kind::Chest | Kind::Mount | Kind::Shulker | Kind::Hopper | Kind::Dispenser | Kind::Enchanting | Kind::Crafter | Kind::Beacon
+            ) || self.is_result(i);
             return vec![(own, end, backward)];
         }
         match self.kind {
             Kind::Merchant => vec![other],
+            Kind::Mount => match crate::mobs::gear_slot(self.station.mount, item.id).map(|g| 1 - g) {
+                Some(i) if self.own[i].is_empty() => single(i),
+                _ if own > 2 => vec![(2, own, false), other],
+                _ => vec![other],
+            },
             Kind::Crafting => vec![(1, 10, false), other],
             Kind::Furnace(kind) => {
                 if crafting::cooking(kind, item).is_some() {
@@ -698,6 +707,20 @@ mod tests {
     }
 
     #[test]
+    fn crafting_only_what_is_known() {
+        let mut v = view(Kind::Crafting, 10);
+        v.own[1] = stack(OAK_LOG, 10);
+        v.known = Some(["stick"].into());
+        v.refresh();
+        assert!(v.own[0].is_empty());
+        v.click(0, 0, input::QUICK_MOVE);
+        assert_eq!((v.own[1].count, v.inv.iter().filter(|i| !i.is_empty()).count()), (10, 0));
+        v.known = Some(["oak_planks"].into());
+        v.refresh();
+        assert_eq!(v.own[0].count, 4);
+    }
+
+    #[test]
     fn crafting_many() {
         let mut v = view(Kind::Crafting, 10);
         v.own[1] = stack(OAK_LOG, 10);
@@ -914,16 +937,7 @@ mod tests {
                 vec![own(RAW_COPPER) + 9 * own(RAW_COPPER_BLOCK)]
             });
         }
-        let trade = |wants, also, gives| crate::mobs::trade::Offer {
-            wants,
-            also,
-            gives,
-            uses: 0,
-            max_uses: 40,
-            xp: 1,
-            factor: 0.0,
-            stored: Default::default(),
-        };
+        let trade = |wants, also, gives| crate::mobs::trade::Offer { wants, also, gives, uses: 0, max_uses: 40, xp: 1, ..Default::default() };
         let mut v = view(Kind::Merchant, 3);
         v.station.trades = vec![
             trade(stack(DIRT, 7), ItemStack::EMPTY, stack(EGG, 2)),
@@ -975,8 +989,7 @@ mod tests {
             uses: 0,
             max_uses,
             xp: 1,
-            factor: 0.0,
-            stored: Default::default(),
+            ..Default::default()
         };
         let mut v = view(Kind::Merchant, 3);
         v.station.trades = vec![trade(stack(DIRT, 10), stack(EGG, 1), 4), trade(stack(DIRT, 10), stack(DIAMOND_SWORD, 1), 9)];

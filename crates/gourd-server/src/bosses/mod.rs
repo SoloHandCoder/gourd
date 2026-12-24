@@ -68,10 +68,10 @@ pub fn tick(s: &mut Server) {
     for id in ids {
         // taken out so it can change while it acts on the world
         let Some(mut b) = s.mob_mut(id).and_then(|m| m.boss.take()) else { continue };
-        match &mut *b {
+        s.contained(crate::contain::Culprit::Entity(id), |s| match &mut *b {
             Boss::Dragon(d) => d.tick(s, id),
             Boss::Wither(w) => w.tick(s, id),
-        }
+        });
         if let Some(m) = s.mob_mut(id) {
             m.boss = Some(b);
         }

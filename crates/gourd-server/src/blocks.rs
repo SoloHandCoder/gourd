@@ -17,6 +17,7 @@ mod tests;
 pub mod trees;
 pub mod usage;
 
+use crate::contain::Culprit;
 use crate::near::{Nearby, pieces};
 use crate::server::Server;
 use crate::world::World;
@@ -64,6 +65,11 @@ pub struct Updates {
     random: Nearby<[u16; SECTIONS]>,
 }
 impl Updates {
+    /// Whatever was going on was interrupted.
+    pub fn reset(&mut self) {
+        self.queue.clear();
+        self.running = false;
+    }
     /// The blocks of a chunk are not the ones that were counted.
     pub fn forget(&mut self, c: ChunkPos) {
         self.random.forget(c);
@@ -298,13 +304,15 @@ pub fn tick(s: &mut Server) {
             due.extend(e.remove());
         }
         for (p, b) in due {
-            let w = s.world_mut(dim);
-            w.scheduled.remove(&(p, b));
-            let st = w.get(p);
-            // a tick belongs to the block it was scheduled for
-            if info(st).block == b && w.loaded(p) && !crate::redstone::scheduled_tick(s, dim, p, st) {
-                scheduled_tick(s, dim, p, st);
-            }
+            s.world_mut(dim).scheduled.remove(&(p, b));
+            s.contained(Culprit::Block(dim, p), |s| {
+                let w = s.world(dim);
+                let st = w.get(p);
+                // a tick belongs to the block it was scheduled for
+                if info(st).block == b && w.loaded(p) && !crate::redstone::scheduled_tick(s, dim, p, st) {
+                    scheduled_tick(s, dim, p, st);
+                }
+            });
         }
         random_ticks(s, dim);
     }
@@ -414,6 +422,14 @@ fn tick_chunks(s: &mut Server, dim: Dim, centers: Vec<ChunkPos>, range: i32) {
         }
         picked
     });
+    // one place in every chunk about every 48 ticks
+    if dim == Dim::Overworld && speed > 0 {
+        let every = (48 / speed).max(1) as usize;
+        let start = rand::random_range(0..every);
+        for c in s.world(dim).updates.random.known.keys().skip(start).step_by(every).copied().collect::<Vec<_>>() {
+            crate::weather::precipitation(s, dim, c);
+        }
+    }
     for (p, st) in picked {
         if s.block(dim, p) == st {
             random_tick(s, dim, p, st);

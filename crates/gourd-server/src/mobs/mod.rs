@@ -5,11 +5,15 @@
 //! entities or blocks is collected as an [`Act`] and carried out afterwards in `acts.rs`.
 mod acts;
 mod ai;
+mod bucket;
+mod climate;
 mod fangs;
+mod gifts;
 mod interact;
 mod looks;
 mod motion;
 pub mod path;
+pub mod raid;
 pub(crate) mod save;
 mod senses;
 mod spawning;
@@ -18,10 +22,14 @@ pub mod table;
 mod tests;
 pub mod trade;
 mod vehicle;
+pub mod village;
 
 pub use crate::xp::spawn as drop_xp;
-pub use acts::{Act, died, on_hurt};
-pub use interact::{equip, interact, shear, use_item, use_item_on_block, use_spawn_egg};
+pub use acts::{Act, died, forgive, master, on_hurt};
+pub use bucket::release;
+pub use climate::{stray, struck};
+pub use gifts::{armoured, hear};
+pub use interact::{equip, gear_slot, interact, shear, use_item, use_item_on_block, use_spawn_egg};
 pub use looks::Look;
 pub use save::{change, describe, spawn_nbt};
 pub use spawning::Habitat;
@@ -30,6 +38,7 @@ pub use vehicle::{
     Vehicle, attack as attack_vehicle, dismount, hurt as hurt_vehicle, is_one as is_vehicle, mount, move_vehicle, paddle, restore as restore_vehicle,
 };
 
+use crate::contain::survives;
 use crate::entity::{Body, Entity, EntityId, Kind, Vec3};
 use crate::server::Server;
 use gourd_data::{entity_type, metadata as md};
@@ -64,6 +73,8 @@ pub struct Mob {
     pub target: Option<EntityId>,
     /// Ticks of anger left.
     pub anger: i32,
+    /// Who it is angry at, nobody for all players.
+    pub grudge: Option<EntityId>,
     /// Never despawns.
     pub persistent: bool,
     /// Ticks without a player near.
@@ -109,6 +120,7 @@ impl Mob {
             temper: 0,
             target: None,
             anger: 0,
+            grudge: None,
             persistent: false,
             idle: 0,
             dying: 0,
@@ -203,12 +215,16 @@ pub fn tick(s: &mut Server) {
         // taken out so they can change while looking at the world around them, but not at each other
         let mut entities = std::mem::take(&mut w.entities);
         let mut mobs: Vec<&mut Entity> = entities.values_mut().filter(|e| senses.active.contains(&e.body.id)).collect();
+        let failed = std::sync::Mutex::new(vec![]);
         let batches = mobs.len().div_ceil(BATCH);
         let run = |mobs: &mut [&mut Entity]| {
             // enough for a few dozen searches; whoever finds it empty tries again next tick
             let (mut acts, mut budget) = (vec![], (6000 / batches).max(1500));
             for e in mobs.iter_mut().filter(|e| !crate::bosses::is_boss(e.body.kind)) {
-                ai::tick(w, &senses, e, &mut acts, &mut budget, (difficulty, darkness));
+                let id = e.body.id;
+                if !survives(|| ai::tick(w, &senses, e, &mut acts, &mut budget, (difficulty, darkness))) {
+                    failed.lock().unwrap().push(id);
+                }
             }
             acts
         };
@@ -218,12 +234,16 @@ pub fn tick(s: &mut Server) {
             mobs.par_chunks_mut(BATCH).map(run).collect::<Vec<_>>().into_iter().for_each(|a| acts.extend(a));
         }
         w.entities = entities;
+        w.faulty.extend(failed.into_inner().unwrap());
     }
     s.profile.mark("mobs");
     acts::run(s, acts);
     s.profile.mark("mob acts");
     vehicle::tick(s);
-    trade::tick(s);
+    village::tick(s);
+    raid::tick(s);
+    gifts::tick(s);
+    climate::tick(s);
     fangs::tick(s);
     s.profile.mark("vehicles");
     spawning::tick(s);

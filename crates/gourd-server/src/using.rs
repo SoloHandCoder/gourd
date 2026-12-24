@@ -107,6 +107,16 @@ pub fn start(s: &mut Server, id: EntityId, hand: i32) {
             return;
         }
         _ if crate::devices::tools::start(s, id, hand, &i) => return,
+        _ if component(&i, "kinetic_weapon").is_object() => {
+            hold(s, id, hand, i.id, None);
+            if let Some(p) = s.players.get_mut(&id) {
+                p.vitals.stabbed.clear();
+            }
+            if let Some(noise) = named_sound(&component(&i, "kinetic_weapon")["sound"]) {
+                play(s, id, noise, 1.0, 1.0);
+            }
+            return;
+        }
         _ => {}
     }
     // kind, speed, extra pitch, sound
@@ -179,6 +189,7 @@ pub fn tick(s: &mut Server, id: EntityId) {
             finish(s, id, u.hand);
         } else {
             crate::devices::tools::tick(s, id, u);
+            crate::spear::charge(s, id, u);
         }
     }
     tick_gliding(s, id);

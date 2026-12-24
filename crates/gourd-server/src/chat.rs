@@ -32,7 +32,7 @@ impl Server {
         self.fire(&mut e);
         let Event::Command { command: line, cancelled: false, .. } = e else { return };
         let Some(p) = self.players.get(&id) else { return };
-        tracing::info!("{} ran /{line}", p.profile.name);
+        tracing::info!("{} ran /{}", p.profile.name, self.commands.loggable(&line));
         crate::commands::run(self, crate::commands::Source::Player(id), &line);
     }
 }

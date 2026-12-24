@@ -42,7 +42,7 @@ impl Server {
         let dead = self.players.get(&id).is_some_and(|p| p.dead);
         let back = dead.then(|| crate::survival::respawn_point(self, id));
         let Some(p) = self.players.get_mut(&id) else { return };
-        let mut n = std::mem::replace(&mut p.saved, Nbt::Compound(vec![]));
+        let mut n = p.saved.clone();
         write(p, &mut n);
         if let Some((dim, pos, _)) = back {
             // comes back as if the respawn button had been pressed
@@ -59,7 +59,7 @@ impl Server {
 }
 
 /// Stacks with their slot number, the way vanilla lists containers.
-fn write_slots(items: &[ItemStack]) -> Vec<Nbt> {
+pub(crate) fn write_slots(items: &[ItemStack]) -> Vec<Nbt> {
     let used = items.iter().enumerate().filter(|(_, i)| !i.is_empty());
     used.map(|(s, i)| {
         let mut i = i.to_nbt();

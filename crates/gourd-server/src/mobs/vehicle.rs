@@ -2,6 +2,7 @@
 use super::Mob;
 use super::ai::{forward, yaw_to};
 use super::senses::Snap;
+use crate::contain::survives;
 use crate::entity::{Body, EntityId, Kind, Vec3, distance};
 use crate::physics::{self, Travel, body_box};
 use crate::server::Server;
@@ -157,6 +158,10 @@ pub fn move_vehicle(s: &mut Server, player: EntityId, pos: Vec3, yaw: f32, pitch
         return p.send(b.pos.into_iter().fold(k, Packet::f64).f32(b.yaw).f32(b.pitch));
     }
     let living = crate::survival::is_living(s, id);
+    let from = s.body(id).map_or(pos, |b| b.pos);
+    if let Some(p) = s.players.get_mut(&player) {
+        p.vitals.last_step = std::array::from_fn(|i| pos[i] - from[i]);
+    }
     let Some(b) = s.body_mut(id) else { return };
     // velocity would be sent back to the rider's client, which adds it to its own
     b.vel = [0.0; 3];
@@ -211,21 +216,15 @@ pub fn hurt(s: &mut Server, id: EntityId, damage: f32, creative: bool) {
     }
     entity.removed = true;
     let (dim, pos, kind) = (entity.body.dim, entity.body.pos, entity.body.kind);
-    let nbt = std::mem::replace(&mut entity.body.nbt, Nbt::Compound(vec![]));
     for p in entity.body.passengers.clone() {
         dismount(s, p);
     }
     if !s.rules.entity_drops {
         return;
     }
-    let mut cargo: Vec<ItemStack> = nbt.get("Items").map_or(vec![], |l| l.as_list().iter().map(ItemStack::from_nbt).collect());
-    if let Some(table) = nbt.str("LootTable") {
-        cargo.extend(crate::loot::roll(gourd_data::strip_ns(table), Default::default()));
-        crate::maps::explore(s, dim, crate::entity::block_pos(pos), &mut cargo);
-    }
-    cargo.extend(id_of("item", gourd_data::entity_type(kind).name).filter(|_| !creative).map(|i| ItemStack::new(i, 1)));
-    for i in cargo.into_iter().filter(|i| !i.is_empty()) {
-        s.drop_item(dim, pos, [0.0, 0.1, 0.0], i, 10);
+    crate::cargo::spill(s, id);
+    if let Some(i) = id_of("item", gourd_data::entity_type(kind).name).filter(|_| !creative) {
+        s.drop_item(dim, pos, [0.0, 0.1, 0.0], ItemStack::new(i, 1), 10);
     }
 }
 
@@ -244,39 +243,50 @@ pub fn tick(s: &mut Server) {
     }
     let mut boarding = vec![];
     for i in 0..s.worlds.len() {
+        let mut carts = vec![];
         let w = &mut s.worlds[i];
         let ids: Vec<EntityId> = w.entities.values().filter(|e| matches!(e.kind, Kind::Vehicle(_)) && !e.removed).map(|e| e.body.id).collect();
         for id in ids {
-            let Some(mut entity) = w.entities.remove(&id) else { continue };
-            let b = &mut entity.body;
-            if let Kind::Vehicle(v) = &mut entity.kind {
-                v.rocking = (v.rocking - 1).max(0);
-                v.damage = (v.damage - 1.0).max(0.0);
-                b.meta.set(md::VEHICLE_ENTITY_DATA_ID_HURT, |p| p.varint(v.rocking));
-                b.meta.set(md::VEHICLE_ENTITY_DATA_ID_DAMAGE, |p| p.f32(v.damage));
+            let ok = survives(|| {
+                w.with_entity(id, |w, entity| {
+                    let b = &mut entity.body;
+                    if matches!(b.kind, e::MINECART | e::HOPPER_MINECART) {
+                        carts.push(id);
+                    }
+                    if let Kind::Vehicle(v) = &mut entity.kind {
+                        v.rocking = (v.rocking - 1).max(0);
+                        v.damage = (v.damage - 1.0).max(0.0);
+                        b.meta.set(md::VEHICLE_ENTITY_DATA_ID_HURT, |p| p.varint(v.rocking));
+                        b.meta.set(md::VEHICLE_ENTITY_DATA_ID_DAMAGE, |p| p.f32(v.damage));
+                    }
+                    let driver = b.passengers.first().and_then(|p| s.players.get(p));
+                    if w.chunks.contains_key(&b.chunk()) {
+                        match is_boat(b.kind) {
+                            true if driver.is_some() => {} // moved by the client
+                            true => drift(w, b),
+                            false => roll(w, b, driver.filter(|p| p.input & 1 != 0).map(|p| forward(p.body.yaw))),
+                        }
+                    }
+                    // animals and monsters that touch it get in
+                    let moving = is_boat(b.kind) || b.kind == e::MINECART && b.vel[0].hypot(b.vel[2]) > 0.1;
+                    if moving && b.passengers.is_empty() && (b.age + id as u32).is_multiple_of(5) {
+                        let fits = |o: &&crate::entity::Entity| {
+                            let t = o.body.ty();
+                            let near = distance(o.body.pos, b.pos) < 0.9 && o.body.vehicle.is_none();
+                            near && o.mob().is_some_and(Mob::alive) && t.width < 1.3 && !t.category.contains("water") && t.name != "iron_golem"
+                        };
+                        boarding.extend(w.entities.values().find(fits).map(|o| (o.body.id, id)));
+                    }
+                    entity.removed |= b.pos[1] < (w.dim.min_y() - 64) as f64;
+                });
+            });
+            if !ok {
+                w.faulty.push(id);
             }
-            let driver = b.passengers.first().and_then(|p| s.players.get(p));
-            if w.chunks.contains_key(&b.chunk()) {
-                match is_boat(b.kind) {
-                    true if driver.is_some() => {} // moved by the client
-                    true => drift(w, b),
-                    false => roll(w, b, driver.filter(|p| p.input & 1 != 0).map(|p| forward(p.body.yaw))),
-                }
-            }
-            // animals and monsters that touch it get in
-            let moving = is_boat(b.kind) || b.kind == e::MINECART && b.vel[0].hypot(b.vel[2]) > 0.1;
-            if moving && b.passengers.is_empty() && (b.age + id as u32).is_multiple_of(5) {
-                let fits = |o: &&crate::entity::Entity| {
-                    let t = o.body.ty();
-                    let near = distance(o.body.pos, b.pos) < 0.9 && o.body.vehicle.is_none();
-                    near && o.mob().is_some_and(Mob::alive) && t.width < 1.3 && !t.category.contains("water") && t.name != "iron_golem"
-                };
-                boarding.extend(w.entities.values().find(fits).map(|o| (o.body.id, id)));
-            }
-            entity.removed |= b.pos[1] < (w.dim.min_y() - 64) as f64;
-            w.entities.insert(id, entity);
         }
         seat_passengers(s, i);
+        let dim = s.worlds[i].dim;
+        crate::cargo::tick_carts(s, dim, &carts);
     }
     for (rider, vehicle) in boarding {
         mount(s, rider, vehicle);
@@ -422,7 +432,12 @@ fn roll(w: &World, b: &mut Body, push: Option<Vec3>) {
     if (now.0, now.2) != (at.0, at.2) {
         b.vel = [speed * (now.0 - at.0) as f64, 0.0, speed * (now.2 - at.2) as f64];
     }
-    let drag = if b.passengers.is_empty() { 0.96 } else { 0.997 };
+    let drag = match () {
+        // the fuller, the sooner it stops
+        _ if !b.cargo.is_empty() => 0.98 + (15 - crate::redstone::fullness(b.cargo.iter()) as i32) as f64 * 0.001,
+        _ if b.passengers.is_empty() => 0.96,
+        _ => 0.997,
+    };
     b.vel = b.vel.map(|v| v * drag);
     if booster && powered {
         if speed > 0.01 {

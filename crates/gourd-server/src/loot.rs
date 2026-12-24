@@ -8,8 +8,43 @@ use crate::stats::{enchant, enchantments, level_value, max_damage, set_enchantme
 use gourd_data::{ENCHANTMENTS, LOOT_TABLES, RECIPES, State, block_in_tag, block_of, component, enchantment, id_of, in_tag, item, prop, strip_ns};
 use gourd_protocol::{ItemStack, Nbt, Packet};
 use gourd_world::{BlockPos, Dim};
-use rand::Rng;
+use rand::rngs::SmallRng;
+use rand::{Rng, RngCore, SeedableRng};
 use serde_json::Value;
+use std::cell::RefCell;
+
+thread_local! {
+    /// Set while loot with a seed of its own is rolled.
+    static SEEDED: RefCell<Option<SmallRng>> = const { RefCell::new(None) };
+}
+/// Where loot gets its random numbers from.
+pub struct Dice;
+impl RngCore for Dice {
+    fn next_u32(&mut self) -> u32 {
+        SEEDED.with_borrow_mut(|s| s.as_mut().map(RngCore::next_u32)).unwrap_or_else(|| rand::rng().next_u32())
+    }
+    fn next_u64(&mut self) -> u64 {
+        SEEDED.with_borrow_mut(|s| s.as_mut().map(RngCore::next_u64)).unwrap_or_else(|| rand::rng().next_u64())
+    }
+    fn fill_bytes(&mut self, to: &mut [u8]) {
+        if SEEDED.with_borrow_mut(|s| s.as_mut().map(|s| s.fill_bytes(to))).is_none() {
+            rand::rng().fill_bytes(to);
+        }
+    }
+}
+/// Rolls loot with a seed: the same one always gives the same. 0 means none, as in vanilla.
+/// The numbers are not vanilla's, so a seed gives other things than there.
+pub fn with_seed<T>(seed: i64, roll: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SEEDED.set(None);
+        }
+    }
+    let _reset = Reset;
+    SEEDED.set((seed != 0).then(|| SmallRng::seed_from_u64(seed as u64)));
+    roll()
+}
 
 /// Drops for a block a player broke; called while the block is still there.
 pub fn block_broken(s: &mut Server, player: EntityId, dim: Dim, pos: BlockPos, state: State) {
@@ -41,7 +76,7 @@ fn ore_xp(state: State) -> i32 {
         "sculk" => 1..=1,
         _ => return 0,
     };
-    rand::random_range(range)
+    Dice.random_range(range)
 }
 
 /// What a loot table is rolled with.
@@ -60,6 +95,8 @@ pub struct Context<'a> {
     pub killer: Option<u16>,
     pub size: i32,
     pub baby: bool,
+    /// It led a patrol or a wave of a raid.
+    pub captain: bool,
     /// Data of the broken block.
     pub data: Option<&'a gourd_world::BlockEntity>,
     /// Where it happens, if data packs may ask about that.
@@ -173,7 +210,7 @@ fn roll_table<'a>(table: &'a Value, ctx: &Context<'a>, out: &mut Vec<ItemStack>,
             if total <= 0 {
                 continue;
             }
-            let mut pick = rand::random_range(0..total);
+            let mut pick = Dice.random_range(0..total);
             let chosen = choices.iter().find(|c| {
                 pick -= c.0;
                 pick < 0
@@ -259,7 +296,7 @@ pub(crate) fn condition(c: &Value, ctx: &Context) -> bool {
     if let Some(known) = ctx.place.and_then(|p| crate::predicate::condition(c, ctx, &p)) {
         return known;
     }
-    let chance = |p: f64| rand::random::<f64>() < p;
+    let chance = |p: f64| Dice.random::<f64>() < p;
     match kind(c) {
         "survives_explosion" => ctx.explosion.is_none_or(|p| chance(1.0 / p as f64)),
         "match_block" => {
@@ -320,6 +357,7 @@ fn entity_matches(p: &Value, this: bool, ctx: &Context) -> bool {
             let e = &v["mainhand"]["predicates"]["minecraft:enchantments"];
             ctx.tool.is_some_and(|t| e.as_array().into_iter().flatten().all(|e| has_enchantment(t, e)))
         }
+        "type_specific/raider" => this && v["is_captain"].as_bool().is_none_or(|w| w == ctx.captain),
         "type_specific/cube_mob" => {
             let n = |k: &str, d| v["size"][k].as_i64().unwrap_or(d);
             (n("min", 0)..=n("max", 255)).contains(&(ctx.size as i64))
@@ -349,7 +387,7 @@ fn modify<'a>(modifiers: &'a Value, ctx: &Context<'a>, out: &mut Vec<ItemStack>,
     });
 }
 fn change<'a>(m: &'a Value, ctx: &Context<'a>, i: &mut ItemStack) {
-    let mut rng = rand::rng();
+    let mut rng = Dice;
     match kind(m) {
         "set_count" => {
             let n = number(&m["count"], ctx).round() as i32;
@@ -540,7 +578,7 @@ fn put_enchantments(i: &mut ItemStack, list: Vec<(u16, i32)>) {
 }
 /// Picks enchantments the way an enchanting table does for a number of levels.
 pub fn select_enchantments(i: &ItemStack, levels: i32, options: &[u16]) -> Vec<(u16, i32)> {
-    let mut rng = rand::rng();
+    let mut rng = Dice;
     let ability = crate::stats::component(i, "enchantable")["value"].as_i64().unwrap_or(0) as i32;
     if ability <= 0 {
         return vec![];

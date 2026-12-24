@@ -10,6 +10,7 @@ mod dispense;
 mod piston;
 mod sensors;
 pub(crate) mod signal;
+pub use signal::fullness;
 #[cfg(test)]
 mod tests;
 mod tnt;
@@ -54,6 +55,14 @@ pub struct Data {
     handling: bool,
     /// How many players look into a trapped chest.
     viewers: HashMap<BlockPos, usize>,
+}
+impl Data {
+    /// Whatever was going on was interrupted.
+    pub fn reset(&mut self) {
+        self.stack.clear();
+        self.added.clear();
+        (self.running, self.silent, self.handling, self.pushing) = (false, false, false, None);
+    }
 }
 /// One block telling a neighbour that it changed. `from` is the block id that changed.
 #[derive(Clone, Copy, Debug)]
@@ -380,6 +389,10 @@ fn placed(s: &mut Server, dim: Dim, p: BlockPos, st: State, replaced: bool) {
     }
 }
 /// The last words of a component that is gone.
+/// Does this block take part in redstone at all?
+pub fn reacts(st: State) -> bool {
+    facts(st).kind != Kind::None
+}
 fn removed(s: &mut Server, dim: Dim, p: BlockPos, old: State) {
     let f = facts(old);
     let id = info(old).block;
@@ -682,6 +695,7 @@ fn play_note(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if is_head_instrument(prop(st, "instrument").unwrap_or("")) || info(s.block(dim, offset(p, UP))).is(flag::AIR) {
         block_event(s, dim, p, 0, 0);
         crate::devices::vibration::emit(s, dim, gourd_data::game_event::NOTE_BLOCK_PLAY, center(p), None);
+        crate::mobs::hear(s, dim, p);
     }
 }
 fn note_sound(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {

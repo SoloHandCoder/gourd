@@ -2,7 +2,7 @@
 use gourd_bot::{Bot, TestServer};
 use gourd_data::packet::{play_c2s as c2s, play_s2c as s2c};
 use gourd_data::{State, block_by_name, component, item::*, menu, prop, prop_on, with};
-use gourd_protocol::{ItemStack, Nbt, Packet, Reader, Text};
+use gourd_protocol::{ItemStack, Nbt, Packet, Reader, Text, compound};
 use gourd_server::components::ItemExt;
 use gourd_server::crafting::{SHOWN, Shown};
 use gourd_server::{Server, containers};
@@ -127,6 +127,7 @@ impl Client {
             match id {
                 s2c::PONG_RESPONSE => self.ponged = true,
                 s2c::OPEN_SCREEN => (self.window, self.ty) = (r.varint().unwrap(), r.varint().unwrap()),
+                s2c::MOUNT_SCREEN_OPEN => (self.window, self.ty) = (r.varint().unwrap(), 1000 + r.varint().unwrap()),
                 s2c::CONTAINER_CLOSE => self.window = 0,
                 s2c::CONTAINER_SET_CONTENT if r.varint().unwrap() == self.window => {
                     self.state = r.varint().unwrap();
@@ -516,4 +517,256 @@ fn deadly_drinks_are_used_up() {
             .filter_map(|e| if let gourd_server::entity::Kind::Item(i) = &e.kind { Some(i.item.id) } else { None })
             .collect();
     assert_eq!(left, [GLASS_BOTTLE]);
+}
+
+// Carts, boats and animals that carry items.
+
+const CART: [f64; 3] = [2.5, -60.0, 0.5];
+fn summon(r: &mut Rig, data: Nbt) -> i32 {
+    let mut data = data;
+    if data.get("Pos").is_none() {
+        data.set("Pos", CART.map(Nbt::from).to_vec());
+    }
+    gourd_server::mobs::spawn_nbt(&mut r.s, W, &data).unwrap()
+}
+/// Items an entity carries, by kind and number.
+fn cargo(r: &Rig, id: i32) -> Vec<(u16, i32)> {
+    r.s.body(id).unwrap().cargo.iter().filter(|i| !i.is_empty()).map(|i| (i.id, i.count)).collect()
+}
+fn use_on(r: &mut Rig, i: usize, id: i32, sneak: bool) {
+    let p = r.id(i);
+    r.s.players.get_mut(&p).unwrap().sneaking = sneak;
+    r.s.interact_entity(p, id, 0, 0.3);
+    r.settle();
+}
+
+#[test]
+fn carts_and_boats_open_like_chests() {
+    let mut r = Rig::new("survival", &["Ann", "Ben"]);
+    for (kind, ty, size, sneak) in [
+        ("chest_minecart", menu::GENERIC_9X3, 27, false),
+        ("hopper_minecart", menu::HOPPER, 5, false),
+        ("oak_chest_boat", menu::GENERIC_9X3, 27, true),
+        ("bamboo_chest_raft", menu::GENERIC_9X3, 27, true),
+    ] {
+        let id = summon(&mut r, compound! { "id" => kind });
+        r.give(0, 36, STONE, 10);
+        use_on(&mut r, 0, id, sneak);
+        use_on(&mut r, 1, id, sneak);
+        assert_eq!((r.clients[0].ty, r.clients[0].slots.len()), (ty as i32, size + 36), "{kind}");
+        r.click(0, size as i16 + 27, 0, QUICK_MOVE);
+        assert_eq!((cargo(&r, id), r.clients[1].sees(0)), (vec![(STONE, 10)], (STONE, 10)), "{kind}");
+        // saved as vanilla does, and back
+        let n = gourd_server::mobs::describe(r.s.entity(id).unwrap());
+        let items = n.get("Items").unwrap().as_list();
+        assert_eq!((items.len(), items[0].i64("Slot"), items[0].i64("count"), items[0].str("id")), (1, Some(0), Some(10), Some("minecraft:stone")));
+        r.s.entity_mut(id).unwrap().removed = true;
+        r.settle();
+        assert!(r.clients.iter().all(|c| c.window == 0), "{kind}: the windows close with it");
+        let id = summon(&mut r, n);
+        assert_eq!(cargo(&r, id), [(STONE, 10)]);
+        // out of reach
+        use_on(&mut r, 1, id, sneak);
+        r.click(1, 0, 0, PICKUP);
+        r.s.body_mut(id).unwrap().pos[0] += 20.0;
+        r.settle();
+        assert_eq!((r.clients[1].window, cargo(&r, id).len()), (0, 0));
+        let back: i32 = r.inv(1).iter().filter(|i| i.id == STONE).map(|i| i.count).sum();
+        assert_eq!(back, 10, "{kind}: the cursor comes back");
+        let p = r.id(1);
+        r.s.players.get_mut(&p).unwrap().inventory.slots.fill(ItemStack::EMPTY);
+        r.s.world_mut(W).entities.clear();
+    }
+    // a boat takes whoever doesn't sneak
+    let boat = summon(&mut r, compound! { "id" => "oak_chest_boat" });
+    use_on(&mut r, 0, boat, false);
+    assert_eq!((r.clients[0].window, r.s.players[&r.id(0)].body.vehicle), (0, Some(boat)));
+    // whose inventory key opens the chest
+    r.clients[0].bot.send(Packet::new(c2s::PLAYER_COMMAND).varint(0).varint(5).varint(0));
+    r.settle();
+    assert_ne!(r.clients[0].window, 0);
+}
+
+#[test]
+fn donkeys_and_llamas_carry_chests() {
+    let mut r = Rig::new("survival", &["Ann"]);
+    let count = |r: &Rig, id: u16| {
+        let lying = r.s.world(W).entities.values().filter(|e| !e.removed);
+        let lying = lying.map(|e| if let gourd_server::entity::Kind::Item(i) = &e.kind { i.item.clone() } else { ItemStack::EMPTY });
+        lying.chain(r.inv(0).iter().cloned()).filter(|i| i.id == id).map(|i| i.count).sum::<i32>()
+    };
+    for (kind, strength, columns) in [("donkey", 0, 5), ("mule", 0, 5), ("llama", 3, 3), ("trader_llama", 1, 1)] {
+        let mut wild = compound! { "id" => kind, "Strength" => strength, "Health" => 20.0f32, "NoAI" => true };
+        let id = summon(&mut r, wild.clone());
+        r.give(0, 36, CHEST, 2);
+        use_on(&mut r, 0, id, false);
+        let has = |r: &Rig, id: i32| r.s.body(id).unwrap().nbt.i64("ChestedHorse").unwrap_or(0) != 0;
+        assert!(!has(&r, id), "a wild {kind} takes no chest");
+        r.s.world_mut(W).entities.clear();
+        let p = r.id(0);
+        r.s.players.get_mut(&p).unwrap().body.vehicle = None;
+        wild.set("Tame", true);
+        let id = summon(&mut r, wild);
+        // without a chest there are only saddle and armour
+        use_on(&mut r, 0, id, true);
+        assert_eq!((r.clients[0].ty, r.clients[0].slots.len()), (1000, 38), "{kind}");
+        r.close(0);
+        use_on(&mut r, 0, id, false);
+        assert!(has(&r, id) && r.inv(0)[36].count == 1, "{kind}");
+        use_on(&mut r, 0, id, true);
+        let own = 2 + columns * 3;
+        assert_eq!((r.clients[0].ty, r.clients[0].slots.len()), (1000 + columns as i32, own + 36), "{kind}");
+        r.give(0, 37, DIAMOND, 7);
+        r.click(0, own as i16 + 28, 0, QUICK_MOVE);
+        assert_eq!(cargo(&r, id), [(DIAMOND, 7)]);
+        // each takes only what fits
+        r.give(0, 38, SADDLE, 1);
+        r.give(0, 39, WHITE_CARPET, 3);
+        r.click(0, own as i16 + 29, 0, QUICK_MOVE);
+        r.click(0, own as i16 + 30, 0, QUICK_MOVE);
+        let gear = r.s.body(id).unwrap().gear.clone();
+        let llama = kind.contains("llama");
+        assert_eq!((gear[0].id, gear[1].id), if llama { (WHITE_CARPET, 0) } else { (0, SADDLE) }, "{kind}");
+        let n = gourd_server::mobs::describe(r.s.entity(id).unwrap());
+        assert!(n.i64("ChestedHorse") == Some(1) && n.get("Items").unwrap().as_list().iter().any(|i| i.i64("count") == Some(7)));
+        // dying with the window open
+        gourd_server::survival::kill(&mut r.s, id);
+        r.settle();
+        assert_eq!((r.clients[0].window, cargo(&r, id).len()), (0, 0), "{kind}");
+        assert_eq!([count(&r, DIAMOND), count(&r, CHEST), count(&r, SADDLE), count(&r, WHITE_CARPET)], [7, 2, 1, 3], "{kind}");
+        r.s.world_mut(W).entities.clear();
+        r.s.players.get_mut(&p).unwrap().inventory.slots.fill(ItemStack::EMPTY);
+    }
+}
+
+#[test]
+fn hoppers_and_carts_exchange_items() {
+    let mut r = Rig::new("creative", &["Ann"]);
+    let id = r.id(0);
+    r.s.teleport(id, [8.5, -60.0, 8.5], 0.0, 0.0);
+    let (x, y, z) = AT;
+    // chest cart above a hopper above a hopper cart's rail
+    let stand = |y: i32| [x as f64 + 0.5, y as f64 + 0.0625, z as f64 + 0.5];
+    let place = |r: &mut Rig, kind: &str, y: i32| summon(r, compound! { "id" => kind, "Pos" => stand(y).map(Nbt::from).to_vec() });
+    r.block((x, y, z), "hopper", &[]);
+    r.block((x, y + 1, z), "rail", &[]);
+    let upper = place(&mut r, "chest_minecart", y + 1);
+    r.s.body_mut(upper).unwrap().cargo[4] = ItemStack::new(EGG, 3);
+    (0..40).for_each(|_| r.s.tick());
+    assert_eq!((cargo(&r, upper).len(), r.stored(AT, 0)), (0, (EGG, 3)));
+    // a hopper fills the cart it points at
+    let low = (x, y - 1, z);
+    r.block(low, "rail", &[]);
+    let lower = place(&mut r, "hopper_minecart", y - 1);
+    (0..60).for_each(|_| r.s.tick());
+    assert_eq!((r.stored(AT, 0).1, cargo(&r, lower)), (0, vec![(EGG, 3)]));
+    // a hopper cart empties chests above it, and picks up what lies around
+    r.s.world_mut(W).entities.remove(&upper);
+    r.block((x, y + 1, z), "air", &[]);
+    r.block(AT, "chest", &[]);
+    containers::set_item(&mut r.s, W, (AT, 9), ItemStack::new(DIRT, 5));
+    (0..10).for_each(|_| r.s.tick());
+    assert_eq!(cargo(&r, lower), [(EGG, 3), (DIRT, 5)]);
+    r.block(AT, "air", &[]);
+    r.s.drop_item(W, stand(y - 1), [0.0; 3], ItemStack::new(APPLE, 9), 1000);
+    r.s.tick();
+    assert_eq!((cargo(&r, lower).last(), r.dropped()), (Some(&(APPLE, 9)), 0));
+    // an activator rail with power switches it off
+    r.block((low.0, low.1 - 1, low.2), "redstone_block", &[]);
+    r.block(low, "activator_rail", &[("powered", "true")]);
+    r.s.tick();
+    r.s.drop_item(W, stand(y - 1), [0.0; 3], ItemStack::new(ARROW, 9), 1000);
+    (0..5).for_each(|_| r.s.tick());
+    assert_eq!(r.dropped(), 9);
+}
+
+/// Two players click wildly in what an entity carries until it dies; then one of them leaves. Nothing is lost or doubled.
+#[test]
+fn nothing_is_lost_when_carriers_die() {
+    let ids = [DIRT, EGG, MUSIC_DISC_13, ENDER_PEARL];
+    let count = |r: &Rig| {
+        ids.map(|id| {
+            let mut n = 0;
+            let mut add = |i: &ItemStack| n += if i.id == id { i.count } else { 0 };
+            for p in r.s.players.values() {
+                p.inventory.slots.iter().chain([&p.inventory.cursor]).for_each(&mut add);
+            }
+            for e in r.s.world(W).entities.values().filter(|e| !e.removed) {
+                e.body.cargo.iter().for_each(&mut add);
+                if let gourd_server::entity::Kind::Item(i) = &e.kind {
+                    add(&i.item);
+                }
+            }
+            n
+        })
+    };
+    let mut dice = rand::rngs::StdRng::seed_from_u64(9);
+    let mut r = Rig::new("survival", &["Ann", "Ben"]);
+    for kind in ["chest_minecart", "hopper_minecart", "oak_chest_boat", "donkey", "llama"] {
+        r.s.world_mut(W).entities.clear();
+        let animal = matches!(kind, "donkey" | "llama");
+        let id =
+            summon(&mut r, compound! { "id" => kind, "Tame" => true, "ChestedHorse" => true, "Strength" => 4, "Health" => 20.0f32, "NoAI" => true });
+        for i in 0..2 {
+            let p = r.id(i);
+            for slot in 0..46 {
+                let n = if (9..45).contains(&slot) { [60, 9, 1, 15, 0][slot % 5] } else { 0 };
+                r.s.set_slot(p, slot, if n > 0 { ItemStack::new(ids[slot % 5 % 4], n) } else { ItemStack::EMPTY });
+            }
+            use_on(&mut r, i, id, true);
+            assert_ne!(r.clients[i].window, 0, "{kind}");
+        }
+        let before = count(&r);
+        for step in 0..8 {
+            for c in &mut r.clients {
+                for _ in 0..8 {
+                    let slot = if dice.random_bool(0.1) { -999 } else { dice.random_range(-1..c.slots.len() as i16 + 1) };
+                    let k = Packet::new(c2s::CONTAINER_CLICK).varint(c.window).varint(c.state).i16(slot);
+                    c.bot.send(k.u8(dice.random_range(0..10)).varint(dice.random_range(0..7)).varint(0).bool(false));
+                }
+            }
+            if step == 5 {
+                r.s.tick();
+                if animal {
+                    gourd_server::survival::kill(&mut r.s, id);
+                } else {
+                    gourd_server::commands::run(&mut r.s, gourd_server::commands::Source::Console, "kill @e[type=!player,type=!item]");
+                }
+            }
+            r.settle();
+            assert_eq!(count(&r), before, "{kind}, step {step}");
+        }
+        assert!(r.s.players.values().all(|p| p.menu.is_none()), "{kind}");
+    }
+    // leaving with something from a cart on the cursor
+    r.s.world_mut(W).entities.clear();
+    let ids = [r.id(0), r.id(1)];
+    ids.iter().for_each(|p| r.s.players.get_mut(p).unwrap().inventory.slots.fill(ItemStack::EMPTY));
+    let id = summon(&mut r, compound! { "id" => "chest_minecart" });
+    r.s.body_mut(id).unwrap().cargo[0] = ItemStack::new(EGG, 16);
+    use_on(&mut r, 1, id, false);
+    r.click(1, 0, 0, PICKUP);
+    assert_eq!((r.clients[1].cursor.count, cargo(&r, id).len()), (16, 0));
+    let saved = |r: &Rig, p: i32| r.s.players[&p].inventory.slots.iter().filter(|i| i.id == EGG).map(|i| i.count).sum::<i32>();
+    containers::close(&mut r.s, ids[1]);
+    assert_eq!((saved(&r, ids[1]), cargo(&r, id).len()), (16, 0));
+    r.s.leave(ids[1]);
+    r.clients.pop();
+    r.settle();
+    assert_eq!(cargo(&r, id).len(), 0);
+}
+
+#[test]
+fn carts_roll_their_loot_once() {
+    let mut r = Rig::new("survival", &["Ann"]);
+    let id = summon(&mut r, compound! { "id" => "chest_minecart", "LootTable" => "minecraft:chests/spawn_bonus_chest" });
+    let n = gourd_server::mobs::describe(r.s.entity(id).unwrap());
+    assert!(n.get("LootTable").is_some() && n.get("Items").is_none(), "nobody has looked yet");
+    use_on(&mut r, 0, id, false);
+    let first = cargo(&r, id);
+    assert!(!first.is_empty());
+    r.close(0);
+    use_on(&mut r, 0, id, false);
+    assert_eq!(cargo(&r, id), first);
+    assert!(gourd_server::mobs::describe(r.s.entity(id).unwrap()).get("LootTable").is_none());
 }

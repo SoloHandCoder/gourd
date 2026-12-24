@@ -31,6 +31,12 @@ pub struct Ai {
     pub panic: i32,
     /// Where something outside the goals sends it.
     pub errand: Option<Vec3>,
+    /// Ticks it stands still for: a piglin with gold, a sulfur cube with a burning fuse.
+    pub busy: i32,
+    /// Ticks until it picks something up again.
+    pub rest: i32,
+    /// Ticks a skeleton spent in powder snow.
+    pub frozen: i32,
     pub(super) look: Option<Focus>,
     look_time: i32,
     silence: i32,
@@ -119,6 +125,8 @@ impl Brain<'_> {
             || self.m.name.is_some()
             || self.m.tame
             || self.b.vehicle.is_some()
+            || super::raid::in_raid(self.b)
+            || self.b.kind == e::WANDERING_TRADER
             || !self.b.passengers.is_empty()
         {
             return false;
@@ -142,7 +150,19 @@ impl Brain<'_> {
         // a rider at the reins, or sitting in a boat itself
         let ridden = self.b.passengers.first().is_some_and(|p| self.s.get(*p).is_some_and(is_player));
         let led = ridden && super::vehicle::steerable(self.b, self.m, self.s.get(self.b.passengers[0]));
-        if !led && self.b.vehicle.is_none() {
+        if !led && self.b.vehicle.is_some() {
+            // it goes where the vehicle goes, but it can still fight
+            if self.each(10) {
+                self.choose_target();
+            }
+            if self.m.target.is_some() {
+                self.think();
+            } else if self.m.ai.goal.is_some() {
+                self.leave_goal();
+                self.m.ai.goal = None;
+            }
+            self.look();
+        } else if !led {
             if self.each(10) {
                 self.choose_target();
             }
@@ -166,11 +186,19 @@ impl Brain<'_> {
         }
         if m.love > 0 {
             m.love -= 1;
-            if m.love % 10 == 0 {
-                self.act(Act::Event(18));
+            let (every, hearts) = if self.b.kind == e::VILLAGER { (40, 12) } else { (10, 18) };
+            if m.love % every == 0 {
+                self.act(Act::Event(hearts));
             }
         }
         self.m.anger = (self.m.anger - 1).max(0);
+        self.m.ai.rest = (self.m.ai.rest - 1).max(0);
+        if self.m.ai.busy > 0 {
+            self.m.ai.busy -= 1;
+            if self.m.ai.busy == 0 {
+                self.act(Act::Done);
+            }
+        }
         self.m.ai.panic = (self.m.ai.panic - 1).max(0);
         let (now_10, now_20, now_100) = (self.each(10), self.each(20), self.each(100));
         let hates_water = matches!(self.b.kind, e::ENDERMAN | e::BLAZE | e::SNOW_GOLEM | e::STRIDER);
@@ -199,7 +227,7 @@ impl Brain<'_> {
                     self.teleport(self.b.pos, 32);
                 }
             }
-            e::VILLAGER if now_100 => self.find_job(),
+            e::VILLAGER if now_100 => self.act(Act::Village),
             _ if self.def.motion == Motion::Swim || self.b.kind == e::AXOLOTL => {
                 m.air = if self.medium.water > 0.0 { if self.b.kind == e::AXOLOTL { 6000 } else { 300 } } else { m.air - 1 };
                 if m.air <= -20 {
@@ -247,24 +275,6 @@ impl Brain<'_> {
         let (sky, block) = self.w.chunk_at(p).map_or((15, 0), |c| c.light(p.0, p.1, p.2));
         (sky as i32 - self.darkness).max(block as i32)
     }
-    /// Unemployed villagers take the profession of a work station nearby.
-    fn find_job(&mut self) {
-        let Some(v) = &mut self.m.villager else { return };
-        if self.m.age < 0 || v.profession != super::trade::NONE || v.xp > 0 {
-            return;
-        }
-        let (x, y, z) = self.b.block_pos();
-        let view = View::new(self.w);
-        let found = (y - 1..=y + 2)
-            .flat_map(|y| (x - 8..=x + 8).flat_map(move |x| (z - 8..=z + 8).map(move |z| (x, y, z))))
-            .find_map(|p| super::trade::profession_of(view.state(p)));
-        if let Some(p) = found {
-            v.profession = p;
-            self.m.changed = true;
-            self.act(Act::Event(14));
-        }
-    }
-
     // ---- targets
 
     pub fn target(&self) -> Option<&'_ Snap> {
@@ -321,8 +331,20 @@ impl Brain<'_> {
         match t {
             // set as soon as it happens, see `on_hurt`
             Target::Revenge(_) => None,
+            // gold calms piglins
+            Target::Players if self.b.kind == e::PIGLIN => {
+                if self.m.ai.busy > 0 {
+                    return None;
+                }
+                self.s.nearest_player(pos, range, |p| p.prey && !p.gilded && self.difficulty > 0 && visible(p)).map(|p| p.id)
+            }
             Target::Players => player(),
-            Target::AngryPlayers => (self.m.anger > 0).then(player).flatten(),
+            Target::AngryPlayers if self.m.anger == 0 => None,
+            Target::AngryPlayers if self.s.universal_anger && self.m.grudge.is_none() => player(),
+            Target::AngryPlayers => {
+                let own = |p: &Snap| Some(p.id) == self.m.grudge && p.prey && self.difficulty > 0 && visible(p);
+                self.s.nearest_player(pos, range, own).map(|p| p.id)
+            }
             Target::PlayersInDark => (self.light() < 12).then(player).flatten(),
             Target::Starers => {
                 let stares = |p: &Snap| {
@@ -346,6 +368,10 @@ impl Brain<'_> {
     // ---- goals
 
     fn think(&mut self) {
+        let full = self.b.kind == e::SULFUR_CUBE && !self.b.gear[0].is_empty();
+        if self.m.ai.busy > 0 || full {
+            return;
+        }
         if let Some(l) = self.b.leash.filter(|_| self.m.ai.panic == 0 && self.m.target.is_none())
             && distance(l.at, self.b.pos) > 2.5
         {
@@ -408,6 +434,14 @@ impl Brain<'_> {
             Goal::Beam => target.is_some_and(|d| d < 15.0) && self.sees_target(),
             Goal::Cast | Goal::Charge => target.is_some(),
             Goal::Breed(_) => self.m.love > 0 && self.partner().is_some(),
+            Goal::Work(_) => self.wants_work(running),
+            Goal::Home(_) => self.home().is_some_and(|h| {
+                let far = distance(center(h), pos);
+                far > if self.s.night { 3.0 } else { 16.0 } || running && far > 6.0
+            }),
+            Goal::Patrol(_) => {
+                target.is_none() && self.b.nbt.i64("Patrolling") == Some(1) && (self.captain().is_some() || super::raid::is_captain(self.b))
+            }
             Goal::Tempt(_) => self.m.ai.panic == 0 && self.tempter().is_some(),
             Goal::FollowParent(_) => self.m.age < 0 && self.parent().is_some_and(|d| d > if running { 3.0 } else { 5.0 }),
             Goal::FollowOwner(_, start, stop) => {
@@ -429,6 +463,24 @@ impl Brain<'_> {
             Goal::Swim(_) => wet,
             Goal::Flutter(_) | Goal::Drift | Goal::Hop | Goal::Swoop => true,
         }
+    }
+    /// Where the leader of the patrol is.
+    fn captain(&self) -> Option<Vec3> {
+        self.s.nearest(self.b.pos, 32.0, |s| s.captain && s.id != self.b.id).map(|s| s.pos)
+    }
+    fn home(&self) -> Option<BlockPos> {
+        let life = &self.m.villager.as_ref()?.life;
+        life.bed.or(life.job.filter(|_| life.settled))
+    }
+    /// Starts working as soon as it is there.
+    fn wants_work(&mut self, running: bool) -> bool {
+        let Some(v) = self.m.villager.as_ref().filter(|_| self.m.age >= 0) else { return false };
+        let Some(job) = v.life.job.filter(|_| self.b.age >= v.life.rest && (self.s.work_time || !v.life.settled)) else { return false };
+        if !super::village::at_work(self.b.pos, job) {
+            return running || !v.life.settled || random_range(0..50) == 0;
+        }
+        self.act(Act::Work);
+        false
     }
     fn is_watched(&self) -> bool {
         match self.b.kind {
@@ -529,10 +581,57 @@ impl Brain<'_> {
                 self.look_at(Focus::Entity(id));
                 self.walk_to(to, speed);
                 // one of the two gives birth
-                if t >= 60 && distance(to, pos) < 3.0 && self.b.id < id {
+                let wait = if self.b.kind == e::VILLAGER { 300 } else { 60 };
+                if t >= wait && distance(to, pos) < 3.0 && self.b.id < id {
                     self.act(Act::Breed(id));
                     self.m.ai.timer = 0;
                 }
+            }
+            Goal::Work(speed) => {
+                let Some(job) = self.m.villager.as_ref().and_then(|v| v.life.job) else { return };
+                let spot = super::village::beside(&View::new(self.w), pos, job);
+                self.look_at(Focus::Point([job.0 as f64 + 0.5, job.1 as f64 + 0.5, job.2 as f64 + 0.5]));
+                match spot {
+                    Some(p) if t < 1200 => self.walk_to(center(p), speed),
+                    _ => {
+                        let age = self.b.age;
+                        if let Some(v) = &mut self.m.villager {
+                            v.life.rest = age + 1200;
+                        }
+                        self.act(Act::GiveUp);
+                    }
+                }
+            }
+            Goal::Home(speed) => {
+                let Some(h) = self.home() else { return };
+                let spot = super::village::beside(&View::new(self.w), pos, h).unwrap_or(h);
+                self.walk_to(center(spot), speed);
+            }
+            Goal::Patrol(speed) => {
+                if let Some(to) = self.captain().filter(|_| !super::raid::is_captain(self.b)) {
+                    if distance(to, pos) > 5.0 {
+                        self.walk_to(to, speed);
+                    }
+                    return;
+                }
+                let to = match self.b.nbt.get("patrol_target") {
+                    Some(gourd_protocol::Nbt::IntArray(p)) if p.len() == 3 => [p[0] as f64, pos[1], p[2] as f64],
+                    _ => pos,
+                };
+                if distance(to, pos) < 10.0 {
+                    let next = [0, 1, 2].map(|i| pos[i] as i32 + if i == 1 { 0 } else { random_range(-500..500) });
+                    self.b.nbt.set("patrol_target", gourd_protocol::Nbt::IntArray(next.to_vec()));
+                } else if self.idle_nav() {
+                    // a piece of the way
+                    let d = distance(to, pos);
+                    let next = [0, 2].map(|i| (pos[i] + (to[i] - pos[i]) * 10.0 / d).floor() as i32);
+                    let y = self.w.chunk_at((next[0], 0, next[1])).map(|c| c.surface(next[0], next[1]));
+                    self.set_course(y.map(|y| (next[0], y, next[1])));
+                    if self.idle_nav() && t % 200 == 199 {
+                        self.go_random(8, 4, None);
+                    }
+                }
+                self.follow_path(speed);
             }
             Goal::Tempt(speed) => {
                 let Some((id, to)) = self.tempter().map(|p| (p.id, p.pos)) else { return };

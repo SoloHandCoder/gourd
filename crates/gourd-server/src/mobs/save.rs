@@ -81,6 +81,7 @@ pub fn describe(e: &Entity) -> Nbt {
     n.set("fall_distance", b.fall_distance);
     n.set("UUID", from_uuid(b.uuid));
     n.set("PortalCooldown", b.portal.cooldown);
+    crate::cargo::save(b, &mut n);
     match &e.kind {
         Kind::Item(i) => {
             n.set("Item", i.item.to_nbt());
@@ -103,7 +104,7 @@ pub fn describe(e: &Entity) -> Nbt {
     n
 }
 /// Shows what vanilla lets data packs decide about any entity.
-fn show(b: &mut Body) {
+pub(super) fn show(b: &mut Body) {
     b.marks = mark::ALL.iter().filter(|(key, _)| flag(&b.nbt, key)).fold(0, |m, (_, bit)| m | bit);
     let on = |bit| b.marks & bit != 0;
     let (glowing, silent, floats, still, named) =
@@ -287,6 +288,7 @@ pub fn change(s: &mut Server, id: EntityId, new: &Nbt) -> bool {
     {
         (b.yaw, b.head_yaw, b.pitch) = (yaw as f32, yaw as f32, pitch as f32);
     }
+    crate::cargo::load(b);
     b.on_ground = flag(new, "OnGround");
     b.fall_distance = new.f64("fall_distance").unwrap_or(b.fall_distance);
     match &mut entity.kind {
@@ -395,6 +397,7 @@ fn save_mob(b: &Body, m: &Mob, n: &mut Nbt) {
         n.set("VillagerData", data);
         n.set("Xp", v.xp);
         n.set("LastRestock", v.restocked as i64);
+        v.life.save(b, n);
         if !v.offers.is_empty() {
             n.set("Offers", compound! { "Recipes" => v.offers.iter().map(Offer::to_nbt).collect::<Vec<_>>() });
         }
@@ -454,6 +457,7 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
             xp: int("Xp").unwrap_or(0),
             offers: vec![],
             restocked: n.i64("LastRestock").unwrap_or(0).max(0) as u64,
+            life: super::village::Life::load(b.dim, n),
         };
     }
     if let (Some(v), Some(o)) = (&mut m.villager, n.get("Offers").and_then(|o| o.get("Recipes"))) {
@@ -636,7 +640,16 @@ impl Server {
     pub fn chunk_entities(&self, dim: Dim, pos: ChunkPos) -> Vec<Nbt> {
         let w = self.world(dim);
         let here = w.entities.values().filter(|e| e.body.chunk() == pos && std::ptr::eq(root(w, e), *e));
-        here.filter_map(|e| save_with_riders(w, e)).chain(w.unknown_entities.get(&pos).into_iter().flatten().cloned()).collect()
+        here.filter_map(|e| {
+            // whatever is wrong with one, the others are saved
+            let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save_with_riders(w, e)));
+            saved.unwrap_or_else(|_| {
+                tracing::error!("{} at {:.1?} can't be saved, please report this", e.body.ty().name, e.body.pos);
+                None
+            })
+        })
+        .chain(w.unknown_entities.get(&pos).into_iter().flatten().cloned())
+        .collect()
     }
     /// Removes the entities of a chunk that is about to be unloaded and returns them for saving.
     pub fn unload_entities(&mut self, dim: Dim, pos: ChunkPos) -> Vec<Nbt> {
