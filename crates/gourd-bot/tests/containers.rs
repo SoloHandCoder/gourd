@@ -496,11 +496,10 @@ fn furnaces_give_back_their_experience() {
     assert_eq!(orbs.sum::<i32>(), 7);
 }
 
-/// Dying of a drink must not leave the drink behind.
+/// Whoever dies of a drink must not drop it again.
 #[test]
 fn deadly_drinks_are_used_up() {
     let mut r = Rig::new("survival", &["Ann"]);
-    r.s.rules.keep_inventory = true;
     let id = r.id(0);
     let mut drink = ItemStack::new(POTION, 1);
     drink.set_data(component::POTION_CONTENTS, Nbt::Compound(vec![("potion".into(), "minecraft:strong_harming".into())]));
@@ -510,5 +509,11 @@ fn deadly_drinks_are_used_up() {
     std::thread::sleep(Duration::from_millis(50));
     (0..60).for_each(|_| r.s.tick());
     assert!(r.s.players[&id].dead);
-    assert_eq!(r.inv(0)[36].id, GLASS_BOTTLE);
+    let left: Vec<_> =
+        r.s.world(W)
+            .entities
+            .values()
+            .filter_map(|e| if let gourd_server::entity::Kind::Item(i) = &e.kind { Some(i.item.id) } else { None })
+            .collect();
+    assert_eq!(left, [GLASS_BOTTLE]);
 }
