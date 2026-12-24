@@ -182,8 +182,8 @@ os.makedirs(os.path.join(root, "crates/gourd-data/src"), exist_ok=True)
 open(os.path.join(root, "crates/gourd-data/src/generated.rs"), "w").write("\n".join(o) + "\n")
 
 # English for what the server prints itself: console, log, remote console.
-LANG = """argument. arguments. attribute.name. block.minecraft. advMode. chat.coordinates chat.square_brackets chat.type. clear. command commands. death. effect.minecraft. enchantment.level. enchantment.minecraft.
-entity.minecraft. entity.not_summonable gameMode. item.minecraft. multiplayer. options.difficulty. parsing. permissions. slot. snbt. team."""
+LANG = """advancements. argument. arguments. attribute.name. block.minecraft. advMode. chat.coordinates chat.square_brackets chat.type. clear. command commands. death. disconnect. effect.minecraft. enchantment.level. enchantment.minecraft.
+entity.minecraft. entity.not_summonable gameMode. item.minecraft. multiplayer. options.difficulty. parsing. permissions. sleep. slot. snbt. team."""
 with zipfile.ZipFile(os.path.join(os.path.dirname(os.path.normpath(ex)), "client.jar")) as jar:
     lang = json.loads(jar.read("assets/minecraft/lang/en_us.json"))
     old = json.loads(jar.read("assets/minecraft/lang/deprecated.json"))

@@ -329,3 +329,16 @@ fn biomes_of_real_land() {
     let y: i32 = out.split(", ").nth(1).unwrap().parse().unwrap();
     assert_eq!(s.run_captured(&format!("execute if biome {x} {y} {z} taiga")).trim(), "Test passed");
 }
+
+#[test]
+fn the_console_speaks_english() {
+    for (key, english) in [
+        ("advancements.story.root.title", "Minecraft"),
+        ("multiplayer.player.joined", "%s joined the game"),
+        ("multiplayer.player.left", "%s left the game"),
+        ("disconnect.timeout", "Timed out"),
+        ("multiplayer.disconnect.kicked", "Kicked by an operator"),
+    ] {
+        assert_eq!(gourd_protocol::Text::translate(key, ["%s".into()]).to_plain(), english);
+    }
+}
