@@ -246,30 +246,40 @@ fn matrix(m: &[f32]) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
     scale.iter_mut().for_each(|s| *s *= sign);
     Some((column(3).to_vec(), turn, scale))
 }
+/// The numbers of a list as far as they are usable.
+fn numbers(n: &Nbt, key: &str) -> Vec<f64> {
+    n.get(key).map_or(vec![], |l| l.as_list().iter().filter_map(Nbt::as_f64).filter(|v| v.is_finite()).collect())
+}
+fn position(n: &Nbt) -> Option<[f64; 3]> {
+    let [x, y, z] = numbers(n, "Pos").try_into().ok()?;
+    Some([x.clamp(-3.0e7, 3.0e7), y.clamp(-2.0e7, 2.0e7), z.clamp(-3.0e7, 3.0e7)])
+}
+fn motion(n: &Nbt) -> [f64; 3] {
+    // vanilla ignores what is faster than this
+    <[f64; 3]>::try_from(numbers(n, "Motion")).unwrap_or([0.0; 3]).map(|v| if v.abs() > 10.0 { 0.0 } else { v })
+}
 /// Makes an entity match its new data. Identity and riders stay. False if there is no such entity.
 pub fn change(s: &mut Server, id: EntityId, new: &Nbt) -> bool {
     let Some(entity) = s.entity_mut(id) else { return false };
     let old = describe(entity);
     let changed = |key: &str| old.get(key) != new.get(key);
     let b = &mut entity.body;
-    let numbers = |k: &str| new.get(k).map_or(vec![], |l| l.as_list().iter().filter_map(Nbt::as_f64).filter(|v| v.is_finite()).collect::<Vec<_>>());
     let mut n = new.clone();
     for key in ["UUID", "id"] {
         n.set(key, old.get(key).cloned().unwrap_or(Nbt::Byte(0)));
     }
     b.nbt = n;
     if changed("Pos")
-        && let Ok(pos) = <[f64; 3]>::try_from(numbers("Pos"))
+        && let Some(pos) = position(new)
     {
-        b.pos = [pos[0].clamp(-3.0e7, 3.0e7), pos[1].clamp(-2.0e7, 2.0e7), pos[2].clamp(-3.0e7, 3.0e7)];
+        b.pos = pos;
     }
     if changed("Motion") {
-        // vanilla ignores what is faster than this
-        b.vel = <[f64; 3]>::try_from(numbers("Motion")).unwrap_or([0.0; 3]).map(|v| if v.abs() > 10.0 { 0.0 } else { v });
+        b.vel = motion(new);
         b.push = true;
     }
     if changed("Rotation")
-        && let [yaw, pitch] = numbers("Rotation")[..]
+        && let [yaw, pitch] = numbers(new, "Rotation")[..]
     {
         (b.yaw, b.head_yaw, b.pitch) = (yaw as f32, yaw as f32, pitch as f32);
     }
@@ -452,15 +462,10 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
 /// random looks and equipment first. Kinds we can't run still appear and keep their data. `None` if it is no entity.
 pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
     let kind = id_of("entity_type", strip_ns(n.str("id")?)).filter(|k| *k != e::PLAYER)?;
-    let floats = |k: &str| n.get(k).map_or(vec![], |l| l.as_list().iter().filter_map(Nbt::as_f64).collect::<Vec<_>>());
-    let pos: [f64; 3] = floats("Pos").try_into().ok()?;
-    if !pos.iter().all(|c| c.is_finite()) {
-        return None;
-    }
-    let mut b = Body::new(kind, dim, pos);
+    let mut b = Body::new(kind, dim, position(n)?);
     b.nbt = n.clone();
-    b.vel = floats("Motion").try_into().unwrap_or([0.0; 3]);
-    if let [yaw, pitch] = floats("Rotation")[..] {
+    b.vel = motion(n);
+    if let [yaw, pitch] = numbers(n, "Rotation")[..] {
         (b.yaw, b.head_yaw, b.pitch) = (yaw as f32, yaw as f32, pitch as f32);
     }
     b.on_ground = flag(n, "OnGround");
