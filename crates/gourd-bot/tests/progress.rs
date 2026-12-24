@@ -7,7 +7,7 @@ use gourd_server::mobs;
 use gourd_server::progress::{Kind, Stat, TREE};
 use gourd_server::survival::{self, Cause};
 use gourd_server::{Config, Server};
-use gourd_world::Dim;
+use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Flat, Generator};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -408,4 +408,36 @@ fn a_map_of_real_land() {
     gourd_server::maps::explorer_map(&mut r.s, &mut paper, W, (1000, 0, 1000), 2, "minecraft:mansion");
     assert_eq!(paper.varint_component(component::MAP_ID), Some(1));
     assert!(r.s.maps.picture(1).unwrap().iter().any(|c| *c != 0), "coasts are sketched");
+}
+
+/// Finds one mansion, and nothing else.
+struct Mansion;
+impl Generator for Mansion {
+    fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk {
+        Flat.generate(dim, pos)
+    }
+    fn spawn(&self) -> BlockPos {
+        Flat.spawn()
+    }
+    fn locate(&self, _: Dim, what: &str, _: BlockPos, _: i32) -> Option<BlockPos> {
+        what.contains("on_treasure_maps").then_some((900, 0, -700))
+    }
+}
+#[test]
+fn loot_becomes_an_explorer_map() {
+    let mut r = Rig::survival();
+    let find = |s: &mut Server| {
+        let mut loot = gourd_server::loot::roll("chests/shipwreck_map", Default::default());
+        gourd_server::maps::explore(s, W, (0, 0, 0), &mut loot);
+        loot.into_iter().find(|i| i.component(component::MAP_ID).is_some())
+    };
+    assert_eq!(find(&mut r.s), None, "no blank maps where there is nothing to find");
+    r.s.generator = std::sync::Arc::new(Mansion);
+    let map = find(&mut r.s).unwrap();
+    assert!(map.component(component::CUSTOM_DATA).is_none());
+    r.hold(map);
+    let got = r.settle();
+    let packet = got.iter().find(|p| p.0 == s2c::MAP_ITEM_DATA).expect("the map is sent");
+    // the player, far off the map, and the cross
+    assert_eq!(map_packet(&packet.1), (0, 1, false, Some(2), (128, 128, 16384)));
 }

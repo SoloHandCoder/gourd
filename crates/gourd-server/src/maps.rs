@@ -394,7 +394,8 @@ impl Maps {
         let id = self.last.unwrap_or_else(load) + 1;
         self.last = Some(id);
         // at once: after a crash, items must not point to the wrong map, or none
-        let saved = write_data(storage, "maps/last_id", compound! { "map" => id }).and_then(|()| write_data(storage, &format!("maps/{id}"), map.to_nbt()));
+        let saved =
+            write_data(storage, "maps/last_id", compound! { "map" => id }).and_then(|()| write_data(storage, &format!("maps/{id}"), map.to_nbt()));
         if let Err(e) = saved {
             tracing::error!("cannot save map {id}: {e:#}");
         }
