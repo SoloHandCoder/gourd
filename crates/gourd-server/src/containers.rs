@@ -259,6 +259,16 @@ pub fn same_container(old: State, new: State) -> bool {
     [old, new].iter().all(|s| gourd_data::block_of(*s).class.contains("CopperChest"))
 }
 
+/// Puts what a block holds into the item made from it.
+pub fn keep_contents(s: &Server, dim: Dim, pos: BlockPos, item: &mut ItemStack) {
+    if let Some(b) = crate::devices::entity(s, dim, pos) {
+        crate::devices::copy_all(b, item);
+    }
+}
+/// The reverse, once the item was placed.
+pub fn placed(s: &mut Server, dim: Dim, pos: BlockPos, item: &ItemStack) {
+    crate::devices::placed(s, dim, pos, item);
+}
 /// Creative players get filled shulker boxes and inhabited bee hives back, other blocks drop nothing for them.
 pub fn creative_break(s: &mut Server, dim: Dim, pos: BlockPos, state: State) {
     let b = gourd_data::block_of(state);
