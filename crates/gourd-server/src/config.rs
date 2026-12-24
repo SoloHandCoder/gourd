@@ -2,6 +2,8 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub const DIFFICULTIES: [&str; 4] = ["peaceful", "easy", "normal", "hard"];
+
 /// `gourd.toml`. Missing keys take their defaults; the file is created on first start.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,16 +101,25 @@ impl Config {
         let dir = path.parent().unwrap_or(Path::new("")).to_owned();
         if !path.exists() {
             let c = Self { dir, ..Self::default() };
-            std::fs::write(path, toml::to_string_pretty(&c)?)?;
+            replace(path, &toml::to_string_pretty(&c)?).with_context(|| format!("can't create {}", path.display()))?;
             return Ok(c);
         }
-        let text = std::fs::read_to_string(path)?;
-        let mut c: Self = toml::from_str(&text)?;
+        let text = std::fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))?;
+        let mut c: Self = toml::from_str(&text).with_context(|| format!("{} has a mistake", path.display()))?;
         // not an error, so that settings of other versions don't stop the server
         for key in unknown_keys(&text)? {
             tracing::warn!("{} has an unknown setting: {key}", path.display());
         }
         c.dir = dir;
+        let modes = ["survival", "creative", "adventure", "spectator"];
+        let checks = [("gamemode", &mut c.gamemode, &modes, 0), ("difficulty", &mut c.difficulty, &DIFFICULTIES, 1)];
+        for (key, value, allowed, default) in checks {
+            let default = allowed[default];
+            if !allowed.contains(&value.as_str()) {
+                tracing::warn!("{} has {key} = {value:?}, but it has to be {}. Using {default}.", path.display(), allowed.join(", "));
+                *value = default.into();
+            }
+        }
         c.view_distance = c.view_distance.clamp(2, 32);
         c.simulation_distance = c.simulation_distance.clamp(2, c.view_distance);
         Ok(c)
@@ -140,29 +151,45 @@ impl Config {
             return;
         }
         let path = self.file();
-        let result = std::fs::read_to_string(&path).and_then(|t| std::fs::write(&path, set_key(&t, key, &value.into())));
-        if let Err(e) = result {
+        let result = std::fs::read_to_string(&path).map_err(Into::into).and_then(|t| Ok(replace(&path, &set_key(&t, key, &value.into())?)?));
+        if let Err::<(), anyhow::Error>(e) = result {
             tracing::warn!("could not save {key} to {}: {e}", path.display());
         }
     }
 }
 
-/// Replaces a top level key, or adds it at the start of the file.
-fn set_key(text: &str, key: &str, value: &toml::Value) -> String {
-    let new = format!("{key} = {value}");
-    let mut found = false;
-    let top = text.lines().take_while(|l| !l.trim_start().starts_with('[')).count();
-    let mut lines: Vec<&str> = text.lines().collect();
-    for l in &mut lines[..top] {
-        if l.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
-            *l = &new;
-            found = true;
+/// Writes a file aside first, so that neither a crash nor a full disk can damage it.
+pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    // may be a link, and may be closed to others because of the password in it
+    let path = path.canonicalize().unwrap_or(path.to_owned());
+    let mut aside = path.clone().into_os_string();
+    aside.push(".new");
+    let write = || {
+        std::fs::write(&aside, text)?;
+        if let Ok(old) = path.metadata() {
+            std::fs::set_permissions(&aside, old.permissions())?;
         }
-    }
-    if !found {
-        lines.insert(0, &new);
-    }
-    lines.join("\n") + "\n"
+        std::fs::File::open(&aside)?.sync_all()?;
+        std::fs::rename(&aside, &path)
+    };
+    write().or_else(|e| {
+        let full = matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded);
+        let _ = std::fs::remove_file(&aside);
+        // a single file shared with a container can only be written in place
+        if full { Err(e) } else { std::fs::write(&path, text) }
+    })
+}
+
+/// Replaces the value of a top level key, or adds it at the start of the file.
+fn set_key(text: &str, key: &str, value: &toml::Value) -> anyhow::Result<String> {
+    let doc = toml::de::DeTable::parse(text)?;
+    let old = doc.get_ref().iter().find(|(k, _)| k.get_ref() == key);
+    let start = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    let (at, new) = old.map_or((start..start, format!("{key} = {value}\n")), |(_, v)| (v.span(), value.to_string()));
+    let mut out = text.to_owned();
+    out.replace_range(at, &new);
+    anyhow::ensure!(out.parse::<toml::Table>()?.get(key) == Some(value), "it is written in an unusual way");
+    Ok(out)
 }
 
 fn unknown_keys(text: &str) -> anyhow::Result<Vec<String>> {
@@ -179,8 +206,48 @@ mod tests {
     #[test]
     fn set_key_keeps_the_rest() {
         let old = "# mine\npvp = true # comment\nwhitelist = false\n[other]\npvp = 1\n";
-        let new = super::set_key(old, "pvp", &false.into());
-        assert_eq!(new, "# mine\npvp = false\nwhitelist = false\n[other]\npvp = 1\n");
-        assert!(super::set_key(old, "motd", &"a \"b\"".into()).parse::<toml::Table>().is_ok_and(|t| t["motd"].as_str() == Some("a \"b\"")));
+        let set = |text: &str, key: &str, value: toml::Value| super::set_key(text, key, &value).unwrap();
+        assert_eq!(set(old, "pvp", false.into()), "# mine\npvp = false # comment\nwhitelist = false\n[other]\npvp = 1\n");
+        assert_eq!(set(old, "motd", "a \"b\"".into()).parse::<toml::Table>().unwrap()["motd"].as_str(), Some("a \"b\""));
+        // Windows line ends, the mark Notepad puts at the start, quoted keys and values over several lines
+        let odd = "\u{feff}\"pvp\" = true\r\nmotd = \"\"\"\r\npvp = 1\r\n[x]\"\"\"\r\n";
+        assert_eq!(set(odd, "pvp", false.into()), odd.replace("true", "false"));
+        assert_eq!(set(odd, "motd", "hi".into()), "\u{feff}\"pvp\" = true\r\nmotd = \"hi\"\r\n");
+        assert_eq!(set(odd, "whitelist", true.into()), odd.replace('\u{feff}', "\u{feff}whitelist = true\n"));
+        assert!(super::set_key("pvp = ", "pvp", &true.into()).is_err());
+    }
+    #[test]
+    fn mistakes_are_explained() {
+        let dir = std::env::temp_dir().join(format!("gourd-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("gourd.toml");
+        let load = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            super::Config::load(&file)
+        };
+        let c = load("gamemode = \"creativ\"\ndifficulty = \"HARD\"\n").unwrap();
+        assert_eq!((c.gamemode.as_str(), c.difficulty.as_str()), ("survival", "easy"));
+        let e = format!("{:?}", load("pvp = true\nmax_players = \"many\"\n").unwrap_err());
+        assert!(e.contains("gourd.toml has a mistake") && e.contains("line 2") && e.contains("max_players"), "{e}");
+        assert!(load("\u{feff}pvp = false\r\n").is_ok_and(|c| !c.pvp));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// The password of the remote console is in it.
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_links_and_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("gourd-config-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (real, link) = (dir.join("mine.toml"), dir.join("gourd.toml"));
+        std::fs::write(&real, "pvp = true\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        super::Config::load(&link).unwrap().persist("pvp", false);
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "pvp = false\n");
+        assert_eq!(real.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

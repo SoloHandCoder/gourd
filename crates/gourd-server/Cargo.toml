@@ -40,6 +40,7 @@ ureq = "3"
 smallvec = "1"
 
 [target.'cfg(unix)'.dependencies]
+libc = "0.2"
 rustix = { version = "1", features = ["process", "time"] }
 
 [[bin]]
