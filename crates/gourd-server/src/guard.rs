@@ -139,9 +139,11 @@ fn odd_blocks(w: &World, a: &Aabb) -> bool {
         })
     })
 }
-/// Is there nothing that could hold a body up?
-fn in_the_air(w: &World, b: &Body) -> bool {
+/// Is there nothing that could hold a body up at `pos`?
+fn in_the_air(w: &World, b: &Body, pos: Vec3) -> bool {
     let a = body_box(b);
+    let d: Vec3 = std::array::from_fn(|i| pos[i] - b.pos[i]);
+    let a = Aabb { min: std::array::from_fn(|i| a.min[i] + d[i]), max: std::array::from_fn(|i| a.max[i] + d[i]) };
     let (lo, hi) = (a.min.map(|c| c - 0.0625), a.max.map(|c| c + 0.0625));
     let (lo, hi) = ([lo[0], lo[1] - 0.55, lo[2]].map(|c| c.floor() as i32), hi.map(|c| c.floor() as i32));
     let clear = (lo[0]..=hi[0])
@@ -161,7 +163,8 @@ pub fn player_moves(s: &mut Server, id: EntityId, to: Vec3) -> bool {
     let top = if p.vitals.gliding.is_some() { MAX_STEP.1 } else { MAX_STEP.0 };
     let top = top * p.fly_speed.max(p.walk_speed).max(1.0) as f64;
     if !p.guard.slow_enough(to, top) {
-        tracing::warn!("{} moved too quickly", p.profile.name);
+        let d: Vec3 = std::array::from_fn(|i| to[i] - p.guard.start[i]);
+        tracing::warn!("{} moved too quickly: {:.1} {:.1} {:.1} in {} steps", p.profile.name, d[0], d[1], d[2], p.guard.steps);
         return false;
     }
     let p = &s.players[&id];
@@ -174,11 +177,7 @@ pub fn player_moves(s: &mut Server, id: EntityId, to: Vec3) -> bool {
         }
     }
     let rises = to[1] - p.body.pos[1] >= -0.03125;
-    let floats = rises && !s.config.allow_flight && !may_float(p) && {
-        let mut b = p.body.clone();
-        b.pos = to;
-        in_the_air(w, &b)
-    };
+    let floats = rises && !s.config.allow_flight && !may_float(p) && in_the_air(w, &p.body, to);
     if let Some(p) = s.players.get_mut(&id) {
         p.guard.floats = floats;
     }
@@ -198,11 +197,7 @@ pub fn vehicle_moves(s: &mut Server, player: EntityId, vehicle: EntityId, to: Ve
         let step = if living { attribute(b, attr::STEP_HEIGHT).clamp(0.0, 10.0) } else { 0.0 };
         if !through_blocks(w, b, to, height, step, true) {
             let free = s.config.allow_flight || may_float(p) || b.kind == entity::HAPPY_GHAST || b.marked(crate::entity::mark::NO_GRAVITY);
-            let floats = !free && to[1] - b.pos[1] >= -0.03125 && {
-                let mut b = b.clone();
-                b.pos = to;
-                in_the_air(w, &b)
-            };
+            let floats = !free && to[1] - b.pos[1] >= -0.03125 && in_the_air(w, b, to);
             if let Some(p) = s.players.get_mut(&player) {
                 p.guard.floats = floats;
             }

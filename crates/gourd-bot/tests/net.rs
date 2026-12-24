@@ -506,6 +506,25 @@ fn normal_ways_are_open() {
     assert!(s.players[&id].dead, "a fall of 160 blocks");
 }
 
+/// Clients that hear of the new place first go back to what they rode.
+#[test]
+fn riders_get_off_before_they_are_moved() {
+    use gourd_data::packet::play_s2c as s2c;
+    let (mut s, mut bot, id) = cheater(GameMode::Survival);
+    run(&mut s, Source::Console, "summon minecart 1 -60 1");
+    let cart = *s.world(W).entities.keys().next().unwrap();
+    assert!(gourd_server::mobs::mount(&mut s, id, cart));
+    s.tick();
+    s.tick();
+    s.teleport(id, [5.5, -60.0, 5.5], 0.0, 0.0);
+    s.tick();
+    // sat down, then got off and only then was moved
+    let empty = Packet::raw().varint(cart).varint(0).buf;
+    bot.wait_for(|i, d| (i == s2c::SET_PASSENGERS && d[..] != empty[..]).then_some(())).unwrap();
+    let first = bot.wait_for(|i, d| (i == s2c::PLAYER_POSITION || i == s2c::SET_PASSENGERS && d[..] == empty[..]).then_some(i)).unwrap();
+    assert_eq!(first, s2c::SET_PASSENGERS);
+}
+
 #[test]
 fn hovering_is_noticed() {
     let (mut s, _bot, id) = cheater(GameMode::Survival);

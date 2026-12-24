@@ -333,6 +333,11 @@ impl Server {
             && let Some(v) = self.body_mut(v)
         {
             v.passengers.retain(|p| *p != id);
+            // a client that still sits would go back to the vehicle as soon as it hears that it got off
+            let off = v.passengers_packet();
+            if let Some(p) = self.players.get(&id) {
+                p.conn.send_bytes(off);
+            }
         }
         let Some(p) = self.players.get_mut(&id) else { return };
         let t = p.next_teleport;

@@ -83,7 +83,7 @@ pub fn mount(s: &mut Server, rider: EntityId, vehicle: EntityId) -> bool {
 /// Takes someone off whatever they ride and puts them next to it.
 pub fn dismount(s: &mut Server, rider: EntityId) {
     let Some(b) = s.body_mut(rider) else { return };
-    let Some(vehicle) = b.vehicle.take() else { return };
+    let Some(vehicle) = b.vehicle else { return };
     let (mut to, half, height) = (b.pos, b.ty().width / 2.0, b.ty().height);
     if let Some(v) = s.body_mut(vehicle) {
         v.passengers.retain(|p| *p != rider);
@@ -102,6 +102,7 @@ pub fn dismount(s: &mut Server, rider: EntityId) {
         let (yaw, pitch) = (p.body.yaw, p.body.pitch);
         s.teleport(rider, to, yaw, pitch);
     } else if let Some(b) = s.body_mut(rider) {
+        b.vehicle = None;
         b.pos = to;
     }
 }
