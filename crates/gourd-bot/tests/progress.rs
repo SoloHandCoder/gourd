@@ -113,12 +113,12 @@ fn news(packets: &[(i32, bytes::Bytes)]) -> Vec<News> {
                 if r.i32().unwrap() & 1 != 0 {
                     id(&mut r);
                 }
-                assert!(r.f32().unwrap() >= 0.0 && r.f32().unwrap() >= 0.0);
             }
             for _ in 0..r.varint().unwrap() {
                 (0..r.varint().unwrap()).for_each(|_| drop(id(&mut r)));
             }
             r.bool().unwrap();
+            assert!(r.f32().unwrap() >= 0.0 && r.f32().unwrap() >= 0.0);
         }
         n.removed = (0..r.varint().unwrap()).map(|_| id(&mut r)).collect();
         for _ in 0..r.varint().unwrap() {

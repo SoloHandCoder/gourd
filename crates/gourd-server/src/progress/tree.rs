@@ -234,11 +234,10 @@ impl Advancement {
             p = c.removed.iter().fold(p, |p, id| p.varint(*id as i32));
             let frame = ["task", "challenge", "goal"].iter().position(|f| *f == d.frame).unwrap_or(0);
             p = p.varint(frame as i32).i32(d.background.is_some() as i32 | (d.toast as i32) << 1 | (d.hidden as i32) << 2);
-            p = d.background.iter().fold(p, |p, b| p.string(b));
-            p.f32(self.at.0).f32(self.at.1)
+            d.background.iter().fold(p, |p, b| p.string(b))
         });
         let names = |p: Packet, g: &Vec<usize>| p.list(g.iter(), |p, c| p.string(self.criteria[*c].name));
-        p.list(self.requirements.iter(), names).bool(false)
+        p.list(self.requirements.iter(), names).bool(false).f32(self.at.0).f32(self.at.1)
     }
 }
 

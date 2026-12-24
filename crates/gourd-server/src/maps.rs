@@ -393,9 +393,10 @@ impl Maps {
         let load = || read_data(storage, "maps/last_id").ok().flatten().and_then(|n| n.i64("map")).unwrap_or(-1) as i32;
         let id = self.last.unwrap_or_else(load) + 1;
         self.last = Some(id);
-        // at once: an id used twice after a crash would show the wrong map
-        if let Err(e) = write_data(storage, "maps/last_id", compound! { "map" => id }) {
-            tracing::error!("cannot save the number of maps: {e:#}");
+        // at once: after a crash, items must not point to the wrong map, or none
+        let saved = write_data(storage, "maps/last_id", compound! { "map" => id }).and_then(|()| write_data(storage, &format!("maps/{id}"), map.to_nbt()));
+        if let Err(e) = saved {
+            tracing::error!("cannot save map {id}: {e:#}");
         }
         self.list.insert(id, Some(map));
         id
