@@ -73,12 +73,7 @@ impl Click {
     }
     /// One point of durability.
     fn wear(&self, s: &mut Server) {
-        let Some(p) = s.players.get(&self.player).filter(|p| !p.creative()) else { return };
-        let slot = p.inventory.hand_slot(self.hand);
-        let mut held = p.inventory.slots[slot].clone();
-        let max = gourd_data::item_components(held.id)["max_damage"].as_i64().unwrap_or(0) as i32;
-        held.set_damage(held.damage() + 1);
-        s.set_slot(self.player, slot, if held.damage() >= max { ItemStack::EMPTY } else { held });
+        s.wear_equipment(self.player, self.hand as usize, 1);
     }
 }
 
@@ -147,29 +142,16 @@ pub(super) fn text(n: &Nbt) -> Text {
 
 /// Shears, buckets, dyes, flint and steel...
 fn tool(s: &mut Server, target: EntityId, c: &Click) -> bool {
+    if c.held.id == item::SHEARS && shear(s, target) {
+        c.wear(s);
+        return true;
+    }
     let Some(entity) = s.entity_mut(target) else { return false };
     let (kind, dim, pos) = (entity.body.kind, entity.body.dim, entity.body.pos);
     let caught = id_of("item", &format!("{}_bucket", entity.body.ty().name));
     let Some(m) = entity.mob_mut() else { return false };
     let baby = m.baby();
     match (c.held.id, kind) {
-        (item::SHEARS, e::SHEEP) if !m.look.sheared && !baby => {
-            (m.look.sheared, m.changed) = (true, true);
-            let wool = wool(m.look.color);
-            shorn(s, dim, pos, sound::ENTITY_SHEEP_SHEAR, wool, random_range(1..=3));
-            c.wear(s);
-        }
-        (item::SHEARS, e::SNOW_GOLEM) if !m.look.sheared => {
-            (m.look.sheared, m.changed) = (true, true);
-            shorn(s, dim, pos, sound::ENTITY_SNOW_GOLEM_SHEAR, item::CARVED_PUMPKIN, 1);
-            c.wear(s);
-        }
-        (item::SHEARS, e::MOOSHROOM) if !baby => {
-            let mushroom = if m.look.variant == 1 { item::BROWN_MUSHROOM } else { item::RED_MUSHROOM };
-            shorn(s, dim, pos, sound::ENTITY_MOOSHROOM_SHEAR, mushroom, 5);
-            convert(s, target, e::COW);
-            c.wear(s);
-        }
         (item::BUCKET, e::COW | e::MOOSHROOM | e::GOAT) if !baby => {
             cry(s, target, if kind == e::GOAT { sound::ENTITY_GOAT_MILK } else { sound::ENTITY_COW_MILK }, 1.0);
             c.consume(s, Some(item::MILK_BUCKET));
@@ -199,6 +181,31 @@ fn tool(s: &mut Server, target: EntityId, c: &Click) -> bool {
             (m.look.color, m.changed) = (dye(i).unwrap_or(0), true);
             s.sound(dim, pos, sound::ITEM_DYE_USE, 7, 1.0, 1.0, None);
             c.consume(s, None);
+        }
+        _ => return false,
+    }
+    true
+}
+/// Cuts wool, pumpkins and mushrooms off a mob. False if there is nothing to cut.
+pub fn shear(s: &mut Server, target: EntityId) -> bool {
+    let Some(entity) = s.entity_mut(target).filter(|e| !e.removed) else { return false };
+    let (kind, dim, pos) = (entity.body.kind, entity.body.dim, entity.body.pos);
+    let Some(m) = entity.mob_mut().filter(|m| m.alive()) else { return false };
+    let baby = m.baby();
+    match kind {
+        e::SHEEP if !m.look.sheared && !baby => {
+            (m.look.sheared, m.changed) = (true, true);
+            let wool = wool(m.look.color);
+            shorn(s, dim, pos, sound::ENTITY_SHEEP_SHEAR, wool, random_range(1..=3));
+        }
+        e::SNOW_GOLEM if !m.look.sheared => {
+            (m.look.sheared, m.changed) = (true, true);
+            shorn(s, dim, pos, sound::ENTITY_SNOW_GOLEM_SHEAR, item::CARVED_PUMPKIN, 1);
+        }
+        e::MOOSHROOM if !baby => {
+            let mushroom = if m.look.variant == 1 { item::BROWN_MUSHROOM } else { item::RED_MUSHROOM };
+            shorn(s, dim, pos, sound::ENTITY_MOOSHROOM_SHEAR, mushroom, 5);
+            convert(s, target, e::COW);
         }
         _ => return false,
     }
@@ -278,7 +285,37 @@ fn feed(s: &mut Server, target: EntityId, c: &Click) -> bool {
 
 /// Saddles, horse and wolf armour, carpets, harnesses.
 fn gear(s: &mut Server, target: EntityId, c: &Click) -> bool {
-    let wearable = &gourd_data::item_components(c.held.id)["equippable"];
+    let done = saddle_up(s, target, &c.held);
+    if done {
+        c.consume(s, None);
+    }
+    done
+}
+/// A dispenser puts one item on a mob or armour stand. False if it doesn't fit.
+pub fn equip(s: &mut Server, target: EntityId, one: &ItemStack) -> bool {
+    if saddle_up(s, target, one) {
+        return true;
+    }
+    let slot = crate::stats::component(one, "equippable")["slot"].as_str().and_then(crate::stats::slot_index);
+    let Some(entity) = s.entity_mut(target) else { return false };
+    let b = &mut entity.body;
+    let Some(slot @ 1..) = slot.filter(|i| b.equipment[*i].is_empty()) else { return false };
+    // mobs only take what they could pick up as well
+    if if b.kind == e::ARMOR_STAND { crate::devices::stand::locked(b, slot) } else { b.nbt.i64("CanPickUpLoot").unwrap_or(0) == 0 } {
+        return false;
+    }
+    b.equipment[slot] = one.clone();
+    // whatever happens to it, it gives this back
+    let mut chances = b.nbt.get("drop_chances").cloned().unwrap_or(Nbt::Compound(vec![]));
+    chances.set(super::save::SLOTS[slot], 2.0f32);
+    b.nbt.set("drop_chances", chances);
+    if let Some(m) = entity.mob_mut() {
+        m.persistent = true;
+    }
+    true
+}
+fn saddle_up(s: &mut Server, target: EntityId, item: &ItemStack) -> bool {
+    let wearable = &gourd_data::item_components(item.id)["equippable"];
     let slot = match wearable["slot"].as_str() {
         Some("saddle") => 1,
         Some("body") => 0,
@@ -294,12 +331,11 @@ fn gear(s: &mut Server, target: EntityId, c: &Click) -> bool {
     if !fits || !willing || !entity.body.gear[slot].is_empty() {
         return false;
     }
-    entity.body.gear[slot] = ItemStack { count: 1, ..c.held.clone() };
+    entity.body.gear[slot] = ItemStack { count: 1, ..item.clone() };
     if let Some(m) = entity.mob_mut() {
         m.persistent = true;
     }
     cry(s, target, if slot == 1 { sound::ENTITY_HORSE_SADDLE } else { sound::ENTITY_HORSE_ARMOR }, 0.5);
-    c.consume(s, None);
     true
 }
 

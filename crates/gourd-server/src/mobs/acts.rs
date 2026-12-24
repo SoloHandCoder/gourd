@@ -402,7 +402,13 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
     let on_fire = b.meta.get(gourd_data::metadata::ENTITY_DATA_SHARED_FLAGS_ID).and_then(|mut r| r.u8().ok()).unwrap_or(0) & 1 != 0;
     // saddles, armour and what it picked up
     let gear: Vec<ItemStack> = b.gear.to_vec();
-    let worn: Vec<ItemStack> = b.equipment.iter().filter(|i| !i.is_empty() && by_player && random_range(0..1000) < 85).cloned().collect();
+    let chances = b.nbt.get("drop_chances");
+    let falls = |(i, item): &(usize, &ItemStack)| {
+        // above 1 it always drops: something it was given or picked up
+        let chance = chances.and_then(|c| c.f64(super::save::SLOTS[*i])).unwrap_or(0.085);
+        !item.is_empty() && (by_player || chance > 1.0) && rand::random::<f64>() < chance
+    };
+    let worn: Vec<ItemStack> = b.equipment.iter().enumerate().filter(falls).map(|i| i.1.clone()).collect();
     super::dismount(s, id);
     for p in s.body(id).map_or(vec![], |b| b.passengers.clone()) {
         super::dismount(s, p);

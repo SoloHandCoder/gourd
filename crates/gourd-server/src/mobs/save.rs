@@ -15,7 +15,7 @@ use gourd_world::{ChunkPos, Dim};
 use uuid::Uuid;
 
 /// Equipment slots in the order of `Body::equipment` and `Body::gear`.
-const SLOTS: [&str; 8] = ["mainhand", "offhand", "feet", "legs", "chest", "head", "body", "saddle"];
+pub(super) const SLOTS: [&str; 8] = ["mainhand", "offhand", "feet", "legs", "chest", "head", "body", "saddle"];
 const FOXES: [&str; 2] = ["red", "snow"];
 const MOOSHROOMS: [&str; 2] = ["red", "brown"];
 const SALMONS: [&str; 3] = ["small", "medium", "large"];
@@ -62,6 +62,7 @@ pub(crate) fn save(e: &Entity) -> Option<Nbt> {
         Kind::Mob(m) => m.dying == 0,
         Kind::Item(_) | Kind::Xp { .. } | Kind::Vehicle(_) | Kind::Crystal(_) => true,
         Kind::Hanging(_) => b.kind != e::LEASH_KNOT,
+        Kind::Projectile(p) if p.collectable(b.kind) => true,
         _ => b.nbt.get("id").is_some(),
     };
     (!e.removed && lasting).then(|| describe(e))
@@ -94,6 +95,7 @@ pub fn describe(e: &Entity) -> Nbt {
         Kind::Tnt { fuse, .. } => n.set("fuse", *fuse as i16),
         Kind::Hanging(h) => h.save(b.kind, &mut n),
         Kind::Crystal(c) => c.save(&mut n),
+        Kind::Projectile(p) => p.save(b.kind, &mut n),
         _ => {}
     }
     n

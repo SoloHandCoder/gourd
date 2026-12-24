@@ -47,6 +47,7 @@ impl Server {
                 }
             }
             2 => p.digging = None,
+            4 | 5 | 8 if p.gamemode == GameMode::Spectator => self.send_inventory(id),
             4 | 5 => {
                 let slot = p.inventory.hand_slot(0);
                 let n = if action == 4 { i32::MAX } else { 1 };
@@ -99,7 +100,8 @@ impl Server {
         }
         let mut e = Event::BlockBreak { player: id, pos, state, cancelled: false };
         self.fire(&mut e);
-        if matches!(e, Event::BlockBreak { cancelled: true, .. }) || !self.players.contains_key(&id) {
+        // a plugin may have changed the block; the old one must not drop anything then
+        if matches!(e, Event::BlockBreak { cancelled: true, .. }) || !self.players.contains_key(&id) || self.block(dim, pos) != state {
             self.resend(id, pos);
             return false;
         }
@@ -180,7 +182,8 @@ impl Server {
         let mut e = Event::BlockPlace { player: id, pos, state, cancelled: false };
         self.fire(&mut e);
         let Event::BlockPlace { state, cancelled: false, .. } = e else { return false };
-        let Some(p) = self.players.get(&id) else { return false };
+        // a plugin may have taken the item away
+        let Some(p) = self.players.get(&id).filter(|p| p.inventory.slots[slot] == item) else { return false };
         if !p.creative() {
             let mut left = p.inventory.slots[slot].clone();
             left.take(1);

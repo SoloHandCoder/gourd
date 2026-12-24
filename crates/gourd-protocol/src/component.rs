@@ -7,7 +7,8 @@ use gourd_data::{id_of, name_of, registry};
 use std::sync::LazyLock;
 
 /// Nested items (shulker boxes in shulker boxes...) deeper than this are not converted.
-const MAX_DEPTH: usize = 16;
+/// Each level takes two steps, and sixteen bundles fit into each other.
+const MAX_DEPTH: usize = 64;
 
 enum Shape {
     Unit,

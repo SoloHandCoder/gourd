@@ -886,3 +886,154 @@ fn dispensers_build() {
     }
     assert_eq!(r.all(entity::WITHER).len(), 1);
 }
+
+/// Fills a dispenser that points down and lets it work once.
+fn dispense(r: &mut Rig, p: BlockPos, kind: &str, item: ItemStack) {
+    r.set(p, kind, &[("facing", "down")]);
+    containers::slots(&mut r.s, W, p);
+    containers::set_item(&mut r.s, W, (p, 0), item);
+    r.set((p.0, p.1 + 1, p.2), "redstone_block", &[]);
+    r.ticks(6);
+    r.set((p.0, p.1 + 1, p.2), "air", &[]);
+    r.ticks(6);
+}
+
+#[test]
+fn dispensers_keep_what_items_hold() {
+    let mut r = Rig::new("survival");
+    let p = (8, -58, 8);
+    let below = (8, -59, 8);
+    let mut full = ItemStack::new(SHULKER_BOX, 1);
+    let inside = compound! { "slot" => 3, "item" => ItemStack::new(DIAMOND, 7).to_nbt() };
+    full.set_data(component::CONTAINER, vec![inside].into());
+    dispense(&mut r, p, "dispenser", full.clone());
+    assert_eq!((r.stored(below, 3), r.stored(p, 0).1), ((DIAMOND, 7), 0));
+    // a shulker box doesn't go into another one
+    r.set(below, "air", &[]);
+    r.set(below, "shulker_box", &[]);
+    dispense(&mut r, p, "dropper", full.clone());
+    assert_eq!((r.stored(p, 0), r.stored(below, 0).1), ((SHULKER_BOX, 1), 0));
+    // slots of a brewing stand only take what belongs there
+    r.set(below, "brewing_stand", &[]);
+    dispense(&mut r, p, "dropper", ItemStack::new(DIRT, 1));
+    assert_eq!((r.stored(p, 0), r.stored(below, 0).1), ((DIRT, 1), 0));
+    // arrows keep their potion
+    r.set(below, "air", &[]);
+    let mut arrow = ItemStack::new(TIPPED_ARROW, 1);
+    arrow.set_data(component::POTION_CONTENTS, compound! { "potion" => "minecraft:poison" });
+    dispense(&mut r, p, "dispenser", arrow.clone());
+    let shot = r.all(entity::ARROW)[0];
+    let Kind::Projectile(shot) = &r.s.world(W).entities[&shot].kind else { panic!() };
+    assert_eq!(shot.item, arrow);
+}
+
+#[test]
+fn traps_have_their_loot() {
+    let mut r = Rig::new("survival");
+    r.set(AT, "dispenser", &[("facing", "up")]);
+    containers::block_entity(&mut r.s, W, AT).unwrap().nbt.set("LootTable", "minecraft:chests/jungle_temple_dispenser");
+    r.set((AT.0 + 1, AT.1, AT.2), "redstone_block", &[]);
+    r.ticks(6);
+    assert_eq!(r.all(entity::ARROW).len(), 1);
+}
+
+#[test]
+fn dispensers_dress_shear_and_place_stands() {
+    let mut r = Rig::new("survival");
+    let p = (8, -58, 8);
+    let at = [8.5, -60.0, 8.5];
+    dispense(&mut r, (8, -59, 8), "dispenser", ItemStack::new(ARMOR_STAND, 1));
+    let stand = r.all(entity::ARMOR_STAND)[0];
+    r.set((8, -59, 8), "air", &[]);
+    for _ in 0..2 {
+        dispense(&mut r, p, "dispenser", ItemStack::new(DIAMOND_HELMET, 1));
+    }
+    assert_eq!(r.s.body(stand).unwrap().equipment[5].id, DIAMOND_HELMET);
+    // the second one found the place taken and fell out
+    assert_eq!(r.drops().iter().filter(|i| i.id == DIAMOND_HELMET).count(), 1);
+    r.s.world_mut(W).entities.clear();
+
+    // mobs that pick things up, and give everything back when they die
+    let zombie = |r: &mut Rig, picks: bool| {
+        let z = gourd_server::mobs::spawn_mob(&mut r.s, W, at, entity::ZOMBIE).unwrap();
+        let b = r.s.body_mut(z).unwrap();
+        b.equipment.fill(ItemStack::EMPTY);
+        b.nbt.set("CanPickUpLoot", picks);
+        z
+    };
+    zombie(&mut r, false);
+    dispense(&mut r, p, "dispenser", ItemStack::new(IRON_HELMET, 1));
+    assert_eq!(r.drops().iter().filter(|i| i.id == IRON_HELMET).count(), 1);
+    r.s.world_mut(W).entities.clear();
+    let z = zombie(&mut r, true);
+    dispense(&mut r, p, "dispenser", ItemStack::new(IRON_HELMET, 1));
+    assert_eq!(r.s.body(z).unwrap().equipment[5].id, IRON_HELMET);
+    r.reload();
+    let z = r.all(entity::ZOMBIE)[0];
+    gourd_server::mobs::died(&mut r.s, z, gourd_server::survival::Cause::new(gourd_data::damage_type::GENERIC));
+    assert_eq!(r.drops().iter().filter(|i| i.id == IRON_HELMET).count(), 1);
+    r.s.world_mut(W).entities.clear();
+
+    let sheep = gourd_server::mobs::spawn_with(&mut r.s, W, at, entity::SHEEP, |_, m| m.age = 0).unwrap();
+    for _ in 0..2 {
+        dispense(&mut r, p, "dispenser", ItemStack::new(SHEARS, 1));
+    }
+    assert!(r.s.mob(sheep).unwrap().look.sheared);
+    let shears = containers::item_at(&r.s, W, (p, 0));
+    assert_eq!((shears.id, shears.damage()), (SHEARS, 0), "nothing left to cut, and it stays inside");
+    r.s.world_mut(W).entities.clear();
+
+    r.set((8, -59, 8), "beehive", &[("honey_level", "5")]);
+    dispense(&mut r, p, "dispenser", ItemStack::new(SHEARS, 1));
+    assert_eq!(prop(r.at((8, -59, 8)), "honey_level"), Some("0"));
+    assert_eq!(r.drops().iter().filter(|i| i.id == HONEYCOMB).map(|i| i.count).sum::<i32>(), 3);
+    assert_eq!(containers::item_at(&r.s, W, (p, 0)).damage(), 1);
+}
+
+/// A trident that lies around while everybody is away is still there afterwards.
+#[test]
+fn tridents_stay_in_the_world() {
+    use gourd_server::projectile::{self, Pickup, Projectile};
+    let mut r = Rig::new("survival");
+    let me = r.id();
+    let mut shot = Projectile::default();
+    (shot.owner, shot.item, shot.pickup) = (Some(me), ItemStack::new(TRIDENT, 1), Pickup::Always);
+    projectile::spawn(&mut r.s, entity::TRIDENT, W, [12.5, -58.0, 12.5], [0.0, -0.5, 0.0], shot);
+    r.ticks(20);
+    r.reload();
+    let t = r.all(entity::TRIDENT)[0];
+    r.ticks(5);
+    let p = r.s.body(t).unwrap().pos;
+    r.s.teleport(me, p, 0.0, 0.0);
+    r.settle();
+    r.ticks(20);
+    assert!(r.all(entity::TRIDENT).is_empty());
+    assert_eq!(r.s.players[&me].inventory.slots.iter().filter(|i| i.id == TRIDENT).count(), 1);
+}
+
+#[test]
+fn chest_minecarts_spill() {
+    let mut r = Rig::new("survival");
+    let cart = |extra: Nbt| {
+        let mut n = extra;
+        n.set("id", "minecraft:chest_minecart");
+        n.set("Pos", Nbt::List([3.5, -60.0, 2.5].map(Nbt::Double).to_vec()));
+        n
+    };
+    let mut item = ItemStack::new(DIAMOND, 7).to_nbt();
+    item.set("Slot", Nbt::Byte(4));
+    for (n, want) in [(cart(compound! { "Items" => vec![item] }), 7), (cart(compound! { "LootTable" => "minecraft:chests/abandoned_mineshaft" }), 1)]
+    {
+        gourd_server::mobs::spawn_nbt(&mut r.s, W, &n);
+        let c = r.all(entity::CHEST_MINECART)[0];
+        for _ in 0..20 {
+            r.attack(c);
+        }
+        assert!(r.all(entity::CHEST_MINECART).is_empty());
+        let got = r.drops().into_iter().chain(r.s.players[&r.id()].inventory.slots.iter().cloned());
+        assert!(got.filter(|i| i.id != CHEST_MINECART).map(|i| i.count).sum::<i32>() >= want);
+        r.s.world_mut(W).entities.clear();
+        let id = r.id();
+        r.s.players.get_mut(&id).unwrap().inventory.slots.fill(ItemStack::EMPTY);
+    }
+}

@@ -18,6 +18,9 @@ pub struct ItemEntity {
     pub thrower: Option<EntityId>,
 }
 
+/// A pickup delay that never ends.
+const NEVER: u32 = i16::MAX as u32;
+
 impl Server {
     pub fn drop_item(&mut self, dim: Dim, pos: Vec3, vel: Vec3, item: ItemStack, delay: u32) -> Option<EntityId> {
         if item.is_empty() {
@@ -85,7 +88,9 @@ fn move_item(s: &mut Server, dim: Dim, id: EntityId) {
     let w = &mut s.worlds[dim as usize];
     let mut e = w.entities.remove(&id).expect("listed just now");
     let Kind::Item(it) = &mut e.kind else { unreachable!() };
-    it.delay = it.delay.saturating_sub(1);
+    if it.delay != NEVER {
+        it.delay = it.delay.saturating_sub(1);
+    }
     let b = &mut e.body;
     let i = info(w.get(b.block_pos()));
     let depth = if i.fluid_kind() == 0 { 0.0 } else { i.fluid_amount() as f64 / 9.0 - b.pos[1].rem_euclid(1.0) };
@@ -125,7 +130,14 @@ fn merge(s: &mut Server, dim: Dim, cells: &HashMap<(i32, i32, i32), Vec<EntityId
                 let (Some(ea), Some(eb)) = (w.entities.get(a), w.entities.get(b)) else { continue };
                 let (Kind::Item(ia), Kind::Item(ib)) = (&ea.kind, &eb.kind) else { continue };
                 let close = (0..3).all(|i| (ea.body.pos[i] - eb.body.pos[i]).abs() < 0.75);
-                if ea.removed || eb.removed || !close || !ia.item.stacks_with(&ib.item) || ia.item.count + ib.item.count > ia.item.max_stack() {
+                if ea.removed
+                    || eb.removed
+                    || !close
+                    || ia.delay == NEVER
+                    || ib.delay == NEVER
+                    || !ia.item.stacks_with(&ib.item)
+                    || ia.item.count + ib.item.count > ia.item.max_stack()
+                {
                     continue;
                 }
                 let (count, delay, age) = (ib.item.count, ib.delay, eb.body.age);
