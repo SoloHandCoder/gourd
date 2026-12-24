@@ -35,7 +35,11 @@ pub struct Maps {
     list: HashMap<i32, Option<Map>>,
     /// The highest id given out, once it is looked up.
     last: Option<i32>,
+    /// Where explorer maps lead to that must not lead to the same place twice: dimension, x, z.
+    targets: Option<Vec<[i32; 3]>>,
 }
+/// Our own file, vanilla counts references to structures in their chunks.
+const TARGETS: &str = "maps/gourd_targets";
 
 #[derive(Clone, Debug)]
 pub struct Map {
@@ -646,6 +650,8 @@ pub fn finish(s: &mut Server, id: EntityId) {
 /// Notes on an item that it is to become an explorer map, as told by an `exploration_map` loot function.
 pub fn mark_explorer(item: &mut ItemStack, how: &serde_json::Value) {
     item.set_data(component::CUSTOM_DATA, Nbt::Compound(vec![(PLAN.to_owned(), Nbt::from_json(how))]));
+    // loot tables throw away what has no number after this
+    item.set_component(component::MAP_ID, Packet::raw().varint(0));
 }
 /// Draws the explorer maps among fresh loot. Those that lead nowhere vanish.
 pub fn explore(s: &mut Server, dim: Dim, from: BlockPos, loot: &mut Vec<ItemStack>) {
@@ -654,7 +660,23 @@ pub fn explore(s: &mut Server, dim: Dim, from: BlockPos, loot: &mut Vec<ItemStac
         i.clear_component(component::CUSTOM_DATA);
         let number = |k: &str, or: i64| plan.i64(k).unwrap_or(or);
         let radius = number("search_radius", 50) as i32;
-        let Some(target) = plan.str("destination").and_then(|what| s.generator.clone().locate(dim, what, from, radius)) else { return false };
+        let fresh = number("skip_existing_chunks", 1) != 0;
+        let (generator, storage) = (s.generator.clone(), s.storage.clone());
+        let known = s.maps.targets.get_or_insert_with(|| {
+            let saved = read_data(&*storage, TARGETS).ok().flatten();
+            let list = saved.as_ref().and_then(|n| n.get("targets")).map_or(&[][..], Nbt::as_list);
+            list.iter().filter_map(|t| if let Nbt::IntArray(t) = t { t[..].try_into().ok() } else { None }).collect()
+        });
+        let key = |p: BlockPos| [dim as i32, p.0, p.2];
+        let target = plan.str("destination").and_then(|what| generator.locate_except(dim, what, from, radius, &|p| fresh && known.contains(&key(p))));
+        let Some(target) = target else { return false };
+        if fresh {
+            known.push(key(target));
+            let list: Vec<Nbt> = known.iter().map(|t| Nbt::IntArray(t.to_vec())).collect();
+            if let Err(e) = write_data(&*storage, TARGETS, compound! { "targets" => list }) {
+                tracing::error!("cannot save where explorer maps lead: {e:#}");
+            }
+        }
         explorer_map(s, i, dim, target, number("zoom", 2) as u8, plan.str("decoration").unwrap_or("minecraft:mansion"));
         true
     });

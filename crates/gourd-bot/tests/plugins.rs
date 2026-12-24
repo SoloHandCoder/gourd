@@ -178,9 +178,10 @@ fn screens() {
     assert!(has(&a.wait(s2c::RESET_SCORE).unwrap(), "line2"));
     a.wait(s2c::TAB_LIST).unwrap();
     a.wait_for(|id, d| (id == s2c::PLAYER_INFO_UPDATE && has(d, "Boss")).then_some(())).unwrap();
-    assert!(has(&a.wait(s2c::BOSS_EVENT).unwrap(), "Dragon"));
     say(&mut a, "run_command");
     say(&mut a, "&cnot red");
+    // bars are updated at the end of the tick
+    assert!(has(&a.wait(s2c::BOSS_EVENT).unwrap(), "Dragon"));
     // someone who comes later sees the bar too
     let mut b = Bot::join(s.addr, "Bob").unwrap();
     assert!(b.log.iter().any(|(id, d)| *id == s2c::BOSS_EVENT && has(d, "Dragon")) || has(&b.wait(s2c::BOSS_EVENT).unwrap(), "Dragon"));

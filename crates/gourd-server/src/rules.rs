@@ -42,6 +42,9 @@ rules! {
     allow_entering_nether_using_portals: bool = true,
     /// Broken blocks drop items.
     block_drops: bool = true,
+    /// Tell operators what command blocks did.
+    command_block_output: bool = true,
+    command_blocks_work: bool = true,
     drowning_damage: bool = true,
     /// Boats, minecarts, paintings... drop items.
     entity_drops: bool = true,
@@ -53,10 +56,16 @@ rules! {
     immediate_respawn: bool = false,
     keep_inventory: bool = false,
     lava_source_conversion: bool = false,
+    /// Show players where the others are.
+    locator_bar: bool = true,
     /// Tell other operators about commands.
     log_admin_commands: bool = true,
     /// Most blocks a single command may change.
     max_block_modifications: i32 = 32768,
+    /// Most places `/execute` may split up into.
+    max_command_forks: i32 = 65536,
+    /// Most commands a function or a chain of command blocks may run.
+    max_command_sequence_length: i32 = 65536,
     max_entity_cramming: i32 = 24,
     mob_drops: bool = true,
     mob_griefing: bool = true,

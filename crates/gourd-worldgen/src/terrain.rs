@@ -8,9 +8,10 @@ use crate::material::{Material, Painter};
 use crate::noise::Stack;
 use crate::providers::Heights;
 use crate::rng::{Positional, Rng};
+use crate::structure::{Beard, Extras};
 use gourd_data::{BIOMES, State, info, state, strip_ns};
 use gourd_world::chunk::Cells;
-use gourd_world::{ChunkPos, Dim};
+use gourd_world::{BlockPos, ChunkPos, Dim};
 use std::sync::Arc;
 
 enum Biomes {
@@ -56,6 +57,8 @@ pub struct Base {
     pub kinds: Vec<u16>,
     /// Fluids that should start flowing.
     pub flows: Vec<(i32, i32, i32)>,
+    /// What came with structures; the heights above don't know about them.
+    pub extras: Extras,
 }
 
 /// Whether a block counts for the ocean floor height.
@@ -117,6 +120,10 @@ impl Terrain {
         }
     }
 
+    /// Random numbers that don't belong to a feature, for a chunk that is being decorated.
+    pub fn region_random(&self, chunk: ChunkPos) -> Rng {
+        self.graph.random.id("worldgen_region_random").positional().at(chunk.0 * 16, 0, chunk.1 * 16)
+    }
     /// Biomes the dimension can have, in the order their features are numbered.
     pub fn possible_biomes(&self) -> Vec<u16> {
         match &self.biomes {
@@ -124,9 +131,80 @@ impl Terrain {
             Biomes::End { ids, .. } => ids.to_vec(),
         }
     }
+    /// The nearest of some biomes, looking every 32 blocks and every 64 blocks of height.
+    pub fn find_biome(&self, wanted: &[u16], from: BlockPos, radius: i32) -> Option<(u16, BlockPos)> {
+        const STEP: i32 = 32;
+        const RISE: i32 = 64;
+        if !self.possible_biomes().iter().any(|b| wanted.contains(b)) {
+            return None;
+        }
+        let (bottom, top) = (self.dim.min_y(), self.dim.min_y() + self.dim.sections() as i32 * 16);
+        let y = from.1.clamp(bottom, top - 1);
+        let below = (y - bottom) / RISE;
+        let height = (below + (top - 1 - y) / RISE + 1) as usize;
+        let y0 = (y - below * RISE) & !3;
+        for ring in 0..=radius / STEP {
+            // two whole sides of a square and what is left of the others
+            let (far, long, short) = (ring * STEP, (ring * 2 + 1) as usize, (ring * 2 - 1).max(0) as usize);
+            let side = |x: i32, z: i32, nx: usize, nz: usize| Vol {
+                size: [nx, height, nz],
+                min: [(from.0 + x) & !3, y0, (from.2 + z) & !3],
+                step: [STEP, RISE, STEP],
+            };
+            let mut sides = vec![side(-far, -far, long, 1)];
+            if ring > 0 {
+                sides.push(side(-far, far, long, 1));
+                sides.push(side(-far, STEP - far, 1, short));
+                sides.push(side(far, STEP - far, 1, short));
+            }
+            let mut best: Option<(i64, u16, BlockPos)> = None;
+            for v in &sides {
+                let cells = self.cells(v, &mut Scratch::default());
+                for (i, b) in cells.iter().enumerate().filter(|(_, b)| wanted.contains(b)) {
+                    let (iy, column) = (i % height, i / height);
+                    let p = (v.x(column / v.size[2]), v.y(iy), v.z(column % v.size[2]));
+                    let d = |a: i32, b: i32| (a as i64 - b as i64).pow(2);
+                    let d = d(p.0, from.0) + d(p.1, from.1) + d(p.2, from.2);
+                    if best.is_none_or(|b| d < b.0) {
+                        best = Some((d, *b, p));
+                    }
+                }
+            }
+            if let Some((_, b, p)) = best {
+                return Some((b, p));
+            }
+        }
+        None
+    }
     /// The climate of a column: temperature, vegetation, continents, erosion, ridges.
     pub fn climate(&self, x: i32, z: i32, s: &mut Scratch) -> [f32; 5] {
         self.climate.map(|c| self.graph.at(c, [x, 0, z], s))
+    }
+
+    /// Biome of the 4x4x4 cell a block is in.
+    pub fn biome_at(&self, (x, y, z): (i32, i32, i32)) -> u16 {
+        self.cells(&Vol { size: [1; 3], min: [x & !3, y & !3, z & !3], step: [4; 3] }, &mut Scratch::default())[0]
+    }
+    /// Biomes of a square of 4x4 cells at height 0, by z, then x.
+    pub fn biome_map(&self, [x, z]: [i32; 2], size: usize) -> Vec<u16> {
+        let v = Vol { size: [size, 1, size], min: [x * 4, 0, z * 4], step: [4; 3] };
+        let cells = self.cells(&v, &mut Scratch::default());
+        (0..size * size).map(|i| cells[(i % size) * size + i / size]).collect()
+    }
+    /// What fills a column that nothing has been built on; `SOLID` for all kinds of ground.
+    pub fn column_at(&self, x: i32, z: i32, s: &mut Scratch) -> Vec<State> {
+        let min = self.heights.min;
+        let height = (self.heights.max - min + 1) as usize;
+        let v = Vol::blocks([1, height, 1], [x, min, z]);
+        let density = self.graph.sample(self.density, &v, s);
+        let mut aquifer = Aquifer::new(&self.graph, self.aquifer.as_ref(), self.sea, &v, s);
+        density.iter().enumerate().map(|(y, d)| aquifer.at(x, min + y as i32, z, *d as f64, s)).collect()
+    }
+    /// First free y above such a column, and above its ground.
+    pub fn tops_at(&self, x: i32, z: i32, s: &mut Scratch) -> [i32; 2] {
+        let c = self.column_at(x, z, s);
+        let top = |test: fn(State) -> bool| c.iter().rposition(|b| test(*b)).map_or(self.heights.min, |y| self.heights.min + y as i32 + 1);
+        [top(|b| b != state::AIR), top(|b| b == SOLID)]
     }
 
     /// Biomes of 4x4x4 cells ordered x, z, y.
@@ -236,7 +314,7 @@ impl Terrain {
         m
     }
 
-    pub fn base(&self, pos: ChunkPos) -> Base {
+    pub fn base(&self, pos: ChunkPos, beard: Option<&Beard>) -> Base {
         let s = &mut Scratch::default();
         let biomes = self.biomes(pos, s);
         let mut kinds: Vec<u16> = vec![];
@@ -252,7 +330,18 @@ impl Terrain {
         let min = self.heights.min;
         let height = (self.heights.max - min + 1) as usize;
         let v = Vol::blocks([16, height, 16], [x0, min, z0]);
-        let density = self.graph.sample(self.density, &v, s);
+        let mut density = self.graph.sample(self.density, &v, s);
+        if let Some(b) = beard {
+            let d = std::rc::Rc::make_mut(&mut density);
+            for x in 0..16 {
+                for z in 0..16 {
+                    let (bx, bz) = (x0 + x as i32, z0 + z as i32);
+                    for y in b.reach.min[1].max(min)..=b.reach.max[1].min(self.heights.max) {
+                        d[v.index(x, (y - min) as usize, z)] += b.at(bx, y, bz);
+                    }
+                }
+            }
+        }
         let mut aquifer = Aquifer::new(&self.graph, self.aquifer.as_ref(), self.sea, &v, s);
         let mask = self.mask(pos);
 
@@ -392,7 +481,7 @@ impl Terrain {
             .chunks_exact(4096)
             .map(|c| Arc::new(if c.iter().all(|b| *b == c[0]) { Cells::Uniform(c[0]) } else { Cells::Dense(Box::new(c.try_into().unwrap())) }))
             .collect();
-        Base { pos, states, biomes, surface, floor, motion, kinds, flows }
+        Base { pos, states, biomes, surface, floor, motion, kinds, flows, extras: Extras::default() }
     }
 
     /// Hoodoos: thin pillars standing on eroded badlands. Returns the new top.

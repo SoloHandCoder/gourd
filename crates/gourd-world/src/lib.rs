@@ -4,7 +4,7 @@ pub mod chunk;
 pub mod light;
 mod region;
 pub use anvil::Anvil;
-pub use chunk::{BlockEntity, Chunk, Light, Section};
+pub use chunk::{BlockEntity, Chunk, Light, Section, Spawn, StructureArea};
 
 /// Chunk coordinates.
 pub type ChunkPos = (i32, i32);
@@ -52,6 +52,19 @@ pub trait Generator: Send + Sync {
     fn locate(&self, dim: Dim, what: &str, from: BlockPos, radius: i32) -> Option<BlockPos> {
         let _ = (dim, what, from, radius);
         None
+    }
+    /// The nearest of some biomes within `radius` blocks. May take a while too.
+    fn find_biome(&self, dim: Dim, wanted: &[u16], from: BlockPos, radius: i32) -> Option<(u16, BlockPos)> {
+        let _ = (dim, wanted, from, radius);
+        None
+    }
+    /// Like `locate`, but passes over results that `skip` holds for.
+    fn locate_except(&self, dim: Dim, what: &str, from: BlockPos, radius: i32, skip: &dyn Fn(BlockPos) -> bool) -> Option<BlockPos> {
+        self.locate(dim, what, from, radius).filter(|p| !skip(*p))
+    }
+    /// Structures that reach into a chunk.
+    fn structures(&self, _dim: Dim, _pos: ChunkPos) -> Vec<StructureArea> {
+        vec![]
     }
     /// The biomes generation puts at `size` x `size` places from `corner` on, `step` blocks apart, by z, then x.
     /// `None` if it can't tell without making the chunks.

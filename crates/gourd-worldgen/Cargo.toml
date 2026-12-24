@@ -8,6 +8,7 @@ license.workspace = true
 gourd-data.workspace = true
 gourd-protocol.workspace = true
 gourd-world.workspace = true
+flate2.workspace = true
 md-5 = "0.10"
 serde_json.workspace = true
 sha2 = "0.10"

@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use bytes::{Bytes, BytesMut};
 use gourd_data::packet::*;
-use gourd_protocol::{ItemStack, Nbt, Packet, Reader, frame};
+use gourd_protocol::{ItemStack, Nbt, Packet, Reader, Text, frame};
 use gourd_server::{Config, Server, crypto};
 use gourd_world::BlockPos;
 use std::io::{Read, Write};
@@ -323,8 +323,10 @@ impl Bot {
     pub fn wait_message(&mut self, text: &str) -> Result<()> {
         let mut seen = vec![];
         let found = self.wait_for(|id, d| {
-            let message = (id == play_s2c::SYSTEM_CHAT).then(|| format!("{:?}", Nbt::read_network(&mut Reader::new(d))))?;
-            let found = message.contains(text);
+            let nbt = (id == play_s2c::SYSTEM_CHAT).then(|| Nbt::read_network(&mut Reader::new(d)))?;
+            let message = format!("{nbt:?}");
+            // as data, and the way it reads in English
+            let found = message.contains(text) || nbt.is_ok_and(|n| n.is_some_and(|n| Text::from_nbt(&n).to_plain().contains(text)));
             seen.push(message);
             found.then_some(())
         });

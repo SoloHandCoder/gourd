@@ -379,9 +379,14 @@ fn looking_at(s: &Server, b: &Body) -> Option<EntityId> {
 }
 
 impl Server {
-    /// Is this place inside one of these structures (a name, a `#tag` or a list)? Never, until structures are generated.
-    pub fn in_structure(&self, _dim: Dim, _pos: BlockPos, _which: &Value) -> bool {
-        false
+    /// Is this place inside one of these structures (a name, a `#tag` or a list)?
+    pub fn in_structure(&self, dim: Dim, pos: BlockPos, which: &Value) -> bool {
+        let Some(c) = self.world(dim).chunk_at(pos) else { return false };
+        let wanted: Vec<String> = match which {
+            Value::Array(a) => a.iter().filter_map(Value::as_str).map(|n| n.replace("minecraft:", "")).collect(),
+            v => v.as_str().map(|n| n.replace("minecraft:", "")).into_iter().collect(),
+        };
+        c.structures.iter().any(|s| s.has(pos) && s.names.iter().any(|n| wanted.contains(n)))
     }
 }
 

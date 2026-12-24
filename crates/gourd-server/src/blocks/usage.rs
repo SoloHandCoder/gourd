@@ -96,7 +96,8 @@ pub fn use_on(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, fa
     }
     // what follows ignores the item, so only one hand gets to do it
     let done = hand == 0
-        && (crate::redstone::use_block(s, id, dim, p, st)
+        && (crate::command_block::open(s, id, dim, p, st)
+            || crate::redstone::use_block(s, id, dim, p, st)
             || crate::sleep::use_bed(s, id, dim, p)
             || crate::containers::open_block(s, id, dim, p)
             || bare(s, id, dim, p, st, cursor, may_build));

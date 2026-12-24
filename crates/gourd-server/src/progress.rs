@@ -194,6 +194,7 @@ impl tree::Advancement {
 pub fn award(s: &mut Server, player: EntityId, stat: Stat, amount: i32) {
     if let Some(p) = s.players.get_mut(&player).filter(|_| amount != 0) {
         p.progress.stats.add(stat, amount);
+        s.scoreboard.count_stat(&p.profile.name, stat, amount);
     }
 }
 /// Adds to a general statistic, e.g. `count(s, id, "jump", 1)`.

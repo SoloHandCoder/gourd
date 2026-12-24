@@ -71,11 +71,13 @@ impl Server {
                 self.player_command(id, r.varint()?, r.varint()?);
             }
             c2s::PUNCH => {
+                p.viewer.active();
                 p.vitals.swing = 0;
                 self.send_watchers(id, Packet::new(s2c::SWING_ANIMATION).varint(id).varint(0).varint(1).varint(6), false);
                 self.fire(&mut Event::Swing { player: id });
             }
             c2s::CHAT => {
+                p.viewer.active();
                 let m = r.string(256)?.to_owned();
                 self.chat(id, m);
             }
@@ -87,6 +89,8 @@ impl Server {
                 let (n, text) = (r.varint()?, r.string(32500)?.to_owned());
                 crate::commands::suggest(self, id, n, &text);
             }
+            c2s::SET_COMMAND_BLOCK => crate::command_block::edit(self, id, &mut r)?,
+            c2s::SET_COMMAND_MINECART => crate::command_block::edit_cart(self, id, &mut r)?,
             c2s::SIGN_UPDATE => {
                 let pos = r.pos()?;
                 let lines = [r.string(384)?, r.string(384)?, r.string(384)?, r.string(384)?];

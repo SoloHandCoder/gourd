@@ -25,45 +25,35 @@ pub fn register(c: &mut Commands) {
 }
 
 fn advancement(c: &Ctx) -> Result<usize, Text> {
-    let name = c.str("advancement").ok_or("Expected an advancement")?;
-    TREE.find(&name).ok_or_else(|| format!("Unknown advancement: minecraft:{name}").into())
+    let name = c.str("advancement");
+    TREE.find(name).ok_or_else(|| tr!("argument.resource.not_found", super::functions::full(name), "minecraft:advancement"))
 }
-/// `(verb, preposition)` as in "Granted ... to".
-fn words(give: bool) -> (&'static str, &'static str) {
-    if give { ("grant", "to") } else { ("revoke", "from") }
-}
-fn report(c: &Ctx, give: bool, targets: &[EntityId], changed: usize, one: bool, what: Text) -> Outcome {
-    let (verb, to) = words(give);
-    let names = c.names(targets);
-    if changed == 0 {
-        let why = match (give, one) {
-            (true, true) => "already have it",
-            (true, false) => "already have them",
-            (false, true) => "don't have it",
-            (false, false) => "don't have them",
-        };
-        return Err(Text::plain(format!("Couldn't {verb} ")).append(what).append(format!(" {to} {names} as they {why}").into()));
-    }
-    let verb = if give { "Granted" } else { "Revoked" };
-    c.done(Text::plain(format!("{verb} ")).append(what).append(format!(" {to} {names}").into()))
+/// `what` is `one`, `many` or `criterion`, as in the keys of texts, `with` the text for each.
+fn report(c: &Ctx, give: bool, targets: &[EntityId], changed: usize, what: &str, mut with: Vec<Text>) -> Outcome {
+    let (many, who) = c.who(targets);
+    let many = if many == "single" { "one" } else { "many" };
+    with.push(who);
+    let key = |end: &str| format!("commands.advancement.{}.{what}.to.{many}.{end}", if give { "grant" } else { "revoke" });
+    if changed == 0 { Err(Text::translate(&key("failure"), with)) } else { c.done(Text::translate(&key("success"), with), changed) }
 }
 
 fn only(c: &mut Ctx, give: bool) -> Outcome {
     let (a, targets) = (advancement(c)?, c.targets("targets")?);
     let title = TREE.all[a].title();
-    let Some(name) = c.str("criterion") else {
+    let name = c.str("criterion");
+    if name.is_empty() {
         let changed = targets.iter().map(|id| change(c.s, *id, &[a], give, false)).sum();
-        return report(c, give, &targets, changed, true, Text::plain("the advancement ").append(title));
-    };
+        return report(c, give, &targets, changed, "one", vec![title]);
+    }
     let Some(criterion) = TREE.all[a].criteria.iter().position(|k| k.name == name) else {
-        return Err(Text::plain("The advancement ").append(title).append(format!(" does not contain the criterion '{name}'").into()));
+        return Err(tr!("commands.advancement.criterionNotFound", title, name));
     };
     let act = if give { grant } else { revoke };
     let changed = targets.iter().filter(|id| act(c.s, **id, a, criterion)).count();
-    report(c, give, &targets, changed, true, Text::plain(format!("criterion '{name}' of advancement ")).append(title))
+    report(c, give, &targets, changed, "criterion", vec![name.into(), title])
 }
 fn many(c: &mut Ctx, give: bool, list: Vec<usize>, quiet: bool) -> Outcome {
     let targets = c.targets("targets")?;
     let changed = targets.iter().map(|id| change(c.s, *id, &list, give, quiet)).sum();
-    report(c, give, &targets, changed, false, format!("{} advancements", list.len()).into())
+    report(c, give, &targets, changed, "many", vec![list.len().into()])
 }

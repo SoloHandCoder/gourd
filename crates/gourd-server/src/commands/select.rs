@@ -3,8 +3,10 @@ use super::args::{Cursor, Parsed};
 use crate::entity::{Body, EntityId, Vec3, distance};
 use crate::player::GameMode;
 use crate::server::Server;
+use gourd_protocol::Nbt;
 use gourd_world::Dim;
 use rand::seq::SliceRandom;
+use serde_json::Value as Json;
 use uuid::Uuid;
 
 /// Where and how a command runs; the origin of relative positions.
@@ -39,19 +41,19 @@ impl Coord {
             Coord::Absolute(if center && whole { n + 0.5 } else { n })
         };
         let (Coord::Absolute(n) | Coord::Relative(n) | Coord::Local(n)) = v;
-        if n.abs() < 3.2e7 { Ok(v) } else { start.fail("Coordinate is out of range") }
+        if n.abs() < 3.2e7 { Ok(v) } else { start.fail(tr!("argument.pos.outofbounds")) }
     }
     pub fn three(c: &mut Cursor, center: bool) -> Parsed<[Coord; 3]> {
         let start = *c;
         let mut out = [Coord::Absolute(0.0); 3];
         for (i, o) in out.iter_mut().enumerate() {
             if i > 0 && !c.eat(' ') || c.rest().is_empty() {
-                return c.fail("Expected 3 coordinates");
+                return start.fail(tr!("argument.pos3d.incomplete"));
             }
             *o = Self::parse(c, center && i != 1, true)?;
         }
         let local = out.iter().filter(|c| matches!(c, Coord::Local(_))).count();
-        if local % 3 != 0 { start.fail("Can't mix ^ with other coordinates") } else { Ok(out) }
+        if local % 3 != 0 { start.fail(tr!("argument.pos.mixed")) } else { Ok(out) }
     }
     pub fn resolve(all: &[Coord; 3], o: &Origin) -> Vec3 {
         if let [Coord::Local(left), Coord::Local(up), Coord::Local(forward)] = *all {
@@ -62,6 +64,10 @@ impl Coord {
             return std::array::from_fn(|i| o.pos[i] + l[i] * left + u[i] * up + f[i] * forward);
         }
         std::array::from_fn(|i| all[i].on(o.pos[i]))
+    }
+    /// Whether it depends on where the command runs.
+    pub fn moves(self) -> bool {
+        !matches!(self, Coord::Absolute(_))
     }
     pub fn on(self, base: f64) -> f64 {
         match self {
@@ -79,10 +85,10 @@ enum Sort {
     Random,
 }
 /// Inclusive, either end may be open.
-#[derive(Clone, Copy, Debug, Default)]
-struct Range(Option<f64>, Option<f64>);
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Range(pub Option<f64>, pub Option<f64>);
 impl Range {
-    fn parse(c: &mut Cursor) -> Parsed<Range> {
+    pub fn parse(c: &mut Cursor) -> Parsed<Range> {
         let start = *c;
         let text = c.take_while(|c| c.is_ascii_digit() || "-.".contains(c));
         let end = |s: &str| if s.is_empty() { Ok(None) } else { s.parse().map(Some) };
@@ -91,25 +97,44 @@ impl Range {
             None => end(text).map(|n| Range(n, n)),
         };
         match r {
-            Ok(Range(None, None)) | Err(_) => start.fail("Expected a number or a range such as 1..5"),
+            Ok(Range(None, None)) | Err(_) => start.fail(tr!("argument.range.empty")),
+            Ok(Range(Some(a), Some(b))) if a > b => start.fail(tr!("argument.range.swapped")),
             Ok(r) => Ok(r),
         }
     }
-    fn has(&self, v: f64) -> bool {
+    pub fn has(&self, v: f64) -> bool {
         self.0.is_none_or(|m| v >= m) && self.1.is_none_or(|m| v <= m)
     }
 }
 
+/// In the order they are tried, the cheap ones first.
 #[derive(Clone, Debug)]
 enum Test {
     Type(Vec<u16>),
-    Name(String),
+    /// Empty: has any tag at all.
+    Tag(String),
     GameMode(GameMode),
     Level(Range),
     Pitch(Range),
     Yaw(Range),
+    Name(String),
+    /// Empty: is in any team.
+    Team(String),
+    Scores(Vec<(String, Range)>),
     /// Advancements by name: done or not, or which of their criteria are.
-    Advancements(Vec<(String, serde_json::Value)>),
+    Advancements(Vec<(String, Json)>),
+    Predicate(Json),
+    Nbt(Nbt),
+}
+impl Test {
+    fn cost(&self) -> u8 {
+        match self {
+            Test::Type(_) => 0,
+            Test::Nbt(_) => 3,
+            Test::Predicate(_) | Test::Advancements(_) => 2,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -134,6 +159,14 @@ pub struct Filter {
 }
 
 impl Selector {
+    /// Whether it can only find players.
+    pub fn players_only(&self) -> bool {
+        match self {
+            Selector::Name(_) => true,
+            Selector::Uuid(_) => false,
+            Selector::Filter(f) => f.players,
+        }
+    }
     pub fn parse(c: &mut Cursor, level: i32, single: bool, players: bool) -> Parsed<Selector> {
         let start = *c;
         if !c.eat('@') {
@@ -144,7 +177,7 @@ impl Selector {
             });
         }
         if level < 2 {
-            return start.fail("You are not allowed to use selectors");
+            return start.fail(tr!("argument.entity.selector.not_allowed"));
         }
         let mut f = Filter { own: false, players: true, limit: 1, sort: Sort::Any, distance: None, pos: [None; 3], size: [None; 3], tests: vec![] };
         match c.take_while(|c| c.is_ascii_alphabetic()) {
@@ -154,38 +187,61 @@ impl Selector {
             "s" => (f.own, f.players) = (true, false),
             "e" => (f.players, f.limit) = (false, usize::MAX),
             "n" => (f.players, f.sort) = (false, Sort::Nearest),
-            _ => return start.fail("Unknown selector, use @a @e @n @p @r or @s"),
+            "" => return start.fail(tr!("argument.entity.selector.missing")),
+            w => return start.fail(tr!("argument.entity.selector.unknown", format!("@{}", w.chars().next().unwrap_or(' ')))),
         }
         let mut only_players = f.players || f.own;
         if c.eat('[') {
             c.pairs(']', |c, key| {
                 let at = *c;
                 let is = !c.eat('!');
+                c.skip_spaces();
+                let inapplicable = || at.fail(tr!("argument.entity.options.inapplicable", &key));
+                let positive =
+                    |r: Range, why: &str| if r.0.is_some_and(|v| v < 0.0) || r.1.is_some_and(|v| v < 0.0) { at.fail(tr!(why)) } else { Ok(r) };
                 match key.as_str() {
-                    "distance" => f.distance = Some(Range::parse(c)?),
+                    "distance" => f.distance = Some(positive(Range::parse(c)?, "argument.entity.options.distance.negative")?),
                     "x" | "y" | "z" => f.pos[(key.as_bytes()[0] - b'x') as usize] = Some(c.number()?),
                     "dx" | "dy" | "dz" => f.size[(key.as_bytes()[1] - b'x') as usize] = Some(c.number()?),
-                    "limit" => match c.number()? {
-                        0usize => return at.fail("The limit must be at least 1"),
-                        n => f.limit = n,
+                    "limit" if f.own => return inapplicable(),
+                    "limit" => match c.number::<i32>()? {
+                        ..=0 => return at.fail(tr!("argument.entity.options.limit.toosmall")),
+                        n => f.limit = n as usize,
                     },
+                    "sort" if f.own => return inapplicable(),
                     "sort" => {
                         f.sort = match c.plain() {
                             "nearest" => Sort::Nearest,
                             "furthest" => Sort::Furthest,
                             "random" => Sort::Random,
                             "arbitrary" => Sort::Any,
-                            _ => return at.fail("Expected nearest, furthest, random or arbitrary"),
+                            w => return at.fail(tr!("argument.entity.options.sort.irreversible", w)),
                         }
                     }
                     "name" => f.tests.push((is, Test::Name(c.string()?))),
-                    "gamemode" => match GameMode::parse(c.plain()) {
-                        Some(m) => f.tests.push((is, Test::GameMode(m))),
-                        None => return at.fail("Unknown game mode"),
+                    "tag" => f.tests.push((is, Test::Tag(c.plain().to_owned()))),
+                    "team" => f.tests.push((is, Test::Team(c.plain().to_owned()))),
+                    "gamemode" => match c.plain() {
+                        w if GameMode::parse(w).is_none() => return at.fail(tr!("argument.entity.options.mode.invalid", w)),
+                        w => f.tests.extend(GameMode::parse(w).map(|m| (is, Test::GameMode(m)))),
                     },
-                    "level" => f.tests.push((true, Test::Level(Range::parse(c)?))),
+                    "level" => f.tests.push((true, Test::Level(positive(Range::parse(c)?, "argument.entity.options.level.negative")?))),
                     "x_rotation" => f.tests.push((true, Test::Pitch(Range::parse(c)?))),
                     "y_rotation" => f.tests.push((true, Test::Yaw(Range::parse(c)?))),
+                    "nbt" => f.tests.push((is, Test::Nbt(c.compound()?))),
+                    "predicate" => {
+                        let p = if c.peek() == Some('{') { c.snbt()? } else { c.id().into() };
+                        f.tests.push((is, Test::Predicate(p)));
+                    }
+                    "scores" => {
+                        let mut all = vec![];
+                        block(c, |c, name| {
+                            all.push((name, Range::parse(c)?));
+                            Ok(())
+                        })?;
+                        f.tests.push((true, Test::Scores(all)));
+                    }
+                    "advancements" => f.tests.push((true, Test::Advancements(advancements(c)?))),
                     "type" => {
                         let tag = c.eat('#');
                         let name = c.id();
@@ -195,22 +251,22 @@ impl Selector {
                             _ => vec![],
                         };
                         if ids.is_empty() {
-                            return at.fail(format!("Unknown entity type '{name}'"));
+                            return at.fail(tr!("argument.entity.options.type.invalid", format!("minecraft:{name}")));
                         }
                         only_players |= is && ids == [gourd_data::entity::PLAYER];
                         f.tests.push((is, Test::Type(ids)));
                     }
-                    "advancements" => f.tests.push((true, Test::Advancements(advancements(c)?))),
-                    k => return at.fail(format!("Unknown or unsupported selector option '{k}'")),
+                    k => return at.fail(tr!("argument.entity.options.unknown", k)),
                 }
                 Ok(())
             })?;
         }
+        f.tests.sort_by_key(|t| t.1.cost());
         if single && f.limit > 1 {
-            return start.fail("Only one target is allowed, but this selector allows more");
+            return start.fail(tr!(if players { "argument.player.toomany" } else { "argument.entity.toomany" }));
         }
         if players && !only_players {
-            return start.fail("Only players can be targeted, but this selector includes other entities");
+            return start.fail(tr!("argument.player.entities"));
         }
         Ok(Selector::Filter(Box::new(f)))
     }
@@ -218,7 +274,7 @@ impl Selector {
     /// Everything that matches right now.
     pub fn find(&self, s: &Server, o: &Origin) -> Vec<EntityId> {
         let everyone = || s.players.values().map(|p| &p.body);
-        let others = || s.worlds.iter().flat_map(|w| w.entities.values()).filter(|e| !e.removed).map(|e| &e.body);
+        let others = || s.worlds.iter().flat_map(|w| w.entities.values()).filter(|e| e.alive()).map(|e| &e.body);
         let f = match self {
             Selector::Name(n) => return s.player_by_name(n).into_iter().collect(),
             Selector::Uuid(u) => return everyone().chain(others()).find(|b| b.uuid == *u).map(|b| b.id).into_iter().collect(),
@@ -236,7 +292,7 @@ impl Selector {
         let mut found: Vec<&Body> = match (f.own, f.players) {
             (true, _) => o.entity.and_then(|e| s.body(e)).into_iter().filter(fits).collect(),
             (_, true) => everyone().filter(fits).collect(),
-            _ => everyone().chain(others()).filter(fits).collect(),
+            _ => everyone().filter(|b| s.players[&b.id].vitals.health > 0.0).chain(others()).filter(fits).collect(),
         };
         match f.sort {
             Sort::Any => found.sort_by_key(|b| b.id),
@@ -257,59 +313,84 @@ impl Filter {
         })
     }
 }
-/// `{story/root=true,story/mine_stone={get_stone=false}}`
-fn advancements(c: &mut Cursor) -> Parsed<Vec<(String, serde_json::Value)>> {
-    fn map(c: &mut Cursor, nested: bool) -> Parsed<Vec<(String, serde_json::Value)>> {
-        c.expect('{')?;
-        let mut out = vec![];
+/// `{name=value,...}`
+fn block(c: &mut Cursor, mut f: impl FnMut(&mut Cursor, String) -> Parsed<()>) -> Parsed<()> {
+    c.expect('{')?;
+    c.skip_spaces();
+    while !c.eat('}') {
+        let name = c.take_while(|c| c.is_ascii_alphanumeric() || "_-.+:/".contains(c)).to_owned();
         c.skip_spaces();
-        while !c.eat('}') {
-            // names of criteria may well start with "minecraft:"
-            let name = if nested { c.take_while(|c| !" ={},".contains(c)) } else { c.id() }.to_owned();
-            c.skip_spaces();
-            c.expect('=')?;
-            c.skip_spaces();
-            let value = match c.peek() {
-                Some('{') if !nested => serde_json::Value::Object(map(c, true)?.into_iter().collect()),
-                _ => match c.plain() {
-                    "true" => true.into(),
-                    "false" => false.into(),
-                    _ => return c.fail("Expected true or false"),
-                },
-            };
-            out.push((name, value));
-            c.skip_spaces();
-            if !c.eat(',') && c.peek() != Some('}') {
-                return c.fail("Expected ',' or '}'");
-            }
-            c.skip_spaces();
+        c.expect('=')?;
+        c.skip_spaces();
+        f(c, name)?;
+        c.skip_spaces();
+        if !c.eat(',') && c.peek() != Some('}') {
+            return c.fail(tr!("argument.entity.options.unterminated"));
         }
-        Ok(out)
+        c.skip_spaces();
     }
-    map(c, false)
+    Ok(())
+}
+fn truth(c: &mut Cursor) -> Parsed<bool> {
+    let start = *c;
+    match c.plain() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        "" => start.fail(tr!("parsing.bool.expected")),
+        w => start.fail(tr!("parsing.bool.invalid", w)),
+    }
+}
+/// `{story/root=true,story/mine_stone={get_stone=false}}`
+fn advancements(c: &mut Cursor) -> Parsed<Vec<(String, Json)>> {
+    let mut all = vec![];
+    block(c, |c, name| {
+        let want = if c.peek() == Some('{') {
+            let mut criteria = serde_json::Map::new();
+            block(c, |c, criterion| {
+                criteria.insert(criterion, truth(c)?.into());
+                Ok(())
+            })?;
+            criteria.into()
+        } else {
+            truth(c)?.into()
+        };
+        all.push((gourd_data::strip_ns(&name).to_owned(), want));
+        Ok(())
+    })?;
+    Ok(all)
 }
 impl Test {
     fn holds(&self, s: &Server, b: &Body) -> bool {
         let player = s.players.get(&b.id);
         match self {
             Test::Type(ids) => ids.contains(&b.kind),
+            Test::Tag(t) if t.is_empty() => b.tags().next().is_some(),
+            Test::Tag(t) => b.tags().any(|x| x == t),
+            Test::Team(t) => s.scoreboard.team_of(&s.score_name(b.id)).map_or("", |t| t.0) == t,
             Test::Name(n) => s.name_of(b.id) == *n,
             Test::GameMode(m) => player.is_some_and(|p| p.gamemode == *m),
             Test::Level(r) => player.is_some_and(|p| r.has(p.vitals.xp_level as f64)),
             Test::Advancements(list) => player.is_some_and(|p| list.iter().all(|(id, want)| p.progress.fits(id, want))),
             Test::Pitch(r) => r.has(b.pitch as f64),
             Test::Yaw(r) => r.has((b.yaw as f64 + 180.0).rem_euclid(360.0) - 180.0),
+            Test::Scores(all) => {
+                let name = s.score_name(b.id);
+                all.iter().all(|(o, r)| s.scoreboard.get(&name, o).is_some_and(|v| r.has(v as f64)))
+            }
+            Test::Predicate(p) => crate::predicate::entity(s, p, b),
+            Test::Nbt(n) => super::data::entity_nbt(s, b.id).is_some_and(|have| super::nbt::matches(n, &have)),
         }
     }
 }
 
 impl Server {
-    /// Display name of a player or entity type, e.g. `Iron Golem`.
+    /// Name of a player or entity, e.g. `Iron Golem` if nobody named it.
     pub fn name_of(&self, id: EntityId) -> String {
-        match self.players.get(&id) {
-            Some(p) => p.profile.name.clone(),
-            None => self.body(id).map_or_else(String::new, |b| title_case(b.ty().name)),
+        if let Some(p) = self.players.get(&id) {
+            return p.profile.name.clone();
         }
+        let entity = self.worlds.iter().find_map(|w| w.entities.get(&id));
+        entity.map_or_else(String::new, |e| e.custom_name().map_or_else(|| title_case(e.body.ty().name), |n| n.to_plain()))
     }
 }
 /// `iron_golem` -> `Iron Golem`
@@ -347,11 +428,14 @@ mod tests {
     }
     #[test]
     fn selector_rules() {
-        let parse = |t: &str, single, players| Selector::parse(&mut Cursor { line: t, at: 0 }, 2, single, players).map_err(|e| e.message);
+        let parse = |t: &str, single, players| Selector::parse(&mut Cursor { line: t, at: 0 }, 2, single, players).map_err(|e| e.message.to_plain());
         assert!(parse("@e[type=!zombie,distance=..5,limit=3,sort=nearest]", false, false).is_ok());
+        let long =
+            "@e[scores={a=1..,b=..5},advancements={story/x=true,y={z=false}},nbt={Tags:[a]},tag=!b,team=,predicate=x:y,dx=1, x_rotation=-90..90]";
+        assert!(parse(long, false, false).is_ok());
         assert!(parse("@a", true, true).is_err() && parse("@a[limit=1]", true, true).is_ok());
         assert!(parse("@e", false, true).is_err() && parse("@e[type=player]", false, true).is_ok());
-        for bad in ["@x", "@a[", "@a[distance=x]", "@a[nope=1]", "@e[type=nope]", "@a[limit=0]", "@a[distance=5"] {
+        for bad in ["@x", "@a[", "@a[distance=x]", "@a[nope=1]", "@e[type=nope]", "@a[limit=0]", "@a[distance=5", "@s[limit=1]", "@e[scores={a}]"] {
             assert!(parse(bad, false, false).is_err(), "{bad}");
         }
         assert!(Selector::parse(&mut Cursor { line: "@a", at: 0 }, 0, false, false).is_err());

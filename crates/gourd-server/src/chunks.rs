@@ -1,9 +1,9 @@
 //! Loading, generating, saving and streaming chunks.
 use crate::server::Server;
 use gourd_data::packet::play_s2c as s2c;
-use gourd_protocol::Packet;
+use gourd_protocol::{Nbt, Packet, compound};
 use gourd_world::{Chunk, ChunkPos, Dim};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,20 @@ use std::time::{Duration, Instant};
 const KEEP: i32 = 2;
 /// Ticks between autosaves, 5 minutes.
 const AUTOSAVE: u64 = 6000;
+
+/// Chunks that stay loaded are tickets in vanilla's files.
+pub(crate) fn read_forced(n: Option<Nbt>) -> BTreeSet<ChunkPos> {
+    let read = |t: &Nbt| match t.get("chunk_pos")? {
+        Nbt::IntArray(p) if t.str("type").map(gourd_data::strip_ns) == Some("forced") => Some((*p.first()?, *p.get(1)?)),
+        _ => None,
+    };
+    n.as_ref().and_then(|n| n.get("tickets")).map_or(&[][..], Nbt::as_list).iter().filter_map(read).collect()
+}
+pub(crate) fn write_forced(all: &BTreeSet<ChunkPos>) -> Nbt {
+    // the level that keeps entities going
+    let ticket = |(x, z): &ChunkPos| compound! { "chunk_pos" => vec![*x, *z], "type" => "minecraft:forced", "level" => 31 };
+    compound! { "tickets" => all.iter().map(ticket).collect::<Vec<Nbt>>() }
+}
 
 fn in_view(center: ChunkPos, c: ChunkPos, dist: i32) -> bool {
     (c.0 - center.0).abs() <= dist && (c.1 - center.1).abs() <= dist
@@ -57,6 +71,8 @@ impl Server {
                 Chunk::new(dim, pos)
             });
             gourd_world::light::prepare(&mut c);
+            let structures = std::panic::AssertUnwindSafe(|| generator.structures(dim, pos));
+            c.structures = std::panic::catch_unwind(structures).unwrap_or_default();
             let _ = tx.send(c);
         });
     }
@@ -115,7 +131,14 @@ impl Server {
         if self.tick % 100 == 0 {
             self.unload_chunks();
         }
-        if self.tick % AUTOSAVE == AUTOSAVE - 1 {
+        if self.tick % 20 == 1 {
+            for dim in Dim::ALL {
+                let w = self.world(dim);
+                let missing: Vec<ChunkPos> = w.forced.iter().filter(|c| !w.chunks.contains_key(c)).copied().collect();
+                missing.into_iter().for_each(|c| self.request_chunk(dim, c));
+            }
+        }
+        if self.autosave && self.tick % AUTOSAVE == AUTOSAVE - 1 {
             self.save_level();
             self.save_players();
             for dim in Dim::ALL {
@@ -129,6 +152,16 @@ impl Server {
         let some = self.save_queue.split_off(self.save_queue.len() - some);
         for dim in Dim::ALL {
             self.save_chunks(dim, some.iter().filter(|c| c.0 == dim).map(|c| c.1).collect(), false);
+        }
+    }
+
+    /// Sends whole chunks again to everybody who has them, after changes that have no packet of their own.
+    pub fn resend_chunks(&self, dim: Dim, chunks: impl Iterator<Item = ChunkPos>) {
+        for (at, c) in chunks.filter_map(|at| Some((at, self.world(dim).chunks.get(&at)?))) {
+            let mut packet = None;
+            for p in self.players.values().filter(|p| p.body.dim == dim && p.chunks.contains(&at)) {
+                p.conn.send_bytes(packet.get_or_insert_with(|| c.to_packet().build()).clone());
+            }
         }
     }
 
@@ -220,6 +253,7 @@ impl Server {
             let gone: HashSet<ChunkPos> = self.worlds[i]
                 .chunks
                 .keys()
+                .filter(|c| !self.worlds[i].forced.contains(c))
                 .filter(|c| {
                     !views.iter().any(|v| v.0 == dim && in_view(v.1, **c, v.2))
                         && !(dim == Dim::Overworld && in_view(spawn, **c, 1))

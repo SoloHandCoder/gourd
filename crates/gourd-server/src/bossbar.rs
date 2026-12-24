@@ -35,6 +35,8 @@ pub struct Bar {
     pub players: HashSet<Uuid>,
     /// Shown to everyone, whoever is in `players`.
     pub everyone: bool,
+    /// Accounts it is not shown to even then.
+    pub hidden: HashSet<Uuid>,
     /// Set for bars of `/bossbar`, which are saved with the world.
     pub custom: Option<Custom>,
     /// What clients know, and which.
@@ -51,7 +53,26 @@ pub struct Custom {
 impl Bar {
     pub fn new(name: Text) -> Self {
         let look = Look { name, progress: 1.0, color: 6, style: 0, darken_sky: false, boss_music: false, fog: false };
-        Bar { sent: look.clone(), look, visible: true, players: HashSet::new(), everyone: false, custom: None, seen_by: HashSet::new() }
+        Bar {
+            sent: look.clone(),
+            look,
+            visible: true,
+            players: HashSet::new(),
+            everyone: false,
+            hidden: HashSet::new(),
+            custom: None,
+            seen_by: HashSet::new(),
+        }
+    }
+    pub fn show_to(&mut self, account: Uuid) {
+        self.hidden.remove(&account);
+        self.players.insert(account);
+    }
+    pub fn hide_from(&mut self, account: Uuid) {
+        self.players.remove(&account);
+        if self.everyone {
+            self.hidden.insert(account);
+        }
     }
     /// Sets value and maximum of a custom bar, and with them the progress.
     pub fn set_value(&mut self, value: i32, max: i32) {
@@ -178,7 +199,7 @@ pub fn tick(s: &mut Server) {
         }
         bar.seen_by.retain(|p| s.players.contains_key(p));
         for (pid, p) in &s.players {
-            let wanted = bar.visible && (bar.everyone || bar.players.contains(&p.profile.uuid));
+            let wanted = bar.visible && (bar.players.contains(&p.profile.uuid) || bar.everyone && !bar.hidden.contains(&p.profile.uuid));
             match (bar.seen_by.contains(pid), wanted) {
                 (true, true) => updates.iter().for_each(|u| p.conn.send_bytes(u.clone())),
                 (false, true) => {

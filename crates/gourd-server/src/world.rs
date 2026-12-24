@@ -25,9 +25,12 @@ pub struct World {
     pub updates: crate::blocks::Updates,
     /// Who is writing on which sign.
     pub sign_editors: HashMap<BlockPos, EntityId>,
+    /// Chunks that stay loaded, see `/forceload`.
+    pub forced: std::collections::BTreeSet<ChunkPos>,
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
     pub redstone: crate::redstone::Data,
+    pub border: crate::border::Border,
     pub devices: crate::devices::Data,
     /// Nether portal blocks by chunk, also of chunks that were unloaded since. Missing chunks were never looked at.
     pub portals: HashMap<ChunkPos, Vec<BlockPos>>,
@@ -54,8 +57,10 @@ impl World {
             fluid_ticks: Default::default(),
             updates: Default::default(),
             sign_editors: HashMap::new(),
+            forced: Default::default(),
             pending: HashSet::new(),
             redstone: Default::default(),
+            border: Default::default(),
             devices: Default::default(),
             portals: HashMap::new(),
             held: HashMap::new(),

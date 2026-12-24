@@ -51,6 +51,7 @@ pub enum Kind {
     Piston,
     PistonHead,
     MovingPiston,
+    Command,
 }
 
 /// Redstone facts of a state, looked up far too often to go through property names.
@@ -71,6 +72,7 @@ fn kind(class: &str) -> Kind {
         "RepeaterBlock" => Kind::Repeater,
         "ComparatorBlock" => Kind::Comparator,
         "ObserverBlock" => Kind::Observer,
+        "CommandBlock" => Kind::Command,
         "LeverBlock" => Kind::Lever,
         "ButtonBlock" => Kind::Button,
         "PressurePlateBlock" | "WeightedPressurePlateBlock" => Kind::Plate,

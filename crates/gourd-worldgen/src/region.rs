@@ -2,6 +2,7 @@
 use crate::biome;
 use crate::providers::Heights;
 use crate::rng::Rng;
+use crate::template::Bounds;
 use crate::terrain::{Base, blocks_motion, motion_blocking};
 use gourd_data::{State, block_in_tag, flag, info, state};
 use gourd_protocol::Nbt;
@@ -79,7 +80,7 @@ impl Height {
 /// Heights that follow every change: surface, floor, motion blocking, the same without leaves.
 type Live = [[i16; 256]; 4];
 
-fn counts(kind: usize, s: State) -> bool {
+pub fn counts(kind: usize, s: State) -> bool {
     match kind {
         0 => s != state::AIR && !info(s).is(flag::AIR),
         1 => blocks_motion(s),
@@ -117,6 +118,8 @@ pub struct Region<'a> {
     pub record: Option<Vec<BlockPos>>,
     /// Randomness for blocks that decide on their own shape.
     pub random: Rng,
+    /// Lakes and geodes are older than structures, although they are made later: they leave them alone.
+    pub spare_structures: bool,
 }
 
 impl<'a> Region<'a> {
@@ -129,14 +132,22 @@ impl<'a> Region<'a> {
             end: min + sections as i32 * 16,
             cells: bases.iter().flat_map(|b| b.states.iter().cloned()).collect(),
             sections,
-            live: Box::new(std::array::from_fn(|i| [bases[i].surface, bases[i].floor, bases[i].motion, bases[i].motion])),
+            live: Box::new(std::array::from_fn(|i| {
+                let b = &bases[i];
+                b.extras.heights.as_ref().map_or([b.surface, b.floor, b.motion, b.motion], |h| **h)
+            })),
             bases,
             entities: HashMap::new(),
             mobs: vec![],
             flows: vec![],
             record: None,
             random,
+            spare_structures: false,
         }
+    }
+    fn spared(&self, cell: usize, i: usize) -> bool {
+        let built = &self.bases[cell / self.sections].extras.built;
+        self.spare_structures && !built.is_empty() && built[cell % self.sections * 64 + i / 64] >> (i % 64) & 1 == 1
     }
     #[inline]
     fn chunk(&self, x: i32, z: i32) -> Option<usize> {
@@ -155,6 +166,11 @@ impl<'a> Region<'a> {
     /// Can this place be changed?
     pub fn inside(&self, p: BlockPos) -> bool {
         self.cell(p).is_some()
+    }
+    /// The middle chunk and a border around it.
+    pub fn reach(&self, n: i32) -> Bounds {
+        let (x, z) = (self.center.0 * 16, self.center.1 * 16);
+        Bounds { min: [x - n, self.min, z - n], max: [x + 15 + n, self.end - 1, z + 15 + n] }
     }
     /// Air outside.
     #[inline]
@@ -193,6 +209,7 @@ impl<'a> Region<'a> {
     pub fn swap(&mut self, p: BlockPos, s: State) {
         if let Some((c, i)) = self.cell(p)
             && self.cells[c].get(i) != s
+            && !self.spared(c, i)
         {
             Arc::make_mut(&mut self.cells[c]).set(i, s);
         }
@@ -203,7 +220,7 @@ impl<'a> Region<'a> {
             v.push(p);
         }
         let old = self.cells[c].get(i);
-        if old == s {
+        if old == s || self.spared(c, i) {
             return true;
         }
         Arc::make_mut(&mut self.cells[c]).set(i, s);
