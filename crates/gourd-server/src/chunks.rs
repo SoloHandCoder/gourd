@@ -145,6 +145,9 @@ impl Server {
             let now = self.tick;
             self.worlds.iter_mut().for_each(|w| w.encoded.retain(|_, (t, _)| *t + ENCODED > now));
         }
+        if self.tick % 20 == 0 {
+            Dim::ALL.iter().for_each(|d| self.generator.expect(*d, self.players.values().filter(|p| p.body.dim == *d).count()));
+        }
         if self.tick % 100 == 0 {
             self.unload_chunks();
         }

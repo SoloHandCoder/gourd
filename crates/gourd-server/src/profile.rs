@@ -1,6 +1,6 @@
 //! Where the time of a tick goes. Set `GOURD_PROFILE=file` and every tick adds a line to that file:
-//! `tick wall cpu chunks entities phase:wall:cpu...`, times in microseconds. `cpu` is what the game thread itself worked; other programs that
-//! want the processor make `wall` longer but not `cpu`. See docs/SPEED.md.
+//! `tick wall cpu chunks entities phase:wall:cpu...`, times in microseconds. `cpu` is what the game thread itself worked;
+//! other programs that want the processor make `wall` longer but not `cpu`. See docs/SPEED.md.
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
