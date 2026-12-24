@@ -233,7 +233,9 @@ fn set_rule(c: &mut Ctx, rule: &str, value: &str) -> Outcome {
     if value == "-1" && rule != "fire_spread_radius_around_player" || !c.s.rules.set(rule, value) {
         return Err(tr!("argument.integer.low", 0, value));
     }
-    c.s.rules.save(&c.s.config);
+    if let Err(e) = c.s.rules.save(&*c.s.storage) {
+        tracing::error!("could not save the game rules: {e:#}");
+    }
     match rule {
         "advance_time" => c.s.broadcast(c.s.time_packet()),
         "immediate_respawn" => {

@@ -163,6 +163,7 @@ impl Server {
             shutdown_signal().await;
             s.store(true, Ordering::Relaxed);
         });
+        let rules = crate::rules::Rules::load(&config, &*level.storage);
         let mut server = Server {
             worlds: Dim::ALL.map(World::new),
             players: HashMap::default(),
@@ -183,7 +184,7 @@ impl Server {
             actor: None,
             captured: Default::default(),
             access: crate::access::Access::load(&config),
-            rules: crate::rules::Rules { pvp: config.pvp, ..crate::rules::Rules::load(&config) },
+            rules,
             scoreboard: Default::default(),
             bossbars: Default::default(),
             functions: Default::default(),
