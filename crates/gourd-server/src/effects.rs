@@ -318,10 +318,15 @@ fn teleport_randomly(s: &mut Server, id: EntityId, diameter: f64) {
         let area = gourd_data::Aabb { min: [to[0] - h, to[1], to[2] - h], max: [to[0] + h, to[1] + v, to[2] + h] };
         let dry = gourd_data::info(w.get(crate::entity::block_pos(to))).fluid_kind() == 0;
         if to[1] > w.dim.min_y() as f64 && w.loaded(crate::entity::block_pos(to)) && dry && crate::physics::is_free(w, area) {
+            let look = s.players.get(&id).map(|p| (p.body.yaw, p.body.pitch));
+            match look {
+                Some((yaw, pitch)) if !crate::plugins::hooks::send_to(s, id, (dim, to, yaw, pitch)) => return,
+                Some(_) => {}
+                None => s.move_entity(id, to),
+            }
             for at in [from, to] {
                 s.sound(dim, at, gourd_data::sound::ITEM_CHORUS_FRUIT_TELEPORT, 7, 1.0, 1.0, None);
             }
-            s.move_entity(id, to);
             return;
         }
     }

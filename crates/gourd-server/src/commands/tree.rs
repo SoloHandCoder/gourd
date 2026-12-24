@@ -116,7 +116,11 @@ pub struct Command {
     root: Node,
     /// Shares everything with this command.
     alias_of: Option<String>,
+    /// Knows completions of its own.
+    asks: Option<Asker>,
 }
+/// Gets the words after the command's name, the last one unfinished, and tells what it could be. `None`: as usual.
+pub type Asker = Arc<dyn Fn(&mut Server, EntityId, Vec<String>) -> Option<Vec<String>> + Send + Sync>;
 impl Command {
     /// Every form of the command, e.g. ` <targets> <item> [<count>]`.
     pub(super) fn usages(&self) -> Vec<String> {
@@ -174,7 +178,7 @@ pub struct Commands {
 impl Commands {
     /// Starts a command; describe its forms with [`Builder::on`].
     pub(super) fn add(&mut self, name: &str, level: i32, description: &str) -> Builder<'_> {
-        self.insert(name.into(), Command { level, description: description.into(), root: Node::literal(name, None), alias_of: None });
+        self.insert(name.into(), Command { level, description: description.into(), root: Node::literal(name, None), alias_of: None, asks: None });
         Builder { commands: self, name: name.into() }
     }
     fn insert(&mut self, name: String, c: Command) {
@@ -233,13 +237,20 @@ impl Commands {
         });
         let mut root = Node::literal(name.as_str(), None);
         root.add(&steps, &End { run: Some(run), next: None });
-        self.insert_dynamic(name, Command { level, description, root, alias_of: None });
+        self.insert_dynamic(name, Command { level, description, root, alias_of: None, asks: None });
     }
     /// Another name for a command from [`Self::register_dynamic`].
     pub fn alias_dynamic(&mut self, name: &str, alias: String) {
         let Some(level) = self.all.get(name).map(|c| c.level) else { return };
-        let c = Command { level, description: String::new(), root: Node::literal(alias.as_str(), None), alias_of: Some(name.into()) };
+        let c = Command { level, description: String::new(), root: Node::literal(alias.as_str(), None), alias_of: Some(name.into()), asks: None };
         self.insert_dynamic(alias, c);
+    }
+    /// Lets a command complete its arguments itself.
+    pub fn ask(&mut self, name: &str, asker: Asker) {
+        if let Some(c) = self.all.get_mut(name) {
+            c.asks = Some(asker);
+            self.version += 1;
+        }
     }
     fn insert_dynamic(&mut self, name: String, c: Command) {
         self.version += 1;
@@ -399,7 +410,7 @@ impl Builder<'_> {
     }
     pub fn alias(self, name: &str) -> Self {
         let level = self.commands.all[&self.name].level;
-        let c = Command { level, description: String::new(), root: Node::literal(name, None), alias_of: Some(self.name.clone()) };
+        let c = Command { level, description: String::new(), root: Node::literal(name, None), alias_of: Some(self.name.clone()), asks: None };
         self.commands.insert(name.into(), c);
         self
     }
@@ -433,11 +444,12 @@ fn tree_packet(commands: &Commands, level: i32) -> Packet {
         redirect: Option<Option<&'a str>>,
         flags: u8,
     }
-    fn number<'a>(n: &'a Node, flags: u8, out: &mut Vec<Out<'a>>) -> i32 {
+    fn number<'a>(n: &'a Node, flags: u8, asks: bool, out: &mut Vec<Out<'a>>) -> i32 {
         let i = out.len();
+        let flags = if asks && !n.is_word() { flags | SUGGESTIONS } else { flags };
         let redirect = n.end.next.as_ref().map(|(_, to)| (*to == Target::Execute).then_some("execute"));
         out.push(Out { node: Some(n), name: &n.name, children: vec![], redirect, flags });
-        let children = n.children.iter().map(|c| number(c, 0, out)).collect();
+        let children = n.children.iter().map(|c| number(c, 0, asks, out)).collect();
         out[i].children = children;
         i as i32
     }
@@ -446,7 +458,7 @@ fn tree_packet(commands: &Commands, level: i32) -> Packet {
     let mut roots = BTreeMap::new();
     let restricted = |c: &Command| if c.level > 0 { RESTRICTED } else { 0 };
     for (name, c) in commands.list(level) {
-        roots.insert(name, number(&c.root, restricted(c), &mut nodes));
+        roots.insert(name, number(&c.root, restricted(c), c.asks.is_some(), &mut nodes));
     }
     for (name, c) in commands.all.iter().filter(|(_, c)| c.level <= level) {
         let Some(alias) = c.alias_of.as_deref().filter(|a| roots.contains_key(a)) else { continue };
@@ -544,6 +556,10 @@ pub(super) fn complete(s: &Server, src: Source, line: &str) -> (usize, Vec<Strin
     }
     best.1.sort();
     best.1.dedup();
+    if let Source::Player(viewer) = src {
+        let hidden: Vec<&str> = s.players.values().filter(|p| !s.sees(viewer, p.body.id)).map(|p| p.profile.name.as_str()).collect();
+        best.1.retain(|t| !hidden.contains(&t.as_str()));
+    }
     best.1.truncate(1000);
     best
 }
@@ -551,7 +567,16 @@ pub(super) fn complete(s: &Server, src: Source, line: &str) -> (usize, Vec<Strin
 /// Answers a tab completion request.
 pub fn suggest(s: &mut Server, id: EntityId, transaction: i32, text: &str) {
     let line = text.strip_prefix('/').unwrap_or(text);
-    let (start, found) = complete(s, Source::Player(id), line);
+    let own = line.split_once(' ').and_then(|(name, rest)| {
+        let ask = s.commands.find(name, s.command_level(Source::Player(id)))?.asks.clone()?;
+        let mut found = ask(s, id, rest.split(' ').map(str::to_owned).collect())?;
+        let start = line.rfind(' ')? + 1;
+        let typed = line[start..].to_lowercase();
+        found.retain(|t| t.to_lowercase().starts_with(&typed) && t.len() <= 256);
+        found.truncate(1000);
+        Some((start, found))
+    });
+    let (start, found) = own.unwrap_or_else(|| complete(s, Source::Player(id), line));
     let start = start + text.len() - line.len();
     let utf16 = |t: &str| t.encode_utf16().count() as i32;
     let p = Packet::new(s2c::COMMAND_SUGGESTIONS).varint(transaction).varint(utf16(&text[..start])).varint(utf16(&text[start..]));

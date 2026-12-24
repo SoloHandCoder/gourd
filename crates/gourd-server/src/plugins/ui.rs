@@ -116,7 +116,7 @@ pub fn change(s: &mut Server, plugin: PluginId, id: EntityId, c: UiChange) {
         }
         UiChange::TabName(name) => {
             let name = name.map(|n| text::parse(&n));
-            s.broadcast(tab_name(p, name.as_ref()));
+            s.broadcast_of(id, tab_name(p, name.as_ref()));
             match name {
                 Some(n) => s.plugins.ui.tab_names.insert(id, (plugin, n)),
                 None => s.plugins.ui.tab_names.remove(&id),
@@ -131,10 +131,11 @@ fn tab_name(p: &Player, name: Option<&Text>) -> Packet {
 /// Shows a new player what is there for everyone.
 pub fn joined(s: &mut Server, id: EntityId) {
     let Some(p) = s.players.get(&id) else { return };
-    for (other, (_, name)) in &s.plugins.ui.tab_names {
-        if let Some(o) = s.players.get(other) {
-            p.send(tab_name(o, Some(name)));
-        }
+    s.plugins.ui.tab_names.keys().filter(|o| s.sees(id, **o)).filter_map(|o| s.players.get(o)).for_each(|o| show_tab_name(s, p, o));
+}
+pub fn show_tab_name(s: &Server, viewer: &Player, of: &Player) {
+    if let Some((_, name)) = s.plugins.ui.tab_names.get(&of.body.id) {
+        viewer.send(tab_name(of, Some(name)));
     }
 }
 pub fn left(s: &mut Server, id: EntityId) {
@@ -173,12 +174,15 @@ pub fn teardown(s: &mut Server, plugin: PluginId) {
     close_menus(s, plugin);
     let ui = &mut s.plugins.ui;
     let players = &s.players;
+    let hidden = &s.plugins.hidden;
     ui.bars.extract_if(|k, _| k.0 == plugin).for_each(|(_, b)| drop(s.bossbars.remove(b)));
     let mine = |ps: Vec<EntityId>| ps.into_iter().filter_map(|p| players.get(&p));
     let sidebars: Vec<EntityId> = ui.sidebars.extract_if(|_, p| *p == plugin).map(|x| x.0).collect();
     let names = ui.tab_names.extract_if(|_, n| n.0 == plugin).map(|x| x.0).collect();
-    let resets: Vec<_> = mine(names).map(|p| tab_name(p, None).build()).collect();
-    resets.iter().for_each(|b| players.values().for_each(|p| p.conn.send_bytes(b.clone())));
+    let resets: Vec<_> = mine(names).map(|p| (p.body.id, tab_name(p, None).build())).collect();
+    for (of, b) in &resets {
+        players.values().filter(|p| hidden.sees(p.body.id, *of)).for_each(|p| p.conn.send_bytes(b.clone()));
+    }
     let headers = ui.headers.extract_if(|_, h| *h == plugin).map(|x| x.0).collect();
     let empty = || Packet::new(s2c::TAB_LIST).text(&Text::plain("")).text(&Text::plain(""));
     mine(headers).for_each(|p| p.send(empty()));

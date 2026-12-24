@@ -2,13 +2,14 @@
 use super::workers::Job;
 use super::{CallError, PluginId, Plugins, connections, item, names, text, ui};
 use crate::commands::Source;
+use crate::containers::Holds;
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos, distance};
 use crate::player::{GameMode, Player};
 use crate::server::Server;
 use crate::survival::{self, Cause};
 use gourd_data::{State, flag, info, metadata, packet::play_s2c as s2c};
 use gourd_plugin_types::{self as types, *};
-use gourd_protocol::{ItemStack, Packet};
+use gourd_protocol::{ItemStack, Nbt, Packet};
 use gourd_world::Dim;
 use serde::Serialize;
 
@@ -451,11 +452,221 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             ok(())
         }
         Request::Connecting(id, c) => connections::change_connecting(s, plugin, id, c).and_then(ok),
+        Request::Container(c) => {
+            let Some(c) = container(s, c)? else { return ok(None::<Vec<ItemData>>) };
+            ok(Some(c.items(s).iter().map(item::to_data).collect::<Vec<_>>()))
+        }
+        Request::SetContainerSlot(c, slot, i) => {
+            let i = stack(&i)?;
+            let c = container(s, c)?.ok_or("there is no container")?;
+            let size = c.size(s);
+            if slot as usize >= size {
+                return Err(format!("there is no slot {slot}, this container has the slots 0 to {}", size.saturating_sub(1)));
+            }
+            c.set(s, slot as usize, i);
+            ok(())
+        }
+        Request::AddToContainer(c, i) => {
+            let mut i = item::from_data(&i)?;
+            let c = container(s, c)?.ok_or("there is no container")?;
+            let (items, max) = (c.items(s), i.max_stack());
+            // first onto what is there, then into empty slots
+            for onto in [true, false] {
+                for (n, old) in items.iter().enumerate() {
+                    let fits = if onto { !old.is_empty() && old.id == i.id && old.components == i.components } else { old.is_empty() };
+                    let room = if onto { max - old.count } else { max };
+                    if i.is_empty() || !fits || room <= 0 {
+                        continue;
+                    }
+                    let part = i.take(room);
+                    c.set(s, n, ItemStack { count: part.count + if onto { old.count } else { 0 }, ..part });
+                }
+            }
+            ok(item::to_data(&i))
+        }
+        Request::OpenedContainer(e) => {
+            let m = player_id(s, e).and_then(|id| s.players[&id].menu.as_ref());
+            ok(m.and_then(|m| match m.holds() {
+                Holds::Blocks(at) => Some(ContainerRef::Block(dim(m.dim), at.into())),
+                Holds::Ender => Some(ContainerRef::Ender(e)),
+                Holds::Nothing => None,
+            }))
+        }
+        Request::ShowContainer(e, c) => {
+            let (Some(id), Some(c)) = (player_id(s, e), container(s, c)?) else { return ok(()) };
+            match c {
+                Store::Ender(owner) if owner != id => return Err("a player can only look into their own ender chest".into()),
+                Store::Ender(_) => crate::containers::open_ender(s, id),
+                Store::Blocks(d, slots) => {
+                    let at = slots.first().ok_or("there is no container")?.0;
+                    if !crate::containers::open_remote(s, id, d, at) {
+                        return Err("this block has no window with items in it".into());
+                    }
+                }
+            }
+            ok(())
+        }
+        Request::Sign(d, p, front) => {
+            let (d, p) = block_at(s, d, p)?;
+            ok(crate::blocks::signs::read(s, d, p, front).map(|w| SignData {
+                lines: w.lines.iter().map(text::to_legacy).collect(),
+                color: w.color,
+                glowing: w.glowing,
+                waxed: w.waxed,
+            }))
+        }
+        Request::SetSign(d, p, front, new) => {
+            let (d, p) = block_at(s, d, p)?;
+            if new.lines.len() > 4 {
+                return Err(format!("a sign has 4 lines, not {}", new.lines.len()));
+            }
+            if !DYES.contains(&new.color.as_str()) {
+                return Err(names::unknown("dye colour", &new.color, DYES.into_iter()));
+            }
+            let old = crate::blocks::signs::read(s, d, p, front).ok_or("there is no sign")?.lines;
+            // what a plugin only read stays as it is, a player may have typed a `&` there
+            let line = |(l, old): (&String, &Nbt)| if text::to_legacy(old) == *l { old.clone() } else { text::parse(l).to_nbt() };
+            let mut lines: Vec<_> = new.lines.iter().zip(&old).map(line).collect();
+            lines.resize_with(4, || Nbt::from(String::new()));
+            let w = crate::blocks::signs::Writing { lines, color: new.color, glowing: new.glowing, waxed: new.waxed };
+            if crate::blocks::signs::write(s, d, p, front, w) { ok(()) } else { Err("there is no sign".into()) }
+        }
+        Request::EditSign(e, p, front) => {
+            let Some(id) = player_id(s, e) else { return ok(()) };
+            let d = s.players[&id].body.dim;
+            let (d, p) = block_at(s, dim(d), p)?;
+            if distance(s.players[&id].body.pos, crate::blocks::center(p)) >= 16.0 {
+                return Err("the player is too far away from this sign".into());
+            }
+            crate::blocks::signs::open(s, id, d, p, front);
+            ok(())
+        }
+        Request::HidePlayer { player, from, hide } => {
+            let viewer = from.map(|f| player_id(s, f));
+            if let (Some(who), Some(viewer)) = (player_id(s, player), viewer.map_or(Some(None), |v| v.map(Some))) {
+                super::hidden::change(s, plugin, who, viewer, hide);
+            }
+            ok(())
+        }
+        Request::CanSee(viewer, who) => ok(match (player_id(s, viewer), player_id(s, who)) {
+            (Some(viewer), Some(who)) => s.sees(viewer, who),
+            _ => true,
+        }),
+        Request::WatchSuggestions(id, name) => super::watch_suggestions(s, plugin, id, &name).and_then(ok),
+        Request::BlockDrops => ok(drops(s).iter().map(item::to_data).collect::<Vec<_>>()),
+        Request::SetBlockDrops(list) => {
+            let list = list.iter().map(item::from_data).collect::<Result<Vec<_>, _>>()?;
+            if let Some(b) = &mut s.plugins.breaking {
+                b.drops = Some(split(list));
+            }
+            ok(())
+        }
+        Request::BlockXp => {
+            let Some((player, state)) = s.plugins.breaking.as_ref().map(|b| (b.player, b.state)) else { return ok(0) };
+            let rolled = crate::loot::player_xp(s, player, state);
+            ok(s.plugins.breaking.as_mut().map_or(0, |b| *b.xp.get_or_insert(rolled)))
+        }
+        Request::SetBlockXp(n) => {
+            if let Some(b) = &mut s.plugins.breaking {
+                b.xp = Some(n.clamp(0, 1_000_000));
+            }
+            ok(())
+        }
+        Request::PlayedBefore(e) => ok(player_id(s, e).is_some_and(|id| s.players[&id].returned)),
         Request::Translate { protocols, entry, f } => {
             let shared = s.plugins.slot(plugin).ok_or("unloaded")?.shared.clone();
             connections::add_translator(s, &shared, protocols, Job { entry, f, input: vec![], translator: true }).and_then(ok)
         }
     }
+}
+
+const DYES: [&str; 16] = [
+    "white",
+    "orange",
+    "magenta",
+    "light_blue",
+    "yellow",
+    "lime",
+    "pink",
+    "gray",
+    "light_gray",
+    "cyan",
+    "purple",
+    "blue",
+    "brown",
+    "green",
+    "red",
+    "black",
+];
+
+/// Where a container keeps its items.
+enum Store {
+    Blocks(Dim, Vec<(gourd_world::BlockPos, usize)>),
+    Ender(EntityId),
+}
+fn container(s: &mut Server, c: ContainerRef) -> Result<Option<Store>, String> {
+    Ok(match c {
+        ContainerRef::Block(d, p) => {
+            let (d, p) = block_at(s, d, p)?;
+            let slots = crate::containers::slots(s, d, p);
+            (!slots.is_empty()).then_some(Store::Blocks(d, slots))
+        }
+        ContainerRef::Ender(e) => player_id(s, e).map(Store::Ender),
+    })
+}
+impl Store {
+    fn size(&self, s: &Server) -> usize {
+        match self {
+            Store::Blocks(_, slots) => slots.len(),
+            Store::Ender(p) => s.players.get(p).map_or(0, |p| p.ender_chest.len()),
+        }
+    }
+    fn items(&self, s: &Server) -> Vec<ItemStack> {
+        match self {
+            Store::Blocks(d, slots) => slots.iter().map(|at| crate::containers::item_at(s, *d, *at).clone()).collect(),
+            Store::Ender(p) => s.players.get(p).map_or(vec![], |p| p.ender_chest.clone()),
+        }
+    }
+    fn set(&self, s: &mut Server, slot: usize, i: ItemStack) {
+        match self {
+            Store::Blocks(d, slots) => crate::containers::set_item(s, *d, slots[slot], i),
+            Store::Ender(p) => {
+                if let Some(to) = s.players.get_mut(p).and_then(|p| p.ender_chest.get_mut(slot)) {
+                    *to = i;
+                }
+            }
+        }
+    }
+}
+/// An item for one slot. More than 99 could not be saved.
+fn stack(i: &ItemData) -> Result<ItemStack, String> {
+    if i.count > 99 {
+        return Err(format!("a slot can hold at most 99 items, not {}", i.count));
+    }
+    item::from_data(i)
+}
+/// Stacks as they may lie around.
+fn split(list: Vec<ItemStack>) -> Vec<ItemStack> {
+    let mut out = vec![];
+    for mut i in list {
+        let max = i.max_stack().max(1);
+        while !i.is_empty() && out.len() < 1000 {
+            out.push(i.take(max));
+        }
+    }
+    out
+}
+/// What the block that is being broken will drop.
+fn drops(s: &mut Server) -> Vec<ItemStack> {
+    let Some(b) = s.plugins.breaking.clone() else { return vec![] };
+    if let Some(d) = b.drops {
+        return d;
+    }
+    let rolled = crate::loot::player_drops(s, b.player, b.dim, b.pos, b.state);
+    if let Some(b) = &mut s.plugins.breaking {
+        b.drops = Some(rolled.clone());
+    }
+    rolled
 }
 
 pub fn log(plugin: &str, level: u8, m: &str) {
@@ -553,7 +764,7 @@ fn entity_info(s: &Server, r: EntityRef) -> EntityInfo {
 fn place(d: Dim, p: Vec3) -> Place {
     Place { world: dim(d), pos: p.into(), yaw: 0.0, pitch: 0.0 }
 }
-fn mode(m: GameMode) -> types::GameMode {
+pub fn mode(m: GameMode) -> types::GameMode {
     match m {
         GameMode::Survival => types::GameMode::Survival,
         GameMode::Creative => types::GameMode::Creative,
@@ -705,15 +916,9 @@ fn teleport(s: &mut Server, id: EntityId, d: Dim, pos: Vec3, look: Option<(f32, 
     let b = block_pos(pos);
     s.load_chunk_now(d, (b.0 >> 4, b.2 >> 4));
     let Some(old) = s.body(id).map(|b| b.dim) else { return };
-    if let Some(p) = s.players.get_mut(&id) {
+    if let Some(p) = s.players.get(&id) {
         let (yaw, pitch) = look.unwrap_or((p.body.yaw, p.body.pitch));
-        if old == d {
-            s.teleport(id, pos, yaw, pitch);
-        } else {
-            (p.body.yaw, p.body.pitch) = (yaw, pitch);
-            crate::mobs::dismount(s, id);
-            s.change_dim(id, d, pos);
-        }
+        super::hooks::send_to(s, id, (d, pos, yaw, pitch));
         return;
     }
     if old != d {

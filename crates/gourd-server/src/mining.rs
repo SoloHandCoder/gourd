@@ -133,7 +133,7 @@ pub fn tick(s: &mut Server, id: EntityId) {
     }
     let show = |(pos, stage): (BlockPos, i32)| {
         let k = Packet::new(s2c::BLOCK_DESTRUCTION).varint(id).pos(pos).u8(stage as u8);
-        s.broadcast_near(p.body.dim, center(pos), 32.0, k, Some(id));
+        s.broadcast_near_of(id, p.body.dim, center(pos), 32.0, k, Some(id));
     };
     if let Some((old, _)) = p.vitals.crack.filter(|o| crack.is_none_or(|c| c.0 != o.0)) {
         show((old, -1));

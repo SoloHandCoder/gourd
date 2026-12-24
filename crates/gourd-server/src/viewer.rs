@@ -121,7 +121,7 @@ fn update_waypoints(s: &mut Server) {
             let p = &s.players[id];
             let reach = crate::stats::attribute(&p.body, gourd_data::attribute::WAYPOINT_RECEIVE_RANGE);
             let mut now = HashMap::default();
-            for (b, range, icon) in sources.iter().filter(|w| w.0.id != *id) {
+            for (b, range, icon) in sources.iter().filter(|w| w.0.id != *id && s.sees(*id, w.0.id)) {
                 let far = distance(b.pos, p.body.pos);
                 let ignored = b.passengers.contains(id) || far >= range.min(reach);
                 if ignored && p.gamemode != GameMode::Spectator {
@@ -159,6 +159,13 @@ fn update_waypoints(s: &mut Server) {
                 p.viewer.waypoints = now;
             }
         }
+    }
+}
+
+/// Takes somebody off the locator bar of a player at once.
+pub fn forget_waypoint(p: &mut Player, who: uuid::Uuid) {
+    if p.viewer.waypoints.remove(&who).is_some() {
+        p.send(packet(FORGET, who, &Icon::default(), None));
     }
 }
 

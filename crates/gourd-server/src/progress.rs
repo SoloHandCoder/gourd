@@ -173,6 +173,9 @@ fn completed(s: &mut Server, player: EntityId, a: usize) {
         }
     }
     recipes::unlock(s, player, strings(&r["recipes"]));
+    if a.display.is_some() {
+        crate::plugins::hooks::advancement(s, player, &a.id);
+    }
     let Some(d) = a.display.as_ref().filter(|d| d.announce && s.rules.show_advancement_messages) else { return };
     let name = crate::survival::display_name(s, player);
     s.broadcast_message(Text::translate(&format!("chat.type.advancement.{}", d.frame), [name, a.title()]));

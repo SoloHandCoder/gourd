@@ -37,7 +37,7 @@ fn portal(s: &mut Server, dim: Dim, (x, y, z): BlockPos, width: i32, height: i32
             s.set_block(dim, at(i, h), state::OBSIDIAN);
         }
     }
-    assert!(crate::blocks::fire::ignite(s, dim, at(width / 2, 0)));
+    assert!(crate::blocks::fire::ignite(s, dim, at(width / 2, 0), None));
 }
 fn drop(s: &mut Server, dim: Dim, pos: Vec3) -> EntityId {
     s.drop_item(dim, pos, [0.0; 3], ItemStack::new(item::DIAMOND, 1), 0).unwrap()

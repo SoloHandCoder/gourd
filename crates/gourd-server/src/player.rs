@@ -83,6 +83,8 @@ pub struct Player {
     pub warnings: crate::devices::sculk::Warnings,
     /// What was last read or written, see `playerdata.rs`.
     pub saved: gourd_protocol::Nbt,
+    /// Was here before.
+    pub returned: bool,
 
     // chunk streaming
     pub view_distance: i32,
@@ -201,6 +203,7 @@ impl Server {
             ping: 0,
             warnings: Default::default(),
             saved: gourd_protocol::Nbt::Compound(vec![]),
+            returned: false,
             view_distance: self.config.view_distance,
             chunks: HashSet::default(),
             wanted: vec![],
@@ -214,7 +217,8 @@ impl Server {
             profile,
         };
         self.load_player(&mut p);
-        if p.saved.get("Pos").is_none() {
+        p.returned = p.saved.get("Pos").is_some();
+        if !p.returned {
             p.body.pos = crate::survival::spawn_place(self);
         }
         crate::progress::load(self, &mut p);
@@ -244,7 +248,7 @@ impl Server {
         self.access.known.insert(name.to_lowercase(), Some((&self.players[&id].profile).into()));
         self.update_status();
         self.broadcast(Self::player_info([&self.players[&id]]));
-        self.players[&id].send(Self::player_info(self.players.values()));
+        self.players[&id].send(Self::player_info(self.players.values().filter(|p| self.sees(id, p.body.id))));
         self.send_world_info(id);
         let (pos, yaw, pitch) = {
             let b = &self.players[&id].body;
@@ -275,7 +279,7 @@ impl Server {
     }
 
     /// Tab list entries with every field.
-    fn player_info<'a>(players: impl IntoIterator<Item = &'a Player>) -> Packet {
+    pub(crate) fn player_info<'a>(players: impl IntoIterator<Item = &'a Player>) -> Packet {
         let list: Vec<&Player> = players.into_iter().collect();
         Packet::new(s2c::PLAYER_INFO_UPDATE).u8(0xFF).list(list.into_iter(), |p, pl| {
             write_profile(p.uuid(pl.profile.uuid), &pl.profile)
@@ -310,7 +314,8 @@ impl Server {
         for w in p.body.seen_by.iter().filter_map(|w| self.players.get(w)) {
             w.send(Packet::new(s2c::REMOVE_ENTITIES).varint(1).varint(id));
         }
-        self.broadcast(Packet::new(s2c::PLAYER_INFO_REMOVE).varint(1).uuid(p.profile.uuid));
+        self.broadcast_of(id, Packet::new(s2c::PLAYER_INFO_REMOVE).varint(1).uuid(p.profile.uuid));
+        self.plugins.hidden.forget(id);
         tracing::info!("{name} left");
         if let Event::Quit { message: Some(m), .. } = e {
             self.broadcast_message(m);
@@ -373,6 +378,7 @@ impl Server {
         self.teleport(id, pos, yaw, pitch);
         if from != dim {
             crate::progress::changed_dim(self, id, from, dim, left);
+            crate::plugins::hooks::change_world(self, id, from, left);
         }
     }
 
@@ -403,13 +409,16 @@ impl Server {
     }
 
     pub fn set_gamemode(&mut self, id: EntityId, mode: GameMode) {
+        if self.players.get(&id).is_some_and(|p| p.gamemode != mode) && !crate::plugins::hooks::gamemode(self, id, mode) {
+            return;
+        }
         let Some(p) = self.players.get_mut(&id) else { return };
         p.gamemode = mode;
         p.flying = mode == GameMode::Spectator || p.flying && p.may_fly();
         p.send(Packet::new(s2c::GAME_EVENT).u8(3).f32(mode as i32 as f32));
         p.send_abilities();
         let uuid = p.profile.uuid;
-        self.broadcast(Packet::new(s2c::PLAYER_INFO_UPDATE).u8(1 << 2).varint(1).uuid(uuid).varint(mode as i32));
+        self.broadcast_of(id, Packet::new(s2c::PLAYER_INFO_UPDATE).u8(1 << 2).varint(1).uuid(uuid).varint(mode as i32));
     }
 
     /// Keep-alives, block change acknowledgements, latency.
@@ -436,8 +445,13 @@ impl Server {
             self.kick(id, Text::translate("disconnect.timeout", []));
         }
         if self.tick % 100 == 0 && !self.players.is_empty() {
-            let list: Vec<_> = self.players.values().map(|p| (p.profile.uuid, p.ping)).collect();
-            self.broadcast(Packet::new(s2c::PLAYER_INFO_UPDATE).u8(1 << 4).list(list.into_iter(), |p, (u, l)| p.uuid(u).varint(l)));
+            let list: Vec<_> = self.players.values().map(|p| (p.body.id, p.profile.uuid, p.ping)).collect();
+            let of = |list: Vec<_>| Packet::new(s2c::PLAYER_INFO_UPDATE).u8(1 << 4).list(list.into_iter(), |p, (_, u, l)| p.uuid(u).varint(l));
+            if list.iter().any(|p| self.plugins.hidden.has(p.0)) {
+                self.players.values().for_each(|v| v.send(of(list.iter().copied().filter(|p| self.sees(v.body.id, p.0)).collect())));
+            } else {
+                self.broadcast(of(list));
+            }
         }
     }
     pub fn keep_alive_reply(&mut self, id: EntityId, key: i64) {
@@ -451,9 +465,10 @@ impl Server {
     }
 
     /// Player count and names for the server list.
-    fn update_status(&self) {
+    pub(crate) fn update_status(&self) {
         const SAMPLE: usize = 12;
-        self.net.online.store(self.players.len(), Ordering::Relaxed);
-        *self.net.sample.lock().unwrap() = self.players.values().take(SAMPLE).map(|p| (p.profile.name.clone(), p.profile.uuid)).collect();
+        let public = || self.players.values().filter(|p| !self.plugins.hidden.secret(p.body.id));
+        self.net.online.store(public().count(), Ordering::Relaxed);
+        *self.net.sample.lock().unwrap() = public().take(SAMPLE).map(|p| (p.profile.name.clone(), p.profile.uuid)).collect();
     }
 }

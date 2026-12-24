@@ -39,6 +39,7 @@ pub(crate) struct Variant {
     pub level: i32,
     pub permission: Option<String>,
     pub handler: CommandHandler,
+    pub suggest: Vec<(String, crate::command::Suggester)>,
 }
 pub(crate) struct Registered {
     pub variants: Vec<Variant>,
@@ -298,7 +299,13 @@ fn handle(plugin: &'static Plugin, call: Call, rest: &[u8]) -> Vec<u8> {
         Call::Start => run_all(|r| &mut r.start, "on_start"),
         Call::Stop => run_all(|r| &mut r.stop, "on_stop"),
         Call::Event(kind) => return dispatch(kind, rest),
-        Call::Command { id, player, args } => return encode(&run_command(id, player, args).map_err(|e| e.message().to_owned())),
+        Call::Command { id, player, args } => {
+            let done = with_command(id, |c| crate::command::run(c, player.map(player_of), args));
+            return encode(&done.unwrap_or_else(|| Err("this command is already running".into())).map_err(|e| e.message().to_owned()));
+        }
+        Call::Suggest { id, player, words } => {
+            return encode(&with_command(id, |c| crate::command::suggest(c, player.map(player_of), &words)).flatten());
+        }
         Call::Timer(id, again) => timer(id, again),
         Call::MenuClick { player, id, slot, button } => {
             let menu = rt(|r| r.menus.get(&player_of(player)).filter(|m| m.0 == id).map(|m| m.1.clone()));
@@ -433,17 +440,18 @@ pub(crate) fn run_event<E: Event>(input: &[u8]) -> Vec<u8> {
     if out == input { vec![] } else { out }
 }
 
-fn run_command(id: u32, player: Option<EntityRef>, args: Vec<String>) -> Result {
-    let mut cmd = rt(|r| r.commands.remove(&id)).ok_or("this command is already running")?;
+/// Takes a command out while its code runs.
+fn with_command<T>(id: u32, f: impl FnOnce(&mut Registered) -> T) -> Option<T> {
+    let mut cmd = rt(|r| r.commands.remove(&id))?;
     rt(|r| r.running = id);
-    let result = crate::command::run(&mut cmd, player.map(player_of), args);
+    let result = f(&mut cmd);
     rt(|r| {
         r.running = 0;
         if !r.removed.remove(&id) {
             r.commands.insert(id, cmd);
         }
     });
-    result
+    Some(result)
 }
 
 #[doc(hidden)]

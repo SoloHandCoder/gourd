@@ -352,7 +352,9 @@ fn buck(s: &mut Server, id: EntityId) {
     let Some(e) = s.entity_mut(id) else { return };
     let Some(rider) = e.body.passengers.first().copied() else { return };
     let Some(m) = e.mob_mut() else { return };
-    if random_range(0..100) < m.temper {
+    let tame = random_range(0..100) < m.temper && (!s.players.contains_key(&rider) || crate::plugins::hooks::tame(s, rider, id));
+    let Some(m) = s.mob_mut(id) else { return };
+    if tame {
         (m.tame, m.changed, m.persistent) = (true, true, true);
         let owner = s.players.get(&rider).map(|p| p.profile.uuid);
         if let Some(m) = s.mob_mut(id) {

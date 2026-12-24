@@ -294,6 +294,17 @@ impl Block {
     pub fn neighbors(&self) -> [Block; 6] {
         self.pos.neighbors().map(|p| self.world.block(p))
     }
+    /// What is inside, if it's a chest, barrel, furnace, hopper or another block that keeps items.
+    #[track_caller]
+    pub fn container(&self) -> Option<crate::Container> {
+        let c = crate::Container(gourd_plugin_types::ContainerRef::Block(self.world.0, self.pos));
+        c.exists().then_some(c)
+    }
+    /// The front of a sign, if it is one.
+    #[track_caller]
+    pub fn sign(&self) -> Option<crate::Sign> {
+        crate::Sign { block: *self, front: true }.if_there()
+    }
     /// The middle of the block.
     pub fn center(&self) -> Pos {
         self.pos.center()

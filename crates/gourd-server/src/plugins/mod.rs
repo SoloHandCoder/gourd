@@ -11,12 +11,14 @@
 //! - `instance.rs`: the sandbox
 //! - `compiled.rs`: keeps their machine code for the next start
 //! - `bridge.rs`: server events to plugin events and back
+//! - `hooks.rs`: the events that only plugins hear of
 //! - `api.rs`: answers what plugins ask for about the game
 //! - `io.rs`: answers everything else, also for workers: `files.rs`, `sockets.rs`, `ciphers.rs`
 //! - `workers.rs`: threads and messages
 //! - `connections.rs`: payload channels, players who come through a plugin, translators for other versions
 //! - `permits.rs`: what the owner allows a plugin
 //! - `ui.rs`: boss bars, sidebars, holograms, tab names
+//! - `hidden.rs`: players who are hidden from others
 //! - `store.rs`, `names.rs`, `text.rs`: saved data, name lookup, colour codes
 //! - `cli.rs`: `gourd new-plugin` and `gourd build-plugin`
 mod api;
@@ -26,6 +28,8 @@ pub mod cli;
 mod compiled;
 pub(crate) mod connections;
 mod files;
+pub(crate) mod hidden;
+pub mod hooks;
 mod instance;
 mod io;
 mod item;
@@ -43,8 +47,10 @@ use crate::events::Event;
 use crate::net::ConnId;
 use crate::server::Server;
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use gourd_data::State;
 use gourd_plugin_types::{self as types, Call, CommandSpec, EventKind, PluginInfo, decode, encode};
-use gourd_protocol::{Reader, Text};
+use gourd_protocol::{ItemStack, Reader, Text};
+use gourd_world::{BlockPos, Dim};
 use instance::{Instance, call_instance};
 pub use permits::Grant;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -95,8 +101,27 @@ pub struct Plugins {
     joining: HashMap<ConnId, connections::Joining>,
     /// For the damage or death event that is being handled.
     pub harm: Option<crate::events::Harm>,
+    /// For the block break event that is being handled.
+    pub breaking: Option<Breaking>,
+    pub hidden: hidden::Hidden,
+    /// Experience levels in the last tick, if a plugin wants to know.
+    levels: HashMap<EntityId, i32>,
+    /// The same for whom mobs attack.
+    targets: HashMap<EntityId, EntityId>,
     /// Players need a new command tree.
     commands_changed: bool,
+}
+
+/// A block somebody is about to break.
+#[derive(Clone, Debug)]
+pub struct Breaking {
+    pub player: EntityId,
+    pub dim: Dim,
+    pub pos: BlockPos,
+    pub state: State,
+    /// Rolled as soon as a plugin asks, so that it sees what will really drop.
+    pub drops: Option<Vec<ItemStack>>,
+    pub xp: Option<i32>,
 }
 
 struct Slot {
@@ -303,6 +328,23 @@ pub fn fire(s: &mut Server, e: &mut Event) {
     }
 }
 
+/// The same for the events in `hooks.rs`.
+fn send<E: bridge::Wire>(s: &mut Server, mut e: E) -> E {
+    for id in s.plugins.listeners.get(E::KIND as usize).cloned().unwrap_or_default() {
+        let mut input = encode(&Call::Event(E::KIND as u8));
+        input.extend(encode(&e));
+        match call_and_drain(s, id, &input) {
+            Ok(out) if !out.is_empty() => e = bridge::get(&out).unwrap_or(e),
+            Err(CallError::Busy) => queue(s, id, input, None),
+            _ => {}
+        }
+        if e.cancelled() {
+            break;
+        }
+    }
+    e
+}
+
 /// Lets plugins refuse a click before the inventory code sees it.
 pub fn allow_click(s: &mut Server, player: EntityId, mut r: Reader) -> Result<bool> {
     if s.plugins.listeners.get(EventKind::InventoryClick as usize).is_none_or(Vec::is_empty) {
@@ -390,6 +432,21 @@ fn unregister_command(s: &mut Server, plugin: PluginId, name: &str) {
         }
         s.plugins.commands_changed = true;
     }
+}
+/// From now on the plugin is asked what the arguments of its command could be.
+fn watch_suggestions(s: &mut Server, plugin: PluginId, id: u32, name: &str) -> Result<(), String> {
+    if !s.plugins.slot(plugin).is_some_and(|p| p.commands.iter().any(|c| c == name)) {
+        return Err(format!("/{name} isn't a command of this plugin"));
+    }
+    let asker = move |s: &mut Server, player: EntityId, words: Vec<String>| {
+        let words = words.iter().map(|w| text::clean(w)).collect();
+        let input = encode(&Call::Suggest { id, player: api::entity_ref(s, player), words });
+        // a busy plugin may miss this, the player just types on
+        call_and_drain(s, plugin, &input).ok().and_then(|out| decode::<Option<Vec<String>>>(&out).ok()?)
+    };
+    s.commands.ask(name, Arc::new(asker));
+    s.plugins.commands_changed = true;
+    Ok(())
 }
 fn show_error(s: &mut Server, src: Source, out: &[u8]) {
     if let Ok(Err(e)) = decode::<Result<(), String>>(out) {
@@ -655,6 +712,7 @@ fn teardown(s: &mut Server, id: PluginId) {
     s.plugins.due.retain(|d| d.1 != id);
     s.plugins.refresh_listeners();
     ui::teardown(s, id);
+    hidden::teardown(s, id);
 }
 
 pub fn unload_all(s: &mut Server) {
@@ -684,6 +742,8 @@ pub fn tick(s: &mut Server) {
     waiting.into_iter().for_each(|id| drain(s, id));
     let ids: Vec<PluginId> = s.plugins.list.iter().map(|p| p.id).collect();
     ids.into_iter().for_each(|id| read_inbox(s, id));
+    hooks::levels(s);
+    hooks::targets(s);
     fire(s, &mut Event::Tick);
     ui::tick(s);
     if std::mem::take(&mut s.plugins.commands_changed) {

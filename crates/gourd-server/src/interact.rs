@@ -79,6 +79,10 @@ impl Server {
             9 => crate::combat::stab(self, id),
             8 => {
                 p.vitals.using = None;
+                if !crate::plugins::hooks::swap_hands(self, id) {
+                    return self.send_inventory(id);
+                }
+                let Some(p) = self.players.get_mut(&id) else { return };
                 let (a, b) = (p.inventory.hand_slot(0), p.inventory.hand_slot(1));
                 p.inventory.slots.swap(a, b);
                 self.send_inventory(id);
@@ -117,7 +121,10 @@ impl Server {
             return false;
         }
         let mut e = Event::BlockBreak { player: id, pos, state, cancelled: false };
+        let breaking = crate::plugins::Breaking { player: id, dim, pos, state, drops: None, xp: None };
+        let outer = self.plugins.breaking.replace(breaking);
         self.fire(&mut e);
+        let breaking = std::mem::replace(&mut self.plugins.breaking, outer);
         // a plugin may have changed the block; the old one must not drop anything then
         if matches!(e, Event::BlockBreak { cancelled: true, .. }) || !self.players.contains_key(&id) || self.block(dim, pos) != state {
             self.resend(id, pos);
@@ -132,7 +139,7 @@ impl Server {
             crate::containers::creative_break(self, dim, pos, state);
         }
         let state = crate::devices::crack(self, id, dim, pos, state);
-        crate::loot::block_broken(self, id, dim, pos, state);
+        crate::loot::block_broken(self, id, dim, pos, state, breaking.map_or((None, None), |b| (b.drops, b.xp)));
         // in creative mode the other half of a door or bed must not drop anything
         let half = shape::other_half(state).map(|f| offset(pos, f)).filter(|q| shape::same_block(self.block(dim, *q), state));
         if let Some(q) = half.filter(|_| self.players.get(&id).is_some_and(|p| p.creative())) {
@@ -261,7 +268,7 @@ impl Server {
     /// `height` is where the target was clicked, above its feet.
     pub fn interact_entity(&mut self, id: EntityId, target: EntityId, hand: i32, height: f64) {
         let (Some(p), Some(t)) = (self.players.get(&id), self.body(target)) else { return };
-        if t.dim != p.body.dim || !crate::combat::in_reach(p, &crate::physics::body_box(t)) {
+        if t.dim != p.body.dim || !self.sees(id, target) || !crate::combat::in_reach(p, &crate::physics::body_box(t)) {
             return;
         }
         let held = p.inventory.slots[p.inventory.hand_slot(hand)].clone();

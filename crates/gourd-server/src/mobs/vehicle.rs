@@ -4,8 +4,10 @@ use super::ai::{forward, yaw_to};
 use super::senses::Snap;
 use crate::entity::{Body, EntityId, Kind, Vec3, distance};
 use crate::physics::{self, Travel, body_box};
+use crate::plugins::hooks;
 use crate::server::Server;
 use crate::stats::attribute;
+use crate::survival::Cause;
 use crate::world::World;
 use gourd_data::{Aabb, State, attribute as attr, block_in_tag, block_of, entity as e, flag, id_of, info, item, metadata as md, prop, state};
 use gourd_protocol::{ItemStack, Nbt, Packet};
@@ -61,6 +63,10 @@ pub fn mount(s: &mut Server, rider: EntityId, vehicle: EntityId) -> bool {
     if v.passengers.len() >= room {
         return false;
     }
+    if !hooks::mount(s, rider, vehicle) || s.body(rider).is_none_or(|b| b.vehicle.is_some() || b.dim != dim) {
+        return false;
+    }
+    let Some(v) = s.body_mut(vehicle).filter(|v| v.passengers.len() < room) else { return false };
     let first_player = v.passengers.first().copied();
     let at = if front && first_player.is_none_or(|p| !s.players.contains_key(&p)) { 0 } else { usize::MAX };
     let Some(v) = s.body_mut(vehicle) else { return false };
@@ -113,6 +119,12 @@ pub fn restore(s: &mut Server, rider: EntityId) {
 
 /// Takes someone off whatever they ride and puts them next to it.
 pub fn dismount(s: &mut Server, rider: EntityId) {
+    if let Some(v) = s.body(rider).and_then(|b| b.vehicle) {
+        hooks::dismount(s, rider, v);
+    }
+    get_off(s, rider);
+}
+fn get_off(s: &mut Server, rider: EntityId) {
     let Some(b) = s.body_mut(rider) else { return };
     let Some(vehicle) = b.vehicle else { return };
     let (mut to, half, height) = (b.pos, b.ty().width / 2.0, b.ty().height);
@@ -151,7 +163,9 @@ pub fn move_vehicle(s: &mut Server, player: EntityId, pos: Vec3, yaw: f32, pitch
         };
     let sane = pos.iter().all(|c| c.is_finite() && c.abs() < 3.2E7) && yaw.is_finite() && pitch.is_finite();
     let id = b.id;
-    if !steers || !sane || !crate::guard::vehicle_moves(s, player, id, pos) {
+    let from = b.pos;
+    let may = steers && sane && crate::guard::vehicle_moves(s, player, id, pos);
+    if !may || from != pos && !hooks::ride_move(s, player, id, from, pos) {
         let (Some(p), Some(b)) = (s.players.get(&player), s.body(id)) else { return };
         let k = Packet::new(gourd_data::packet::play_s2c::MOVE_VEHICLE);
         return p.send(b.pos.into_iter().fold(k, Packet::f64).f32(b.yaw).f32(b.pitch));
@@ -192,7 +206,10 @@ pub fn attack(s: &mut Server, player: EntityId, target: EntityId) -> bool {
     let Some(entity) = s.entity(target).filter(|e| matches!(e.kind, Kind::Vehicle(_))) else { return false };
     if may && entity.body.dim == dim && distance(eye, entity.body.pos) <= 7.0 {
         s.players.get_mut(&player).unwrap().vitals.swing = 0;
-        hurt(s, target, damage, creative);
+        let cause = Cause::by(gourd_data::damage_type::PLAYER_ATTACK, player);
+        if let Some(damage) = crate::survival::ask_damage(s, target, damage, cause).filter(|d| *d > 0.0) {
+            hurt(s, target, damage, creative);
+        }
     }
     true
 }
@@ -240,8 +257,16 @@ pub fn tick(s: &mut Server) {
     // riders that want to get off, or whose vehicle is gone
     let off = s.players.values().filter(|p| p.body.vehicle.is_some_and(|v| p.sneaking || p.dead || s.body(v).is_none_or(|v| v.dim != p.body.dim)));
     for id in off.map(|p| p.body.id).collect::<Vec<_>>() {
-        dismount(s, id);
+        // those who only want to can be refused
+        let wants = |p: &&crate::player::Player| !p.dead && p.body.vehicle.and_then(|v| s.body(v)).is_some_and(|v| v.dim == p.body.dim);
+        match s.players.get(&id).filter(wants).and_then(|p| p.body.vehicle) {
+            Some(v) if hooks::dismount(s, id, v) => get_off(s, id),
+            Some(_) => {}
+            None => dismount(s, id),
+        }
     }
+    let watched = hooks::hears(s, gourd_plugin_types::EventKind::RideMove);
+    let mut rolled = vec![];
     let mut boarding = vec![];
     for i in 0..s.worlds.len() {
         let w = &mut s.worlds[i];
@@ -260,7 +285,11 @@ pub fn tick(s: &mut Server) {
                 match is_boat(b.kind) {
                     true if driver.is_some() => {} // moved by the client
                     true => drift(w, b),
-                    false => roll(w, b, driver.filter(|p| p.input & 1 != 0).map(|p| forward(p.body.yaw))),
+                    false => {
+                        let from = b.pos;
+                        roll(w, b, driver.filter(|p| p.input & 1 != 0).map(|p| forward(p.body.yaw)));
+                        rolled.extend(driver.filter(|_| watched && from != b.pos).map(|p| (p.body.id, id, from, b.pos)));
+                    }
                 }
             }
             // animals and monsters that touch it get in
@@ -277,6 +306,13 @@ pub fn tick(s: &mut Server) {
             w.entities.insert(id, entity);
         }
         seat_passengers(s, i);
+    }
+    for (rider, cart, from, to) in rolled {
+        if !hooks::ride_move(s, rider, cart, from, to)
+            && let Some(b) = s.body_mut(cart)
+        {
+            (b.pos, b.vel) = (from, [0.0; 3]);
+        }
     }
     for (rider, vehicle) in boarding {
         mount(s, rider, vehicle);

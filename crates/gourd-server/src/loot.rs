@@ -11,23 +11,32 @@ use gourd_world::{BlockPos, Dim};
 use rand::Rng;
 use serde_json::Value;
 
-/// Drops for a block a player broke; called while the block is still there.
-pub fn block_broken(s: &mut Server, player: EntityId, dim: Dim, pos: BlockPos, state: State) {
+/// Drops for a block a player broke; called while the block is still there. `decided` is what a plugin knows about them already.
+pub fn block_broken(s: &mut Server, player: EntityId, dim: Dim, pos: BlockPos, state: State, decided: (Option<Vec<ItemStack>>, Option<i32>)) {
     let Some(p) = s.players.get(&player) else { return };
     let tool = p.inventory.held().clone();
-    if p.creative() || !can_harvest(&tool, state) {
-        return;
+    if !p.creative() && can_harvest(&tool, state) {
+        crate::progress::harvested(s, player, pos, state, &tool);
     }
-    let luck = crate::effects::luck(&p.body);
-    crate::progress::harvested(s, player, pos, state, &tool);
-    if !s.rules.block_drops {
-        return;
+    let drops = decided.0.unwrap_or_else(|| player_drops(s, player, dim, pos, state));
+    let points = decided.1.unwrap_or_else(|| player_xp(s, player, state));
+    for i in drops {
+        s.pop_item(dim, pos, i);
     }
-    drop_with(s, dim, pos, state, Context { tool: Some(&tool), block: state, luck, ..Default::default() });
-    if enchant(&tool, enchantment::SILK_TOUCH) == 0 {
-        let points = ore_xp(state);
-        crate::xp::spawn(s, dim, crate::blocks::center(pos), points);
-    }
+    crate::xp::spawn(s, dim, crate::blocks::center(pos), points);
+}
+/// What a block gives a player with the tool in their hand.
+pub fn player_drops(s: &mut Server, player: EntityId, dim: Dim, pos: BlockPos, state: State) -> Vec<ItemStack> {
+    let Some(p) = s.players.get(&player).filter(|p| harvests(s, p, state)) else { return vec![] };
+    let (tool, luck) = (p.inventory.held().clone(), crate::effects::luck(&p.body));
+    roll_block(s, dim, pos, state, Context { tool: Some(&tool), block: state, luck, ..Default::default() })
+}
+pub fn player_xp(s: &Server, player: EntityId, state: State) -> i32 {
+    let gives = s.players.get(&player).is_some_and(|p| harvests(s, p, state) && enchant(p.inventory.held(), enchantment::SILK_TOUCH) == 0);
+    if gives { ore_xp(state) } else { 0 }
+}
+fn harvests(s: &Server, p: &crate::player::Player, state: State) -> bool {
+    s.rules.block_drops && !p.creative() && can_harvest(p.inventory.held(), state)
 }
 fn ore_xp(state: State) -> i32 {
     let range = match block_of(state).name {
@@ -123,17 +132,18 @@ pub fn exists(s: &Server, table: &str) -> bool {
 /// Drops a block's loot without a player (explosions, water, lost support).
 pub fn drop_block(s: &mut Server, dim: Dim, pos: BlockPos, state: State) {
     if s.rules.block_drops {
-        drop_with(s, dim, pos, state, Context { block: state, ..Default::default() });
-    }
-}
-fn drop_with(s: &mut Server, dim: Dim, pos: BlockPos, state: State, ctx: Context) {
-    let table = block_of(state).loot;
-    if !table.is_empty() {
-        let data = crate::devices::entity(s, dim, pos).cloned();
-        for i in roll(table, Context { data: data.as_ref(), ..ctx }) {
+        for i in roll_block(s, dim, pos, state, Context { block: state, ..Default::default() }) {
             s.pop_item(dim, pos, i);
         }
     }
+}
+fn roll_block(s: &mut Server, dim: Dim, pos: BlockPos, state: State, ctx: Context) -> Vec<ItemStack> {
+    let table = block_of(state).loot;
+    if table.is_empty() {
+        return vec![];
+    }
+    let data = crate::devices::entity(s, dim, pos).cloned();
+    roll(table, Context { data: data.as_ref(), ..ctx })
 }
 
 /// Conditions and modifiers are written as one object or a list.

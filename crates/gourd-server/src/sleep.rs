@@ -66,7 +66,7 @@ pub fn use_bed(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos) -> bool {
             actionbar(s, id, "block.minecraft.bed.no_sleep");
         } else if !creative && monsters_near(s, dim, head) {
             actionbar(s, id, "block.minecraft.bed.not_safe");
-        } else {
+        } else if crate::plugins::hooks::enter_bed(s, id, dim, head) && s.block(dim, head) == state {
             lie_down(s, id, dim, head, state);
         }
     }
@@ -121,6 +121,7 @@ pub fn wake(s: &mut Server, id: EntityId) {
     let to = stand_up(s, dim, bed).unwrap_or([bed.0 as f64 + 0.5, bed.1 as f64 + 1.0, bed.2 as f64 + 0.5]);
     s.send_watchers(id, Packet::new(s2c::ANIMATE).varint(id).u8(0), true);
     s.move_entity(id, to);
+    crate::plugins::hooks::leave_bed(s, id);
 }
 
 /// Where a player with this spawn point appears, `None` if the bed is gone or there is no space.

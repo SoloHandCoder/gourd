@@ -378,10 +378,13 @@ fn go(s: &mut Server, id: EntityId, way: &Way) {
         }
     }
     b.portal.last = None;
+    let (yaw, pitch) = (b.yaw, b.pitch);
     if s.players.contains_key(&id) {
-        s.change_dim(id, way.dim, way.pos);
-        if way.sound {
-            s.players[&id].send(Packet::new(s2c::LEVEL_EVENT).i32(1032).pos((0, 0, 0)).i32(0).bool(false));
+        if !crate::plugins::hooks::send_to(s, id, (way.dim, way.pos, yaw, pitch)) {
+            // not again before they left the portal
+            s.players.get_mut(&id).into_iter().for_each(|p| p.body.portal.stay());
+        } else if let Some(p) = s.players.get(&id).filter(|_| way.sound) {
+            p.send(Packet::new(s2c::LEVEL_EVENT).i32(1032).pos((0, 0, 0)).i32(0).bool(false));
         }
     } else {
         s.move_across(id, way.dim, way.pos);

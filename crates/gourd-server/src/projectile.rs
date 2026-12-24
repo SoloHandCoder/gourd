@@ -103,7 +103,14 @@ pub fn spawn(s: &mut Server, kind: u16, dim: Dim, pos: Vec3, vel: Vec3, mut p: P
     }
     dress(&mut b, &p);
     crate::devices::vibration::emit(s, dim, gourd_data::game_event::PROJECTILE_SHOOT, pos, p.owner);
-    s.spawn(b, Kind::Projectile(Box::new(p)))
+    let owner = p.owner;
+    let id = s.spawn(b, Kind::Projectile(Box::new(p)));
+    if !crate::plugins::hooks::shoot(s, id, owner)
+        && let Some(e) = s.entity_mut(id)
+    {
+        e.removed = true;
+    }
+    id
 }
 impl Projectile {
     /// Something lying around that a player may still want back?
@@ -641,10 +648,9 @@ fn burst(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile, pos: Vec3) -> b
         entity::ENDER_PEARL => {
             if let Some(o) = p.owner.filter(|o| s.players.get(o).is_some_and(|o| !o.dead && !o.credits)) {
                 crate::sleep::wake(s, o);
-                if s.players[&o].body.dim == dim {
-                    s.move_entity(o, pos);
-                } else {
-                    s.change_dim(o, dim, pos);
+                let Some((yaw, pitch)) = s.players.get(&o).map(|p| (p.body.yaw, p.body.pitch)) else { return false };
+                if !crate::plugins::hooks::send_to(s, o, (dim, pos, yaw, pitch)) {
+                    return false;
                 }
                 hurt(s, o, 5.0, Cause::new(damage_type::ENDER_PEARL));
                 s.sound(dim, pos, sound::ENTITY_PLAYER_TELEPORT, 7, 1.0, 1.0, None);
@@ -723,7 +729,7 @@ fn collect(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile) -> bool {
         s.send_inventory(q);
         crate::progress::award(s, q, crate::progress::Stat::new(crate::progress::Kind::PickedUp, p.item.id), 1);
     }
-    s.broadcast_near(dim, pos, 64.0, Packet::new(s2c::TAKE_ITEM_ENTITY).varint(id).varint(q).varint(1), None);
+    s.broadcast_near_of(q, dim, pos, 64.0, Packet::new(s2c::TAKE_ITEM_ENTITY).varint(id).varint(q).varint(1), None);
     true
 }
 /// Loyalty: flies back to its owner. False if there is nobody to return to.
@@ -822,7 +828,8 @@ pub fn use_fishing_rod(s: &mut Server, id: EntityId, hand: i32) {
     let vel = [flat[0] * scale * r(), up * scale * r(), flat[1] * scale * r()];
     let rod = s.players[&id].inventory.slots[s.players[&id].inventory.hand_slot(hand)].clone();
     let hook = spawn(s, entity::FISHING_BOBBER, dim, pos, vel, Projectile { owner: Some(id), weapon: rod, ..Default::default() });
-    s.players.get_mut(&id).unwrap().vitals.fishing = Some(hook);
+    let Some(p) = s.players.get_mut(&id) else { return };
+    p.vitals.fishing = Some(hook);
     crate::progress::used(s, id, item::FISHING_ROD);
     play_near(s, id, sound::ENTITY_FISHING_BOBBER_THROW, 0.5);
 }
@@ -853,6 +860,10 @@ fn reel(s: &mut Server, id: EntityId, hook: EntityId) -> i32 {
         let luck = effects::luck(&s.players[&id].body) + enchant(&rod, enchantment::LUCK_OF_THE_SEA) as f32;
         let mut caught = crate::loot::roll("gameplay/fishing", crate::loot::Context { tool: Some(&rod), luck, ..Default::default() });
         crate::maps::explore(s, dim, block_pos(from), &mut caught);
+        caught.retain(|i| crate::plugins::hooks::fish(s, id, i));
+        if !s.players.contains_key(&id) {
+            return 1;
+        }
         crate::progress::fished(s, id, &rod, None, &caught, true);
         for i in caught {
             let lift = distance(to, [0.0; 3]).sqrt() * 0.08;

@@ -454,7 +454,7 @@ pub fn item_on_block(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: Block
             let lightable = tagged!(st, "campfires") || tagged!(st, "candles") || tagged!(st, "candle_cakes");
             if lightable && !prop_on(st, "lit") && !prop_on(st, "waterlogged") {
                 s.set_block(dim, p, set_bool(st, "lit", true));
-            } else if !fire::ignite(s, dim, offset(p, face)) {
+            } else if !fire::ignite(s, dim, offset(p, face), Some(id)) {
                 return false;
             }
             if held.id == item::FIRE_CHARGE {
@@ -654,6 +654,11 @@ fn fill_bucket(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos) -
     } else {
         return false;
     };
+    if !crate::plugins::hooks::bucket(s, id, dim, p, &ItemStack::new(item::BUCKET, 1), true) || s.block(dim, p) != st {
+        s.resend(id, p);
+        s.send_inventory(id);
+        return false;
+    }
     s.set_block(dim, p, left);
     s.block_sound(dim, p, sound, 1.0, 1.0, Some(id));
     let full = ItemStack::new(full, 1);
@@ -683,6 +688,11 @@ fn pour(s: &mut Server, id: EntityId, hand: i32, dim: Dim, clicked: BlockPos, fa
     let st = w.get(p);
     if !w.in_height(p.1) || !w.loaded(p) || !fits(st) && family(st) != Family::Liquid {
         s.resend(id, p);
+        return false;
+    }
+    if !crate::plugins::hooks::bucket(s, id, dim, p, held, false) || s.block(dim, p) != st {
+        s.resend(id, p);
+        s.send_inventory(id);
         return false;
     }
     if !lava && s.evaporates(dim) {

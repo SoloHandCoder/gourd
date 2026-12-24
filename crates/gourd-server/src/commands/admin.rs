@@ -283,7 +283,12 @@ fn help(c: &mut Ctx) -> Outcome {
 
 fn list(c: &mut Ctx) -> Outcome {
     let uuids = c.has("uuids");
-    let mut all: Vec<(&str, uuid::Uuid)> = c.s.players.values().map(|p| (p.profile.name.as_str(), p.profile.uuid)).collect();
+    let mut all: Vec<(&str, uuid::Uuid)> =
+        c.s.players
+            .values()
+            .filter(|p| !matches!(c.src, Source::Player(v) if !c.s.sees(v, p.body.id)))
+            .map(|p| (p.profile.name.as_str(), p.profile.uuid))
+            .collect();
     all.sort();
     let n = all.len();
     let names = join(all.into_iter().map(|(n, u)| if uuids { tr!("commands.list.nameAndId", n, u.to_string()) } else { n.into() }));

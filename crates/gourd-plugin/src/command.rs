@@ -11,7 +11,10 @@ pub struct Command {
     pub(crate) permission: Option<String>,
     pub(crate) aliases: Vec<String>,
     pub(crate) handler: crate::rt::CommandHandler,
+    pub(crate) suggest: Vec<(String, Suggester)>,
 }
+/// Tells what an argument could be.
+pub(crate) type Suggester = Box<dyn FnMut(&mut Ctx) -> Vec<String>>;
 /// Makes a command while the plugin runs, not only in `main`. It exists after [`Command::add`], and players see it at once.
 /// The pattern is the same as in [`Setup::command`](crate::Setup::command).
 /// ```no_run
@@ -22,7 +25,7 @@ pub struct Command {
 /// # Ok(()) }
 /// ```
 pub fn new_command<R: Outcome>(pattern: &str, f: impl FnMut(&mut Ctx) -> R + 'static) -> Command {
-    Command { pattern: pattern.into(), description: String::new(), level: 0, permission: None, aliases: vec![], handler: boxed(f) }
+    Command { pattern: pattern.into(), description: String::new(), level: 0, permission: None, aliases: vec![], handler: boxed(f), suggest: vec![] }
 }
 /// Adds several commands at once. Those that begin with the same word become one command with subcommands.
 pub fn add_commands(commands: Vec<Command>) -> Result<Vec<CommandHandle>> {
@@ -56,6 +59,22 @@ impl Command {
     pub fn add(&mut self) -> Result<CommandHandle> {
         let c = std::mem::replace(self, new_command("", |_| ()));
         add_commands(vec![c])?.pop().ok_or_else(|| "this command was added already".into())
+    }
+    /// What Tab offers for an argument, asked again whenever the player types. Texts that don't fit what is typed already are
+    /// left out for you. `ctx` knows the arguments before this one.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(server: &mut Setup) {
+    /// server.command("warp <name>", |ctx| ctx.reply(ctx.text("name"))).suggest("name", |_| ["spawn", "shop", "arena"]);
+    /// // only own homes
+    /// server.command("home <name>", |ctx| ctx.reply("&aWelcome home!")).suggest("name", |ctx| {
+    ///     ctx.player().ok().and_then(|p| p.load::<Vec<String>>("homes")).unwrap_or_default()
+    /// });
+    /// # }
+    /// ```
+    pub fn suggest<T: Display, L: IntoIterator<Item = T>>(&mut self, argument: &str, mut f: impl FnMut(&mut Ctx) -> L + 'static) -> &mut Self {
+        self.suggest.push((argument.into(), Box::new(move |c| f(c).into_iter().map(|t| t.to_string()).collect())));
+        self
     }
     /// Shown in `/help`.
     pub fn description(&mut self, text: impl Display) -> &mut Self {
@@ -272,8 +291,12 @@ fn try_register(commands: Vec<Command>) -> Result<Vec<Result<CommandHandle, Stri
     let mut aliases: Vec<(String, String)> = vec![];
     for c in commands {
         let (name, literals, args) = parse(&c.pattern).map_err(|e| format!("command \"{}\": {}", c.pattern, e.message()))?;
+        if let Some((unknown, _)) = c.suggest.iter().find(|s| !args.iter().any(|a| a.name == s.0)) {
+            return Err(format!("command \"{}\": there is no argument `{unknown}` to suggest something for", c.pattern).into());
+        }
         aliases.extend(c.aliases.into_iter().map(|a| (name.clone(), a)));
-        let v = Variant { pattern: c.pattern, literals, args, level: c.level, permission: c.permission.clone(), handler: c.handler };
+        let v =
+            Variant { pattern: c.pattern, literals, args, level: c.level, permission: c.permission.clone(), handler: c.handler, suggest: c.suggest };
         match roots.iter_mut().find(|r| r.0.name == name) {
             Some((spec, list)) => {
                 // the server checks the least strict rule, `run` the exact one
@@ -292,8 +315,12 @@ fn try_register(commands: Vec<Command>) -> Result<Vec<Result<CommandHandle, Stri
     let add = |(mut spec, variants): (CommandSpec, Vec<Variant>)| {
         let grouped = variants.len() > 1;
         spec.args = merge(&variants);
+        let suggests = variants.iter().any(|v| !v.suggest.is_empty());
         let handle = CommandHandle { id: new_id(), name: spec.name.clone() };
         request::<()>(&Request::RegisterCommand(handle.id, spec))?;
+        if suggests {
+            act(Request::WatchSuggestions(handle.id, handle.name.clone()));
+        }
         rt(|r| r.commands.insert(handle.id, Registered { variants, grouped }));
         for (_, alias) in aliases.iter().filter(|a| a.0 == handle.name) {
             // the command itself is more important
@@ -350,9 +377,7 @@ pub(crate) fn run(cmd: &mut Registered, player: Option<Player>, mut args: Vec<St
         return Err(format!("Usage: {}", usage.join(" or ")).into());
     };
     // subcommands can have stricter rules than the server checked for the whole command
-    if let Some(p) = player
-        && (v.level > 0 && p.op_level() < v.level || v.permission.as_ref().is_some_and(|needed| !p.has_permission(needed)))
-    {
+    if !v.allows(player) {
         return Err("You don't have permission to do that".into());
     }
     let mut rest = args.split_off(v.literals.len());
@@ -376,6 +401,50 @@ pub(crate) fn run(cmd: &mut Registered, player: Option<Player>, mut args: Vec<St
     (v.handler)(&mut Ctx { player, specs: v.args.clone(), values })
 }
 
+impl Variant {
+    fn allows(&self, player: Option<Player>) -> bool {
+        player
+            .is_none_or(|p| (self.level == 0 || p.op_level() >= self.level) && self.permission.as_ref().is_none_or(|needed| p.has_permission(needed)))
+    }
+}
+/// What the last of these words could become. `None` leaves it to the server.
+pub(crate) fn suggest(cmd: &mut Registered, player: Option<Player>, words: &[String]) -> Option<Vec<String>> {
+    let at = words.len().checked_sub(1)?;
+    let (mut out, mut own, mut unsure) = (vec![], false, false);
+    for v in &mut cmd.variants {
+        let fixed = v.literals.len();
+        if !words[..at].iter().zip(&v.literals).all(|(w, l)| w == l) || !v.allows(player) {
+            continue;
+        }
+        if at < fixed {
+            out.push(v.literals[at].clone());
+            continue;
+        }
+        let i = match v.args.last() {
+            Some(a) if a.kind == ArgKind::Text => (at - fixed).min(v.args.len() - 1),
+            _ => at - fixed,
+        };
+        let Some(arg) = v.args.get(i) else { continue };
+        if let Some((_, f)) = v.suggest.iter_mut().find(|s| s.0 == arg.name) {
+            let mut values: Vec<Option<String>> = words[fixed..fixed + i].iter().cloned().map(Some).collect();
+            values.push(Some(words[fixed + i..].join(" ")));
+            values.resize(v.args.len(), None);
+            out.extend(f(&mut Ctx { player, specs: v.args.clone(), values }));
+            own = true;
+        } else {
+            match &arg.kind {
+                ArgKind::Choice(c) => out.extend(c.iter().cloned()),
+                ArgKind::Bool => out.extend(["true".into(), "false".into()]),
+                ArgKind::Player => out.extend(crate::players().iter().filter(|p| player.is_none_or(|me| me.can_see(*p))).map(Player::name)),
+                _ => unsure = true,
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    (own || !unsure).then_some(out)
+}
+
 pub(crate) fn boxed<R: Outcome>(mut f: impl FnMut(&mut Ctx) -> R + 'static) -> crate::rt::CommandHandler {
     Box::new(move |c| f(c).into_result())
 }
@@ -388,7 +457,7 @@ mod tests {
         let (_, literals, args) = parse(p).unwrap();
         let name = p.to_owned();
         let handler = move |c: &mut Ctx| -> Result { Err(format!("{name}: {:?}", c.values).into()) };
-        Variant { pattern: p.into(), literals, args, level: 0, permission: None, handler: boxed(handler) }
+        Variant { pattern: p.into(), literals, args, level: 0, permission: None, handler: boxed(handler), suggest: vec![] }
     }
     fn call(cmd: &mut Registered, args: &[&str]) -> String {
         run(cmd, None, args.iter().map(|a| a.to_string()).collect()).unwrap_err().message().to_owned()
@@ -404,6 +473,23 @@ mod tests {
         assert!(args[3].optional);
         for bad in ["", "Bad", "a <b", "a <x:foo>", "a [x] <y>", "a <x:text> <y>", "a <x> word"] {
             assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn suggestions() {
+        let mut c = Registered { variants: ["w go <name> [how:fast|slow]", "w list", "w say <what:text>"].map(variant).into(), grouped: true };
+        let mut ask = |words: &[&str]| suggest(&mut c, None, &words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        assert_eq!(ask(&["go", ""]), None, "nothing of our own");
+        c.variants[0].suggest.push(("name".into(), Box::new(|c| vec![format!("{}!", c.text("name")), "b".into()])));
+        c.variants[2].suggest.push(("what".into(), Box::new(|c| vec![c.text("what")])));
+        let mut ask = |words: &[&str]| suggest(&mut c, None, &words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        assert_eq!(ask(&["go", "x"]).unwrap(), ["b", "x!"]);
+        assert_eq!(ask(&["say", "one", "two", "t"]).unwrap(), ["one two t"]);
+        assert_eq!(ask(&["go", "x", "f"]).unwrap(), ["fast", "slow"]);
+        assert_eq!(ask(&[""]).unwrap(), ["go", "list", "say"]);
+        assert_eq!(ask(&[]), None);
+        for odd in [&["list", "", "", ""][..], &["nope", "x"]] {
+            assert_eq!(ask(odd).unwrap(), Vec::<String>::new());
         }
     }
     #[test]

@@ -3,6 +3,7 @@ use super::family::{Family, family};
 use super::shape::*;
 use super::{center, usage};
 use crate::entity::EntityId;
+use crate::plugins::hooks::SignLine;
 use crate::server::Server;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{State, block_entity, item, prop, prop_int, sound};
@@ -80,11 +81,6 @@ pub fn update(s: &mut Server, id: EntityId, p: BlockPos, lines: [&str; 4], front
     if !near {
         return;
     }
-    let Some(e) = entity(s, dim, p) else { return };
-    if e.nbt.i64("is_waxed").unwrap_or(0) != 0 {
-        return;
-    }
-    let mut text = e.nbt.get(side(front)).cloned().unwrap_or_else(blank);
     let clean = |l: &str| {
         let mut out = String::new();
         let mut chars = l.chars();
@@ -96,10 +92,54 @@ pub fn update(s: &mut Server, id: EntityId, p: BlockPos, lines: [&str; 4], front
                 out.push(c);
             }
         }
-        Nbt::from(out)
+        out
     };
-    text.set("messages", lines.map(clean).to_vec());
-    e.nbt.set(side(front), text);
+    let waxed = |e: &BlockEntity| e.nbt.i64("is_waxed").unwrap_or(0) != 0;
+    if entity(s, dim, p).is_none_or(|e| waxed(e)) {
+        return;
+    }
+    let lines = crate::plugins::hooks::sign_edit(s, id, dim, p, front, &lines.map(clean));
+    // the sign shows the writer what they typed until it hears something else
+    let Some(e) = entity(s, dim, p).filter(|e| !waxed(e)) else { return };
+    if let Some(lines) = lines {
+        let mut text = e.nbt.get(side(front)).cloned().unwrap_or_else(blank);
+        let line = |l| match l {
+            SignLine::Typed(t) => Nbt::from(t),
+            SignLine::Styled(t) => t.to_nbt(),
+        };
+        text.set("messages", lines.map(line).to_vec());
+        e.nbt.set(side(front), text);
+    }
+}
+
+/// What one side says: lines, colour, glowing.
+pub struct Writing {
+    pub lines: Vec<Nbt>,
+    pub color: String,
+    pub glowing: bool,
+    pub waxed: bool,
+}
+pub fn read(s: &Server, dim: Dim, p: BlockPos, front: bool) -> Option<Writing> {
+    if !is_sign(s.block(dim, p)) {
+        return None;
+    }
+    let nbt = s.world(dim).chunk_at(p).and_then(|c| c.block_entities.get(&p)).map(|b| &b.nbt);
+    let text = nbt.and_then(|n| n.get(side(front)));
+    let mut lines = text.and_then(|t| t.get("messages")).map_or(vec![], |m| m.as_list().to_vec());
+    lines.resize_with(4, || Nbt::from(String::new()));
+    Some(Writing {
+        lines,
+        color: text.and_then(|t| t.str("color")).unwrap_or("black").to_owned(),
+        glowing: text.and_then(|t| t.i64("has_glowing_text")).unwrap_or(0) != 0,
+        waxed: nbt.and_then(|n| n.i64("is_waxed")).unwrap_or(0) != 0,
+    })
+}
+/// False if there is no sign.
+pub fn write(s: &mut Server, dim: Dim, p: BlockPos, front: bool, new: Writing) -> bool {
+    let Some(e) = entity(s, dim, p) else { return false };
+    e.nbt.set(side(front), compound! { "messages" => new.lines, "color" => new.color, "has_glowing_text" => new.glowing });
+    e.nbt.set("is_waxed", new.waxed);
+    true
 }
 
 /// Right click: dye, ink and honeycomb change the sign, anything else opens the editor.

@@ -713,6 +713,63 @@ pub enum Request {
     SetDeathDrops(DeathDrops),
     /// `Vec<(String, i32, i32)>`: potion effects with their levels (0 is the first) and the ticks left (-1 is for ever).
     Effects(EntityRef),
+
+    // containers and signs
+    /// `Option<Vec<ItemData>>`: every slot, both halves of a double chest together. `None` if there is no container.
+    Container(ContainerRef),
+    SetContainerSlot(ContainerRef, u32, ItemData),
+    /// `ItemData`: what didn't fit.
+    AddToContainer(ContainerRef, ItemData),
+    /// `Option<ContainerRef>`: what the player has open.
+    OpenedContainer(EntityRef),
+    /// Opens it for a player, from any distance.
+    ShowContainer(EntityRef, ContainerRef),
+    /// `Option<SignData>`: the front (true) or back of a sign.
+    Sign(Dim, BlockPos, bool),
+    SetSign(Dim, BlockPos, bool, SignData),
+    /// Lets a player write on a sign.
+    EditSign(EntityRef, BlockPos, bool),
+
+    // who sees whom
+    /// Hides a player from one other, or from everyone, also those who join later.
+    HidePlayer {
+        player: EntityRef,
+        from: Option<EntityRef>,
+        hide: bool,
+    },
+    /// `bool`: does the first see the second?
+    CanSee(EntityRef, EntityRef),
+
+    /// Ask this plugin for completions of the command with this id and name, with [`Call::Suggest`].
+    WatchSuggestions(u32, String),
+
+    // while a block break event is handled
+    /// `Vec<ItemData>`
+    BlockDrops,
+    SetBlockDrops(Vec<ItemData>),
+    /// `i32`
+    BlockXp,
+    SetBlockXp(i32),
+    /// `bool`: was this player here before this visit?
+    PlayedBefore(EntityRef),
+}
+
+/// Something in the world that holds items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContainerRef {
+    Block(Dim, BlockPos),
+    /// The ender chest of a player.
+    Ender(EntityRef),
+}
+/// One side of a sign. Text uses `&` colour codes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SignData {
+    pub lines: Vec<String>,
+    /// Name of the dye.
+    pub color: String,
+    pub glowing: bool,
+    /// Nobody can write on it. Counts for both sides.
+    pub waxed: bool,
 }
 
 /// What happens to the items of someone who dies.
@@ -799,6 +856,13 @@ pub enum Call {
         id: u64,
         channel: String,
     },
+    /// Someone presses Tab. The last word is not finished and may be empty.
+    /// Answer: `Option<Vec<String>>` for that word, `None` if the server knows better.
+    Suggest {
+        id: u32,
+        player: Option<EntityRef>,
+        words: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -881,6 +945,79 @@ macro_rules! for_each_event {
             Tick on_tick TickEvent [] { tick: u64 } {}
             /// A player is about to finish eating or drinking something.
             Consume on_consume ConsumeEvent [cancel] { player: Player, item: Item } {}
+            /// The boat or animal a player steers moved, or the minecart they sit in. Cancelling stops it.
+            /// Happens very often, like `on_move`.
+            RideMove on_ride_move RideMoveEvent [cancel] { player: Player, vehicle: Entity, from: Pos, to: Pos } {}
+            /// Someone is about to get into a boat or minecart, or onto an animal.
+            Mount on_mount MountEvent [cancel] { entity: Entity, vehicle: Entity } {}
+            /// Someone gets off again. Cancelling works only if they wanted to, not if the vehicle is gone.
+            Dismount on_dismount DismountEvent [cancel] { entity: Entity, vehicle: Entity } {}
+            /// A player is about to swap the items in their hands (F key). The items are the ones before that.
+            SwapHands on_swap_hands SwapHandsEvent [cancel] { player: Player, hand: Item, off_hand: Item } {}
+            /// A player finished writing on a sign. Change `lines` to write something else; colour codes work in there.
+            SignEdit on_sign_edit SignEditEvent [cancel] { player: Player, block: Block, front: bool } { lines: Vec<String> }
+            /// A player in creative mode puts an item into a slot of their inventory. `slot` is the raw slot number.
+            CreativeClick on_creative_click CreativeClickEvent [cancel] { player: Player, slot: i32, item: Item } {}
+            /// A player is about to be moved by a command, portal, ender pearl or plugin. `to` can be changed.
+            Teleport on_teleport TeleportEvent [cancel] { player: Player, from: Location } { to: Location }
+            /// A player arrived in another world. `from` is where they left.
+            ChangeWorld on_change_world ChangeWorldEvent [] { player: Player, from: Location } {}
+            /// A player is about to open a chest, furnace or anything else with a window.
+            OpenContainer on_open_container OpenContainerEvent [cancel] { player: Player, block: Block } {}
+            /// A player closed such a window.
+            CloseContainer on_close_container CloseContainerEvent [] { player: Player, block: Block } {}
+            /// A player made something and took it: crafted, smelted, cut or forged.
+            Craft on_craft CraftEvent [] { player: Player, item: Item } {}
+            /// A player enchanted something at a table. `item` has the enchantments already.
+            Enchant on_enchant EnchantEvent [] { player: Player, item: Item, levels: i32 } {}
+            /// A player jumped.
+            Jump on_jump JumpEvent [] { player: Player } {}
+            /// A player started or stopped sprinting.
+            Sprint on_sprint SprintEvent [] { player: Player, sprinting: bool } {}
+            /// The game mode of a player is about to change.
+            GamemodeChange on_gamemode_change GamemodeChangeEvent [cancel] { player: Player, gamemode: GameMode } {}
+            /// A player reached another experience level.
+            LevelChange on_level_change LevelChangeEvent [] { player: Player, from: i32, to: i32 } {}
+            /// A player is about to get experience points.
+            GainXp on_gain_xp GainXpEvent [cancel] { player: Player } { amount: i32 }
+            /// The hunger bar of a player is about to change to `food` (0 to 20) by eating or getting hungry.
+            FoodChange on_food_change FoodChangeEvent [cancel] { player: Player, before: i32 } { food: i32 }
+            /// Something alive is about to get health back. `amount` is in half hearts.
+            Heal on_heal HealEvent [cancel] { entity: Entity } { amount: f32 }
+            /// The weather is about to change to `"clear"`, `"rain"` or `"thunder"`.
+            WeatherChange on_weather_change WeatherChangeEvent [cancel] { weather: String } {}
+            /// Lightning is about to strike.
+            LightningStrike on_lightning LightningStrikeEvent [cancel] { location: Location } {}
+            /// A player is about to lie down in a bed.
+            EnterBed on_enter_bed EnterBedEvent [cancel] { player: Player, block: Block } {}
+            /// A player got up.
+            LeaveBed on_leave_bed LeaveBedEvent [] { player: Player } {}
+            /// An arrow, snowball or other projectile was shot. Cancelling makes it vanish.
+            Shoot on_shoot ShootEvent [cancel] { projectile: Entity, shooter: Option<Entity> } {}
+            /// A mob is about to attack someone.
+            Target on_target TargetEvent [cancel] { mob: Entity, target: Entity } {}
+            /// A player caught something with a fishing rod.
+            Fish on_fish FishEvent [cancel] { player: Player, item: Item } {}
+            /// A player is about to tame an animal.
+            Tame on_tame TameEvent [cancel] { player: Player, entity: Entity } {}
+            /// A player is about to fill (`fill`) or empty a bucket at a block.
+            Bucket on_bucket BucketEvent [cancel] { player: Player, block: Block, item: Item, fill: bool } {}
+            /// Fire is about to destroy a block.
+            BlockBurn on_block_burn BlockBurnEvent [cancel] { block: Block } {}
+            /// Fire is about to appear at a place, because it spreads or somebody lights it.
+            Ignite on_ignite IgniteEvent [cancel] { block: Block, player: Option<Player> } {}
+            /// A plant is about to grow; `block` is what it becomes.
+            Grow on_grow GrowEvent [cancel] { block: Block } {}
+            /// Leaves without a tree are about to vanish.
+            LeavesDecay on_leaves_decay LeavesDecayEvent [cancel] { block: Block } {}
+            /// Somebody is about to press a pressure plate or trample farmland.
+            StepOn on_step_on StepOnEvent [cancel] { entity: Entity, block: Block } {}
+            /// An item appeared on the ground: thrown, dropped by a block or a mob. Cancelling makes it vanish.
+            ItemSpawn on_item_spawn ItemSpawnEvent [cancel] { entity: Entity, item: Item } {}
+            /// Something a player used is worn out and broke.
+            ToolBreak on_tool_break ToolBreakEvent [] { player: Player, item: Item } {}
+            /// A player earned an advancement, such as `"story/mine_stone"`.
+            Advancement on_advancement AdvancementEvent [] { player: Player, advancement: String } {}
         }
     };
 }

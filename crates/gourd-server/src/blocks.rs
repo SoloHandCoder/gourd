@@ -17,6 +17,7 @@ mod tests;
 pub mod trees;
 pub mod usage;
 
+use crate::entity::EntityId;
 use crate::near::{Nearby, pieces};
 use crate::server::Server;
 use crate::world::World;
@@ -432,7 +433,7 @@ fn random_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     match family(st) {
         Family::Liquid => fire::lava_tick(s, dim, p),
         Family::Leaves => {
-            if prop_int(st, "distance") == 7 && !prop_on(st, "persistent") {
+            if prop_int(st, "distance") == 7 && !prop_on(st, "persistent") && crate::plugins::hooks::decay(s, dim, p) {
                 crate::loot::drop_block(s, dim, p, st);
                 s.set_block(dim, p, fluid_of(st));
             }
@@ -501,11 +502,11 @@ fn oxidize(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     }
 }
 /// Someone stands at `pos`, after falling `fell` blocks: farmland gets trampled, redstone ore glows.
-pub fn stepped_on(s: &mut Server, dim: Dim, pos: crate::entity::Vec3, fell: f64) {
+pub fn stepped_on(s: &mut Server, id: EntityId, dim: Dim, pos: crate::entity::Vec3, fell: f64) {
     let p = crate::entity::block_pos([pos[0], pos[1] - 0.2, pos[2]]);
     let st = s.block(dim, p);
     if fell > 0.5 {
-        grow::trample(s, dim, p, fell);
+        grow::trample(s, id, dim, p, fell);
     }
     usage::light_ore(s, dim, p, st);
 }

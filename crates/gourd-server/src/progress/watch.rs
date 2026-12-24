@@ -310,6 +310,7 @@ pub fn made(s: &mut Server, id: EntityId, recipe: Option<&str>, item: &ItemStack
     if let Some(name) = recipe {
         used_recipe(s, id, name, from);
     }
+    crate::plugins::hooks::craft(s, id, item);
 }
 /// Whoever uses a recipe knows it from then on.
 pub fn used_recipe(s: &mut Server, id: EntityId, name: &str, from: &[ItemStack]) {

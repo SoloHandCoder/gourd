@@ -127,8 +127,15 @@ fn check_plate(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     let b = block_of(st);
     let area = at(p, Aabb { min: [0.0625, 0.0, 0.0625], max: [0.9375, 0.25, 0.9375] });
     let living_only = !is_wooden_button(st);
-    let count = bodies(s, dim).filter(|b| (!living_only || is_a(b, "LivingEntity")) && overlaps(&body_box(b), &area)).count();
-    let old = facts(st).power;
+    let on = bodies(s, dim).filter(|b| (!living_only || is_a(b, "LivingEntity")) && overlaps(&body_box(b), &area)).map(|b| b.id);
+    let (mut on, old) = (on.collect::<Vec<_>>(), facts(st).power);
+    if old == 0 {
+        on.retain(|e| crate::plugins::hooks::step_on(s, *e, dim, p));
+        if s.block(dim, p) != st {
+            return;
+        }
+    }
+    let count = on.len();
     let max = match b.id {
         block::LIGHT_WEIGHTED_PRESSURE_PLATE => Some(15),
         block::HEAVY_WEIGHTED_PRESSURE_PLATE => Some(150),
