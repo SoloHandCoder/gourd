@@ -222,6 +222,9 @@ pub fn set_health(s: &mut Server, id: EntityId, to: f32) {
     }
 }
 pub fn heal(s: &mut Server, target: EntityId, amount: f32) {
+    let Some(h) = health(s, target).filter(|h| *h > 0.0) else { return };
+    let hurt = s.body(target).is_some_and(|b| h < max_health(b));
+    let amount = if amount > 0.0 && hurt { crate::plugins::hooks::heal(s, target, amount) } else { amount };
     if let Some(h) = health(s, target).filter(|h| *h > 0.0) {
         set_health(s, target, h + amount);
     }
@@ -278,9 +281,7 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
             return false;
         }
     }
-    let mut e = Event::Damage { target, source: cause.attacker, amount, cancelled: false };
-    s.fire_harm(&mut e, Harm { cause: name_of("damage_type", cause.kind), ..Harm::default() });
-    let Event::Damage { mut amount, cancelled: false, .. } = e else { return false };
+    let Some(mut amount) = ask_damage(s, target, amount, cause) else { return false };
     // a plugin may have healed, killed or removed it meanwhile
     let Some(old) = health(s, target).filter(|h| *h > 0.0) else { return false };
     let Some(shielded) = crate::bosses::shield(s, target, amount, cause) else { return false };
@@ -492,7 +493,7 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     let (dim, pos) = (b.dim, b.pos);
     let cause = Cause { attacker: cause.attacker.or(recent.filter(|_| !s.players.contains_key(&id))), ..cause };
     let message = death_message(s, id, cause, recent);
-    let harm = Harm { cause: name_of("damage_type", cause.kind), message: Some(message), ..Harm::default() };
+    let harm = Harm { cause: name_of("damage_type", cause.kind), message: Some(message), victim: Some((id, cause)), ..Harm::default() };
     let harm = s.fire_harm(&mut Event::Death { entity: id, killer: cause.attacker.or(recent) }, harm);
     s.count_kill(cause.attacker.or(recent), id);
     crate::devices::vibration::emit(s, dim, gourd_data::game_event::ENTITY_DIE, pos, cause.attacker.or(Some(id)));
@@ -503,7 +504,7 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     let rules = s.rules.clone();
     let Some(p) = s.players.get_mut(&id) else {
         if is_living(s, id) {
-            crate::mobs::died(s, id, cause, harm.drops == DeathDrops::Drop);
+            crate::mobs::died(s, id, cause, harm.drops == DeathDrops::Drop, harm.items);
         }
         return;
     };
@@ -548,6 +549,9 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     s.send_inventory(id);
     if harm.drops == DeathDrops::Nothing {
         return;
+    }
+    if let Some(chosen) = harm.items {
+        items = chosen;
     }
     for i in items.into_iter().filter(|i| !i.is_empty() && enchant(i, enchantment::VANISHING_CURSE) == 0) {
         let (speed, angle) = (rand::random::<f64>() * 0.5, rand::random::<f64>() * std::f64::consts::TAU);
@@ -622,6 +626,7 @@ pub fn level_cost(level: i32) -> i32 {
 }
 /// Gives (or takes) experience points.
 pub fn add_xp(s: &mut Server, player: EntityId, points: i32) {
+    let points = if points > 0 { crate::plugins::hooks::gain_xp(s, player, points) } else { points };
     let Some(p) = s.players.get_mut(&player) else { return };
     let v = &mut p.vitals;
     let before = v.xp_level;
@@ -663,9 +668,15 @@ pub fn exhaust(s: &mut Server, id: EntityId, amount: f32) {
     }
 }
 pub fn eat(s: &mut Server, id: EntityId, food: i32, saturation: f32) {
+    let Some(before) = s.players.get(&id).map(|p| p.vitals.food) else { return };
+    let full = (before + food).min(20);
+    let now = crate::plugins::hooks::food(s, id, before, full);
+    if now == before && full != before {
+        return;
+    }
     if let Some(p) = s.players.get_mut(&id) {
         let v = &mut p.vitals;
-        v.food = (v.food + food).min(20);
+        v.food = now;
         v.saturation = (v.saturation + saturation).min(v.food as f32);
     }
 }
@@ -675,14 +686,21 @@ fn tick_food(s: &mut Server, id: EntityId) {
     let (age, max) = s.players.get(&id).map_or((0, 20.0), |p| (p.body.age, max_health(&p.body)));
     let Some(p) = s.players.get_mut(&id) else { return };
     let v = &mut p.vitals;
+    let mut hungrier = None;
     if v.exhaustion > 4.0 {
         v.exhaustion -= 4.0;
         if v.saturation > 0.0 {
             v.saturation = (v.saturation - 1.0).max(0.0);
-        } else if difficulty > 0 {
-            v.food = (v.food - 1).max(0);
+        } else if difficulty > 0 && v.food > 0 {
+            hungrier = Some(v.food);
         }
     }
+    if let Some(food) = hungrier {
+        let food = crate::plugins::hooks::food(s, id, food, food - 1);
+        s.players.get_mut(&id).into_iter().for_each(|p| p.vitals.food = food);
+    }
+    let Some(p) = s.players.get_mut(&id) else { return };
+    let v = &mut p.vitals;
     v.food_timer += 1;
     let hurt_now = heals && v.health < max;
     if v.food >= 20 && v.saturation > 0.0 && hurt_now {
@@ -1123,6 +1141,9 @@ pub fn moved(s: &mut Server, id: EntityId, from: Vec3, to: Vec3, on_ground: bool
             0.05
         },
     );
+    if jumped {
+        crate::plugins::hooks::jump(s, id);
+    }
 }
 
 impl Server {
@@ -1205,6 +1226,7 @@ pub fn respawn(s: &mut Server, id: EntityId) {
         _ => (dim, pos, 0.0, 0.0),
     };
     let Some(p) = s.players.get_mut(&id).filter(|p| p.dead) else { return };
+    let left = (p.body.dim, p.body.pos);
     p.vitals = Vitals { respawn: point.filter(|_| !missing), ..p.vitals.reborn() };
     p.dead = false;
     p.body.portal.stay();
@@ -1226,6 +1248,16 @@ pub fn respawn(s: &mut Server, id: EntityId) {
     set_health(s, id, health);
     s.respawn_packet(id, 0);
     s.teleport(id, pos, yaw, pitch);
+    if dim != left.0 {
+        crate::plugins::hooks::change_world(s, id, left.0, left.1);
+    }
+}
+
+/// Lets plugins change or refuse damage.
+pub fn ask_damage(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> Option<f32> {
+    let mut e = Event::Damage { target, source: cause.attacker, amount, cancelled: false };
+    s.fire_harm(&mut e, Harm { cause: name_of("damage_type", cause.kind), ..Harm::default() });
+    if let Event::Damage { amount, cancelled: false, .. } = e { Some(amount) } else { None }
 }
 
 /// Kills any living entity without regard to armour or game mode.

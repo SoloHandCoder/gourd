@@ -285,7 +285,10 @@ fn pet(s: &mut Server, target: EntityId, c: &Click) -> bool {
     if !likes {
         return false;
     }
-    let tamed = random_range(0..if b.kind == e::PARROT { 10 } else { 3 }) == 0;
+    let lucky = random_range(0..if b.kind == e::PARROT { 10 } else { 3 }) == 0;
+    let tamed = lucky && crate::plugins::hooks::tame(s, c.player, target);
+    let Some(entity) = s.entity_mut(target) else { return false };
+    let (b, Kind::Mob(m)) = (&mut entity.body, &mut entity.kind) else { return false };
     if tamed {
         (m.tame, m.owner, m.sitting, m.persistent, m.target, m.changed) = (true, Some(c.uuid), b.kind != e::NAUTILUS, true, None, true);
         looks::resize(b, m);

@@ -54,6 +54,9 @@ fn event(kind: u8, value: f32) -> Packet {
 }
 /// Changes the weather for `ticks`, or for a random time with 0.
 pub fn set(s: &mut Server, rain: bool, thunder: bool, ticks: u32) {
+    if !crate::plugins::hooks::weather(s, rain, thunder) {
+        return;
+    }
     let w = &mut s.weather;
     (w.rain, w.thunder, w.rain_time, w.thunder_time) = (rain, rain && thunder, ticks, ticks);
 }
@@ -76,6 +79,9 @@ pub fn tick(s: &mut Server) {
             1 => (*on, *time) = (!*on, 0),
             _ => *time -= 1,
         }
+    }
+    if (w.rain, w.thunder) != (s.weather.rain, s.weather.thunder) && !crate::plugins::hooks::weather(s, w.rain, w.thunder) {
+        (w.rain, w.thunder) = (s.weather.rain, s.weather.thunder);
     }
     let fade = |level: f32, on: bool| (level + if on { 0.01 } else { -0.01 }).clamp(0.0, 1.0);
     let old = (w.rain_level, w.thunder_level);
@@ -116,6 +122,9 @@ pub fn tick(s: &mut Server) {
 
 /// Strikes a point: fire, damage and noise. Returns who was hit.
 pub fn lightning(s: &mut Server, dim: Dim, pos: Vec3) -> Vec<EntityId> {
+    if !crate::plugins::hooks::lightning(s, dim, pos) {
+        return vec![];
+    }
     s.spawn(Body::new(entity::LIGHTNING_BOLT, dim, pos), Kind::Other);
     s.sound(dim, pos, sound::ENTITY_LIGHTNING_BOLT_THUNDER, 3, 10000.0, 0.8 + rand::random::<f32>() * 0.2, None);
     s.sound(dim, pos, sound::ENTITY_LIGHTNING_BOLT_IMPACT, 3, 2.0, 0.5 + rand::random::<f32>() * 0.2, None);

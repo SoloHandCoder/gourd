@@ -261,6 +261,19 @@ run_command("say The event starts now"); // as the console
 player.run_command("spawn"); // as if they typed it
 ```
 
+**Your own Tab suggestions.** What doesn't fit what is typed already is left out for you.
+
+```rust
+server.command("warp <name>", |ctx| {
+    ctx.reply(format!("&aOff to {}", ctx.text("name")));
+}).suggest("name", |_| ["spawn", "shop", "arena"]);
+
+server.command("home <name>", |ctx| ctx.reply("&aWelcome home!")).suggest("name", |ctx| {
+    // different for every player; `ctx` also knows the arguments before this one
+    ctx.player().ok().and_then(|p| p.load::<Vec<String>>("homes")).unwrap_or_default()
+});
+```
+
 ### Text and screens
 
 **Send a message, big text or text above the hotbar**
@@ -382,6 +395,19 @@ if let Some(entity) = player.target_entity(20.0) {
 }
 ```
 
+Questions with yes or no: `is_on_fire`, `is_glowing`, `is_invisible`, `is_silent`, `has_gravity`, `is_baby`, `is_tamed`,
+`is_sitting`, and for players `is_sleeping`, `is_gliding`, `is_swimming`. Mobs can be changed too:
+
+```rust
+if let Some(wolf) = player.world().spawn("wolf", player.position()) {
+    wolf.tame(player); // wolf.owner() is player.uuid() now
+    wolf.set_baby(true);
+}
+for mob in player.nearby(10.0) {
+    mob.set_target(None::<Entity>); // whom it attacks: nobody
+}
+```
+
 `player.spectating()` is the entity a spectator looks through (after a click on it, or `/spectate`), if any.
 
 **Do something with everyone, or with everyone near**
@@ -393,6 +419,32 @@ for p in players() {
 for p in player.world().players_near(player, 10.0) {
     p.effect("glowing", 1, seconds(5)); // p.effects() tells which ones someone has
 }
+```
+
+**Hide someone** from the world, the player list, `/list` and Tab suggestions
+
+```rust
+server.command("vanish", |ctx| {
+    let me = ctx.player()?;
+    me.hide(); // also from those who join later; me.show() ends it
+    for p in players().iter().filter(|p| p.is_op()) {
+        me.show_to(p); // operators still see them; there is also hide_from
+    }
+    Ok(())
+}).op();
+```
+
+It ends when they leave or your plugin stops, so hide them again in `on_join` if it should last. What they do can still be
+noticed: chat, join messages, sounds, doors that open. `player.can_see(other)` tells whether someone is hidden.
+
+**Greet newcomers**
+
+```rust
+server.on_join(|e| {
+    if !e.player.played_before() {
+        broadcast(format!("&d{} is here for the first time!", e.player));
+    }
+});
 ```
 
 ### Items
@@ -436,6 +488,10 @@ player.set_item(Slot::Chestplate, "diamond_chestplate");
 player.set_held_item(item("diamond_sword").enchant("sharpness", 5).unbreakable());
 ```
 
+`item("egg").max_stack()` and `item("diamond_sword").max_durability()` tell the limits of an item, `block.loot(tool)` what a block
+would drop. The groups of the game are there too: `registry("tag/item")` lists those of items and
+`tag("item", "swords")` gives the names inside, for example to pick a random one.
+
 ### Menus
 
 **Open a chest with buttons.** Rows have 9 slots; the first slot is 0, the middle of 3 rows is 13.
@@ -473,6 +529,58 @@ world.replace((0, 60, 0), (20, 70, 20), "stone", "gold_block"); // both change a
 if player.block_below().is("#logs") {
     player.message("You stand on a tree"); // names with # are groups of blocks
 }
+```
+
+**Put things into chests, or take them out.** This works for everything that holds items: barrels, furnaces, hoppers, shulker
+boxes. A double chest is one container.
+
+```rust
+if let Some(chest) = overworld().block((10, 64, 10)).container() {
+    chest.set_item(13, item("diamond").name("&bFirst prize"));
+    let rest = chest.add(("bread", 100)); // where there is room
+    if !rest.is_empty() {
+        log!("{} bread didn't fit", rest.amount());
+    }
+    if chest.take("emerald", 5) {
+        log!("sold, now there are {} emeralds", chest.count("emerald"));
+    }
+    player.open_container(chest); // from any distance
+}
+player.ender_chest().add("cookie"); // player.opened_container() is what they look into right now
+```
+
+**Write on signs and read them**
+
+```rust
+server.on_click_block(|e| {
+    let Some(sign) = e.block.sign() else { return };
+    if sign.line(0) == "[Heal]" {
+        e.cancel(); // don't open the editor
+        e.player.restore();
+        sign.set_line(1, format!("&2last: {}", e.player));
+        sign.set_glowing(true);
+    }
+});
+server.on_sign_edit(|e| {
+    if e.lines[0] == "[Heal]" && !e.player.is_op() {
+        e.lines[0] = "&cnot allowed".into();
+    }
+});
+```
+
+**Change what blocks drop**
+
+```rust
+server.on_block_break(|e| {
+    if e.block == "iron_ore" {
+        e.set_drops([("iron_ingot", 2)]);
+        e.set_xp(3);
+    } else if e.block == "#leaves" && chance(0.05) {
+        e.add_drop("apple"); // e.drops() tells what there is already
+    } else if e.block == "spawner" {
+        e.no_drops();
+    }
+});
 ```
 
 **Find the ground**
@@ -997,23 +1105,51 @@ Everything has `e.player` unless noted. Those with a ✋ can be stopped with `e.
 | `on_join`, `on_quit` | someone joins or leaves | `message` (can be changed) |
 | `on_chat` ✋ | a chat message | `message`, `format` (can be changed) |
 | `on_command` ✋ | someone types a command, before it runs | `command` (can be changed) |
-| `on_move` ✋ | someone moves on their own, not in a boat or on a horse; keep this one short | `from`, `to`, `changed_block()` |
-| `on_block_break` ✋, `on_block_place` ✋ | | `block` |
+| `on_move` ✋ | someone moves on their own; keep this one short | `from`, `to`, `changed_block()` |
+| `on_ride_move` ✋ | the boat or animal they steer moves, or the minecart they sit in; just as often | `vehicle`, `from`, `to` |
+| `on_teleport` ✋ | a command, plugin, portal, ender pearl or chorus fruit moves someone | `from`, `to` (can be changed) |
+| `on_change_world` | they arrived in another world | `from` |
+| `on_block_break` ✋ | | `block`, `drops()`, `set_drops(...)`, `add_drop(...)`, `no_drops()`, `xp()`, `set_xp(...)` |
+| `on_block_place` ✋ | | `block` |
 | `on_click_block` ✋, `on_hit_block` ✋ | right click, left click on a block | `block`, `item` |
 | `on_use_item` ✋ | right click with an item | `item` |
 | `on_swing` | any left click | `item` |
 | `on_click_entity` ✋ | right click on an entity | `entity`, `item` |
-| `on_damage` ✋ | anything living is hurt | `target`, `attacker`, `amount` (can be changed), `player()`, `cause()` such as `"fall"` |
-| `on_death` | anything living dies | `entity`, `killer`, `player()`, `cause()`, `message()`, `set_message(...)`, `keep_inventory()`, `no_drops()` |
+| `on_damage` ✋ | anything living is hurt, or an armour stand, boat or picture is hit | `target`, `attacker`, `amount` (can be changed), `player()`, `cause()` such as `"fall"` |
+| `on_death` | anything living dies | `entity`, `killer`, `player()`, `cause()`, `message()`, `set_message(...)`, `keep_inventory()`, `drops()`, `set_drops(...)`, `add_drop(...)`, `no_drops()` |
 | `on_consume` ✋ | someone finishes eating or drinking | `item`, `is_drink()` |
 | `on_respawn` | | `location` (can be changed) |
 | `on_drop_item` ✋, `on_pickup_item` ✋ | | `item` |
-| `on_inventory_click` ✋ | a click in a normal inventory; not in creative mode, where the client decides alone | `slot`, `button`, `item` |
+| `on_inventory_click` ✋ | a click in a window | `slot`, `button`, `item` |
+| `on_creative_click` ✋ | someone in creative mode puts an item into a slot of their inventory | `slot`, `item` |
+| `on_open_container` ✋, `on_close_container` | a chest, furnace or anything else with a window | `block`; `entity` for minecarts, boats and animals |
+| `on_craft`, `on_enchant` | they took what they crafted or smelted, or enchanted something | `item`; `levels` |
+| `on_swap_hands` ✋ | the F key | `hand`, `off_hand` |
+| `on_sign_edit` ✋ | they finished writing | `block`, `front`, `lines` (can be changed) |
+| `on_bucket` ✋ | a bucket is filled or emptied | `block`, `item`, `fill` |
+| `on_fish` ✋ | they caught something | `item` |
+| `on_tool_break` | something is worn out | `item` |
 | `on_mob_spawn` ✋ | a mob appears | `entity` |
 | `on_sneak`, `on_hotbar_change` | | `sneaking`, `slot` and `item` |
+| `on_jump`, `on_sprint` | | nothing; `sprinting` |
 | `on_toggle_flight` ✋ | | `flying` |
+| `on_gamemode_change` ✋ | | `gamemode` |
+| `on_level_change`, `on_gain_xp` ✋ | | `from` and `to`; `amount` (can be changed) |
+| `on_food_change` ✋ | the hunger bar goes up or down | `before`, `food` (can be changed) |
+| `on_heal` ✋ | anything living gets health back | `entity`, `amount` (can be changed) |
+| `on_enter_bed` ✋, `on_leave_bed` | | `block`; nothing |
+| `on_advancement` | | `advancement`, such as `"story/mine_stone"` |
+| `on_mount` ✋, `on_dismount` ✋ | anyone gets on or off a vehicle or animal | `entity`, `vehicle` |
+| `on_target` ✋ | a mob is about to attack someone | `mob`, `target` |
+| `on_tame` ✋ | | `entity` |
+| `on_item_spawn` ✋ | an item appears on the ground | `entity`, `item` |
+| `on_shoot` ✋ | an arrow, snowball or the like starts to fly | `projectile`, `shooter` |
 | `on_explode` ✋ | before anything breaks | `location`, `source`, `power` (can be changed) |
 | `on_projectile_hit` | | `projectile`, `shooter`, `location`, `target` |
+| `on_step_on` ✋ | someone presses a pressure plate or tramples farmland | `entity`, `block` |
+| `on_ignite` ✋, `on_block_burn` ✋ | fire appears, or destroys a block | `block`, `player`; `block` |
+| `on_grow` ✋, `on_leaves_decay` ✋ | a plant grows, leaves without a tree vanish | `block` (what it becomes; what it was) |
+| `on_weather_change` ✋, `on_lightning` ✋ | | `weather`; `location` |
 | `on_tick` | 20 times per second; prefer `every` | `tick` |
 | `on_start`, `on_stop` | the plugin starts or stops | nothing |
 
@@ -1044,6 +1180,8 @@ The complete list of functions, with examples, opens with `cargo doc --open` in 
 **What plugins can't do**: use Rust's own `std::fs`, `std::net` and `std::thread`. There are [files](#files),
 [network](#network) and [workers](#workers) instead. Libraries work if they don't need those three. A library that wants random
 numbers through `getrandom` needs its "custom backend", which can call `random_bytes`.
+
+There also are only the three worlds of the game; plugins can't add more.
 
 ## A little Rust
 

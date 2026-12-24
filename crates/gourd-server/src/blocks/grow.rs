@@ -2,6 +2,8 @@
 use super::family::{Family, family, supports, tagged};
 use super::shape::*;
 use super::{FACE_NAMES, offset, random, roll, trees};
+use crate::entity::EntityId;
+use crate::plugins::hooks;
 use crate::server::Server;
 use crate::world::World;
 use gourd_data::{State, block, entity, info, prop, prop_int, prop_on, sound, state, with};
@@ -15,7 +17,15 @@ fn air(w: &World, p: BlockPos) -> bool {
     is_air(w.get(p)) && w.in_height(p.1)
 }
 fn older(s: &mut Server, dim: Dim, p: BlockPos, st: State, by: i32) {
-    s.set_block(dim, p, set_int(st, "age", prop_int(st, "age") + by));
+    grown(s, dim, p, set_int(st, "age", prop_int(st, "age") + by));
+}
+/// A plant gets bigger, unless a plugin minds.
+fn grown(s: &mut Server, dim: Dim, p: BlockPos, new: State) -> bool {
+    let ok = hooks::grow(s, dim, p, new);
+    if ok {
+        s.set_block(dim, p, new);
+    }
+    ok
 }
 fn last_age(st: State) -> i32 {
     gourd_data::block_of(st).props.iter().find(|q| q.name == "age").map_or(0, |q| q.values.len() as i32 - 1)
@@ -78,7 +88,7 @@ pub fn random_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
         Family::Cocoa if age < 2 && roll(5) == 0 => older(s, dim, p, st, 1),
         Family::NetherWart if age < 3 && roll(10) == 0 => older(s, dim, p, st, 1),
         Family::BambooSapling if roll(3) == 0 && air(w, above) && raw_light(w, above) >= 9 => {
-            s.set_block(dim, above, with(state::BAMBOO, "leaves", "small"));
+            grown(s, dim, above, with(state::BAMBOO, "leaves", "small"));
         }
         Family::Bamboo if prop_int(st, "stage") == 0 && roll(3) == 0 && air(w, above) && raw_light(w, above) >= 9 => {
             let height = run(w, p, st, DOWN, 16) + 1;
@@ -89,8 +99,9 @@ pub fn random_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
         Family::Cactus => cactus(s, dim, p, st),
         Family::SugarCane if air(w, above) && run(w, p, st, DOWN, 3) < 2 => {
             if age == 15 {
-                s.set_block(dim, above, state::SUGAR_CANE);
-                s.set_block(dim, p, set_int(st, "age", 0));
+                if grown(s, dim, above, state::SUGAR_CANE) {
+                    s.set_block(dim, p, set_int(st, "age", 0));
+                }
             } else {
                 older(s, dim, p, st, 1);
             }
@@ -123,7 +134,7 @@ fn crop_max(st: State) -> i32 {
 fn grow_crop(s: &mut Server, dim: Dim, p: BlockPos, st: State, by: i32) {
     let age = (prop_int(st, "age") + by).min(crop_max(st));
     let new = if is(st, block::TORCHFLOWER_CROP) && age == 2 { state::TORCHFLOWER } else { set_int(st, "age", age) };
-    s.set_block(dim, p, new);
+    grown(s, dim, p, new);
 }
 fn stem(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if prop_int(st, "age") < 7 {
@@ -134,7 +145,9 @@ fn stem(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     let ground = w.get(offset(q, DOWN));
     let melon = fruit_of(st) == block::MELON;
     if air(w, q) && if melon { tagged!(ground, "supports_melon_stem_fruit") } else { tagged!(ground, "supports_pumpkin_stem_fruit") } {
-        s.set_block(dim, q, if melon { state::MELON } else { state::PUMPKIN });
+        if !grown(s, dim, q, if melon { state::MELON } else { state::PUMPKIN }) {
+            return;
+        }
         let attached = if melon { state::ATTACHED_MELON_STEM } else { state::ATTACHED_PUMPKIN_STEM };
         s.set_block(dim, p, set_facing(attached, f));
     }
@@ -146,6 +159,9 @@ fn grow_pitcher(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {
         return false;
     }
     let new = set_int(st, "age", age);
+    if !hooks::grow(s, dim, p, new) {
+        return false;
+    }
     if age >= 3 {
         // both at once, so neither finds the other missing
         s.world_mut(dim).set_raw(above, with(new, "half", "upper"));
@@ -161,6 +177,9 @@ fn sapling(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     }
 }
 fn bamboo(s: &mut Server, dim: Dim, p: BlockPos, st: State, height: i32) {
+    if !hooks::grow(s, dim, offset(p, UP), st) {
+        return;
+    }
     let (w, below, two) = (s.world(dim), offset(p, DOWN), offset(offset(p, DOWN), DOWN));
     let (b, t) = (w.get(below), w.get(two));
     let (stalk, deep) = (is(b, block::BAMBOO), is(t, block::BAMBOO));
@@ -185,10 +204,12 @@ fn cactus(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     }
     if age == 8 && can_survive(w, above, state::CACTUS) {
         if random() <= if height >= 3 { 0.25 } else { 0.1 } {
-            s.set_block(dim, above, state::CACTUS_FLOWER);
+            grown(s, dim, above, state::CACTUS_FLOWER);
         }
     } else if age == 15 {
-        s.set_block(dim, above, state::CACTUS);
+        if !grown(s, dim, above, state::CACTUS) {
+            return;
+        }
         s.set_block(dim, p, set_int(st, "age", 0));
         if !can_survive(s.world(dim), above, state::CACTUS) {
             s.schedule_tick(dim, above, 1);
@@ -398,8 +419,8 @@ fn farmland(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     }
 }
 /// Something fell on farmland from `height` blocks.
-pub fn trample(s: &mut Server, dim: Dim, p: BlockPos, height: f64) {
-    if family(s.block(dim, p)) == Family::Farmland && (random() as f64) < height - 0.5 {
+pub fn trample(s: &mut Server, id: EntityId, dim: Dim, p: BlockPos, height: f64) {
+    if family(s.block(dim, p)) == Family::Farmland && (random() as f64) < height - 0.5 && hooks::step_on(s, id, dim, p) {
         s.set_block(dim, p, state::DIRT);
     }
 }
@@ -599,8 +620,7 @@ fn fertilize(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {
         }
         Family::Stem if age < 7 => {
             let new = set_int(st, "age", (age + 2 + roll(4)).min(7));
-            s.set_block(dim, p, new);
-            if prop_int(new, "age") == 7 {
+            if grown(s, dim, p, new) && prop_int(new, "age") == 7 {
                 random_tick(s, dim, p, new);
             }
         }
@@ -625,7 +645,7 @@ fn fertilize(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {
         }
         Family::SweetBerries if age < 3 => older(s, dim, p, st, 1),
         Family::Cocoa if age < 2 => older(s, dim, p, st, 1),
-        Family::BambooSapling if air(w, above) => _ = s.set_block(dim, above, with(state::BAMBOO, "leaves", "small")),
+        Family::BambooSapling if air(w, above) => _ = grown(s, dim, above, with(state::BAMBOO, "leaves", "small")),
         Family::Bamboo => {
             let (up, down) = (run(w, p, st, UP, 16), run(w, p, st, DOWN, 16));
             let (mut top, mut height) = ((p.0, p.1 + up, p.2), up + down + 1);

@@ -28,6 +28,8 @@
 //! # Where to look
 //! - [`Setup`]: events, commands, start and stop
 //! - [`Player`], [`Entity`], [`World`], [`Block`], [`Item`]: the things in the game
+//! - [`Block::container`], [`Player::ender_chest`], [`Block::sign`]: what is in chests and on signs
+//! - [`Player::hide`], [`Player::show_to`]: who sees whom
 //! - [`menu`], [`boss_bar`], [`text()`], [`Player::sidebar`], [`Player::title`], [`World::hologram`]: things to show
 //! - [`every`], [`after`], [`countdown`]: time
 //! - [`shared`], [`per_player`]: remember things while the plugin runs
@@ -54,6 +56,7 @@ pub mod __rt;
 mod bossbar;
 mod channel;
 mod command;
+mod container;
 mod crypto;
 mod entity;
 pub mod events;
@@ -75,6 +78,7 @@ use __rt as rt;
 pub use bossbar::{BossBar, boss_bar};
 pub use channel::{Channel, Connecting};
 pub use command::{Command, CommandHandle, Ctx, FromArg, add_commands, new_command};
+pub use container::{Container, Sign};
 pub use crypto::{aes_ctr, aes_gcm_decrypt, aes_gcm_encrypt, random_bytes};
 pub use entity::{Destination, Entity, Location};
 pub use events::*;

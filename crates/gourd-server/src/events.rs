@@ -165,6 +165,10 @@ pub struct Harm {
     pub cause: &'static str,
     pub message: Option<gourd_protocol::Text>,
     pub drops: gourd_plugin_types::DeathDrops,
+    /// Who dies of what.
+    pub victim: Option<(EntityId, crate::survival::Cause)>,
+    /// The items they leave, once a plugin asked for them.
+    pub items: Option<Vec<ItemStack>>,
 }
 
 impl Event {

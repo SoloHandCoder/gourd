@@ -86,7 +86,7 @@ fn pick_up(s: &mut Server, player: EntityId, id: EntityId) {
     *count -= 1;
     e.removed = *count <= 0;
     let (dim, pos) = (e.body.dim, e.body.pos);
-    s.broadcast_near(dim, pos, 64.0, Packet::new(s2c::TAKE_ITEM_ENTITY).varint(id).varint(player).varint(1), None);
+    s.broadcast_near_of(player, dim, pos, 64.0, Packet::new(s2c::TAKE_ITEM_ENTITY).varint(id).varint(player).varint(1), None);
     s.sound(dim, pos, sound::ENTITY_EXPERIENCE_ORB_PICKUP, 7, 0.1, (rand::random::<f32>() - rand::random::<f32>()) * 0.35 + 0.9, None);
     let left = mend(s, player, value);
     if left > 0 {

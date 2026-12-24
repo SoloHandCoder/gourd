@@ -9,13 +9,21 @@ use gourd_world::BlockPos;
 use wire::*;
 
 /// The event structs with the server's meaning of the types.
-mod wire {
-    use gourd_plugin_types::{BlockRef as Block, EntityRef as Player, EntityRef as Entity, ItemData as Item, Place as Location, Pos};
+pub(super) mod wire {
+    use gourd_plugin_types::{BlockRef as Block, EntityRef as Player, EntityRef as Entity, GameMode, ItemData as Item, Place as Location, Pos};
     use serde::{Deserialize, Serialize};
     macro_rules! define {
         ($($(#[$d:meta])* $name:ident $on:ident $st:ident [$($c:ident)?] { $($f:ident: $t:ty),* } { $($mf:ident: $mt:ty),* })*) => {
-            $( define!(@struct [$($c)?] $st { $($f: $t,)* $($mf: $mt,)* }); )*
+            $(
+                define!(@struct [$($c)?] $st { $($f: $t,)* $($mf: $mt,)* });
+                impl super::Wire for $st {
+                    const KIND: super::EventKind = super::EventKind::$name;
+                    fn cancelled(&self) -> bool { define!(@cancelled [$($c)?] self) }
+                }
+            )*
         };
+        (@cancelled [cancel] $e:ident) => { $e.cancelled };
+        (@cancelled [] $e:ident) => { false };
         (@struct [cancel] $st:ident { $($f:ident: $t:ty,)* }) => {
             #[derive(Serialize, Deserialize)]
             pub struct $st { $(pub $f: $t,)* pub cancelled: bool }
@@ -26,6 +34,12 @@ mod wire {
         };
     }
     gourd_plugin_types::for_each_event!(define);
+}
+
+/// An event as plugins get it.
+pub trait Wire: serde::Serialize + serde::de::DeserializeOwned {
+    const KIND: EventKind;
+    fn cancelled(&self) -> bool;
 }
 
 pub fn kind(e: &Event) -> Option<EventKind> {
@@ -143,12 +157,12 @@ pub fn encode_event(s: &Server, e: &Event) -> Option<Vec<u8>> {
     })
 }
 
+// a wrong answer can't come from the API; ignore it
+pub fn get<T: serde::de::DeserializeOwned>(data: &[u8]) -> Option<T> {
+    decode(data).inspect_err(|e| tracing::warn!("bad event from a plugin: {e}")).ok()
+}
 /// Takes over what a plugin changed.
 pub fn apply(e: &mut Event, data: &[u8]) {
-    // a wrong answer can't come from the API; ignore it
-    fn get<T: serde::de::DeserializeOwned>(data: &[u8]) -> Option<T> {
-        decode(data).inspect_err(|e| tracing::warn!("bad event from a plugin: {e}")).ok()
-    }
     macro_rules! cancels {
         ($($st:ident: $c:expr),*) => { match e {
             $(Event::$st { cancelled, .. } => { if let Some(v) = $c { *cancelled = v; } })*

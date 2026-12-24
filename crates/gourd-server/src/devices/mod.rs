@@ -22,7 +22,6 @@ pub use storage::{bookshelf, copy_all, copy_to_item, crack, picked, placed, pot,
 
 use crate::blocks::center;
 use crate::entity::{Body, EntityId, Kind, Vec3, distance};
-use crate::events::Event;
 use crate::player::{GameMode, Player};
 use crate::projectile::Projectile;
 use crate::server::Server;
@@ -264,10 +263,10 @@ pub fn hurt(s: &mut Server, id: EntityId, amount: f32, cause: Cause) -> Option<b
     if !hangs && !matches!(b.kind, e::ARMOR_STAND | e::CREAKING) || b.kind == e::CREAKING && b.nbt.get("home_pos").is_none() {
         return None;
     }
-    let mut e = Event::Damage { target: id, source: cause.attacker, amount, cancelled: false };
-    s.fire(&mut e);
+    // they break from being hit, not from an amount, but no damage is no hit
+    let none = crate::survival::ask_damage(s, id, amount, cause).is_none_or(|a| a <= 0.0 && amount > 0.0);
     // a plugin may also have removed it
-    if e.is_cancelled() || s.entity(id).is_none_or(|e| e.removed) {
+    if none || s.entity(id).is_none_or(|e| e.removed) {
         return Some(false);
     }
     if s.body(id).is_some_and(|b| b.kind == e::CREAKING) {

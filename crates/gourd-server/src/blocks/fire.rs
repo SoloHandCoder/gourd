@@ -2,6 +2,8 @@
 use super::family::{Family, family, tagged};
 use super::shape::*;
 use super::{FACE_NAMES, offset, roll};
+use crate::entity::EntityId;
+use crate::plugins::hooks;
 use crate::server::Server;
 use crate::world::World;
 use gourd_data::{State, block, fire_odds, flag, info, prop, prop_int, prop_on, sound, state, with};
@@ -31,12 +33,17 @@ fn aged(w: &World, p: BlockPos, age: i32) -> State {
 }
 
 /// Lights a fire if possible, with the flint and steel or fire charge check done by the caller.
-pub fn ignite(s: &mut Server, dim: Dim, p: BlockPos) -> bool {
+pub fn ignite(s: &mut Server, dim: Dim, p: BlockPos, by: Option<EntityId>) -> bool {
     let w = s.world(dim);
     let st = state_at(w, p);
     let ok = is_air(w.get(p)) && w.in_height(p.1) && (can_survive(w, p, st) || portal_frame(w, p).is_some());
+    ok && catch(s, dim, p, st, by)
+}
+/// Fire appears, unless a plugin minds.
+fn catch(s: &mut Server, dim: Dim, p: BlockPos, fire: State, by: Option<EntityId>) -> bool {
+    let ok = hooks::ignite(s, dim, p, by);
     if ok {
-        s.set_block(dim, p, st);
+        s.set_block(dim, p, fire);
     }
     ok
 }
@@ -55,6 +62,9 @@ pub fn appeared(s: &mut Server, dim: Dim, p: BlockPos) {
 fn burn(s: &mut Server, dim: Dim, p: BlockPos, chance: i32, age: i32) {
     let old = s.block(dim, p);
     if roll(chance) >= odds(old).1 {
+        return;
+    }
+    if !hooks::burn(s, dim, p) || s.block(dim, p) != old {
         return;
     }
     let new = if roll(age + 10) < 5 { aged(s.world(dim), p, age + roll(5) / 4) } else { 0 };
@@ -110,7 +120,7 @@ pub fn tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
             let odds = (fuel + 40 + difficulty * 7) / (age + 30);
             if fuel > 0 && odds > 0 && roll(100 * y.max(1)) <= odds {
                 let new = aged(w, q, age + roll(5) / 4);
-                s.set_block(dim, q, new);
+                catch(s, dim, q, new, None);
             }
         }
     }
@@ -127,7 +137,7 @@ pub fn lava_tick(s: &mut Server, dim: Dim, p: BlockPos) {
             let above = offset(q, UP);
             if w.loaded(q) && is_air(w.get(above)) && flammable(w, q) {
                 let fire = state_at(w, above);
-                s.set_block(dim, above, fire);
+                catch(s, dim, above, fire, None);
             }
         }
         return;
@@ -142,7 +152,7 @@ pub fn lava_tick(s: &mut Server, dim: Dim, p: BlockPos) {
         }
         if is_air(here) && (0..6).any(|f| flammable(w, offset(q, f))) {
             let fire = state_at(w, q);
-            s.set_block(dim, q, fire);
+            catch(s, dim, q, fire, None);
             return;
         }
     }

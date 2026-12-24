@@ -25,7 +25,7 @@ mod vehicle;
 pub mod village;
 
 pub use crate::xp::spawn as drop_xp;
-pub use acts::{Act, died, forgive, master, on_hurt};
+pub use acts::{Act, died, forgive, loot, master, on_hurt};
 pub use bucket::release;
 pub use climate::{stray, struck};
 pub use gifts::{armoured, hear};

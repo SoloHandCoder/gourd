@@ -164,7 +164,8 @@ impl Server {
         self.conns.retain(|_, p| *p != id);
         if let Some(p) = self.players.remove(&id) {
             p.conn.close();
-            self.broadcast(gourd_protocol::Packet::new(gourd_data::packet::play_s2c::PLAYER_INFO_REMOVE).varint(1).uuid(p.profile.uuid));
+            self.broadcast_of(id, gourd_protocol::Packet::new(gourd_data::packet::play_s2c::PLAYER_INFO_REMOVE).varint(1).uuid(p.profile.uuid));
+            self.plugins.hidden.forget(id);
         }
     }
 }

@@ -6,7 +6,7 @@
 //! If your own plugin causes an event (say `entity.damage(5.0)` inside a handler), other plugins see it at once, but your
 //! own handlers run after the current one has finished, when it's too late to cancel.
 use crate::rt::{act, ask, new_id, rt, run_event, subscribe};
-use crate::{Block, Entity, Item, Location, Outcome, Player, Pos, Setup};
+use crate::{Block, Entity, GameMode, Item, Location, Outcome, Player, Pos, Setup};
 use gourd_plugin_types::{DeathDrops, EventKind, Request};
 use serde::{Deserialize, Serialize};
 use std::panic::Location as CodeLocation;
@@ -99,6 +99,50 @@ impl MoveEvent {
         self.from.block() != self.to.block()
     }
 }
+/// What the block leaves behind. This works only while the event is handled.
+/// ```no_run
+/// # use gourd_plugin::*;
+/// # fn f(server: &mut Setup) {
+/// server.on_block_break(|e| {
+///     if e.block == "iron_ore" {
+///         e.set_drops([("iron_ingot", 1)]);
+///     }
+///     if chance(1.0) {
+///         e.add_drop("diamond");
+///         e.set_xp(e.xp() + 10);
+///     }
+/// });
+/// # }
+/// ```
+impl BlockBreakEvent {
+    /// What will drop with the tool they use. Things inside a chest aren't part of it, they always fall out.
+    pub fn drops(&self) -> Vec<Item> {
+        ask::<Vec<_>>(Request::BlockDrops).into_iter().map(Item).collect()
+    }
+    /// Drops something else, also with the wrong tool or in creative mode.
+    #[track_caller]
+    pub fn set_drops<T: Into<Item>>(&self, items: impl IntoIterator<Item = T>) {
+        act(Request::SetBlockDrops(items.into_iter().map(|i| i.into().0).collect()));
+    }
+    /// The block leaves no items.
+    pub fn no_drops(&self) {
+        act(Request::SetBlockDrops(vec![]));
+    }
+    /// Drops one more item.
+    #[track_caller]
+    pub fn add_drop(&self, item: impl Into<Item>) {
+        let mut all = self.drops();
+        all.push(item.into());
+        self.set_drops(all);
+    }
+    /// Experience points that will come out.
+    pub fn xp(&self) -> i32 {
+        ask(Request::BlockXp)
+    }
+    pub fn set_xp(&self, points: i32) {
+        act(Request::SetBlockXp(points));
+    }
+}
 impl DamageEvent {
     /// The player who was hurt, if it was a player.
     pub fn player(&self) -> Option<Player> {
@@ -135,9 +179,37 @@ impl DeathEvent {
     pub fn keep_inventory(&self) {
         act(Request::SetDeathDrops(DeathDrops::Keep));
     }
-    /// All items are gone, for mobs and players.
+    /// All items and experience are gone, for mobs and players.
     pub fn no_drops(&self) {
         act(Request::SetDeathDrops(DeathDrops::Nothing));
+    }
+    /// What they will leave: the loot of a mob, or all a player carries.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(server: &mut Setup) {
+    /// server.on_death(|e| {
+    ///     if e.entity.is("zombie") {
+    ///         e.set_drops([("gold_nugget", 3)]);
+    ///     } else if e.killer.is_some() && !e.drops().is_empty() {
+    ///         e.add_drop("bone");
+    ///     }
+    /// });
+    /// # }
+    /// ```
+    pub fn drops(&self) -> Vec<Item> {
+        ask::<Vec<_>>(Request::DeathItems).into_iter().map(Item).collect()
+    }
+    /// Leaves something else. The items of a player are lost then, unless you put them into the list.
+    #[track_caller]
+    pub fn set_drops<T: Into<Item>>(&self, items: impl IntoIterator<Item = T>) {
+        act(Request::SetDeathItems(items.into_iter().map(|i| i.into().0).collect()));
+    }
+    /// Leaves one more item.
+    #[track_caller]
+    pub fn add_drop(&self, item: impl Into<Item>) {
+        let mut all = self.drops();
+        all.push(item.into());
+        self.set_drops(all);
     }
     /// The player who died, if it was a player.
     pub fn player(&self) -> Option<Player> {

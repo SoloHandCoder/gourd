@@ -70,11 +70,22 @@ fn toss(s: &mut Server, id: EntityId, item: ItemStack, to: Vec3) {
         i.thrower = Some(id);
     }
 }
+/// What it carries and gives back.
+pub fn carried(b: &Body) -> Vec<ItemStack> {
+    if matches!(b.kind, e::ALLAY | e::PIGLIN) { bag(b) } else { vec![] }
+}
+/// Takes that away.
+pub fn unload(b: &mut Body) -> Vec<ItemStack> {
+    let all = carried(b);
+    if !all.is_empty() {
+        b.nbt.remove("Inventory");
+    }
+    all
+}
 /// Lets go of everything it carries.
 pub fn spill(s: &mut Server, id: EntityId) {
-    let Some(b) = s.body_mut(id).filter(|b| matches!(b.kind, e::ALLAY | e::PIGLIN)) else { return };
-    let (dim, pos, items) = (b.dim, b.pos, bag(b));
-    b.nbt.remove("Inventory");
+    let Some(b) = s.body_mut(id) else { return };
+    let (dim, pos, items) = (b.dim, b.pos, unload(b));
     items.into_iter().for_each(|i| _ = s.drop_item(dim, pos, [0.0, 0.1, 0.0], i, 10));
 }
 

@@ -1,6 +1,7 @@
 use crate::rt::{act, ask};
-use crate::{Block, Item, Player, Pos, Ticks, World};
-use gourd_plugin_types::{BlockPos, EntityChange, EntityInfo, EntityRef, Request, Slot};
+use crate::{Block, Container, Item, Player, Pos, Ticks, World};
+use gourd_plugin_types::state;
+use gourd_plugin_types::{BlockPos, ContainerRef, EntityChange, EntityInfo, EntityRef, Request, Slot};
 use serde::{Deserialize, Serialize};
 
 /// Anything that isn't a block: mobs, dropped items, arrows, holograms and [players](Player).
@@ -255,6 +256,122 @@ impl Entity {
     #[track_caller]
     pub fn stop_riding(&self) {
         self.change(EntityChange::Ride(None));
+    }
+    fn state(&self, bit: u32) -> bool {
+        ask::<u32>(Request::EntityState(self.0)) & bit != 0
+    }
+    pub fn is_on_fire(&self) -> bool {
+        self.state(state::BURNING)
+    }
+    pub fn is_glowing(&self) -> bool {
+        self.state(state::GLOWING)
+    }
+    /// By a potion or a plugin. For players that a plugin hides, see [`Player::can_see`].
+    pub fn is_invisible(&self) -> bool {
+        self.state(state::INVISIBLE)
+    }
+    pub fn is_silent(&self) -> bool {
+        self.state(state::SILENT)
+    }
+    pub fn has_gravity(&self) -> bool {
+        !self.state(state::NO_GRAVITY)
+    }
+    /// Young animals, and small zombies.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(cow: Entity) {
+    /// if cow.is_baby() {
+    ///     cow.set_baby(false); // grown up at once
+    /// }
+    /// # }
+    /// ```
+    pub fn is_baby(&self) -> bool {
+        self.state(state::BABY)
+    }
+    /// Makes an animal, villager or zombie young or grown up.
+    #[track_caller]
+    pub fn set_baby(&self, on: bool) {
+        self.change(EntityChange::Baby(on));
+    }
+    pub fn is_tamed(&self) -> bool {
+        self.state(state::TAME)
+    }
+    /// Pets that were told to sit.
+    pub fn is_sitting(&self) -> bool {
+        self.state(state::SITTING)
+    }
+    /// Players in a bed.
+    pub fn is_sleeping(&self) -> bool {
+        self.state(state::SLEEPING)
+    }
+    /// Players who fly with an elytra.
+    pub fn is_gliding(&self) -> bool {
+        self.state(state::GLIDING)
+    }
+    /// Players who swim, not those who only stand in water.
+    pub fn is_swimming(&self) -> bool {
+        self.state(state::SWIMMING)
+    }
+    /// The unique id of the player a pet belongs to, as in [`Player::uuid`]. They may be offline.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(player: Player, wolf: Entity) {
+    /// if wolf.owner() == Some(player.uuid()) {
+    ///     player.message("That's your dog");
+    /// }
+    /// # }
+    /// ```
+    pub fn owner(&self) -> Option<String> {
+        ask::<Option<u128>>(Request::OwnerOf(self.0)).map(|u| format!("{u:032x}"))
+    }
+    /// Makes an animal the pet of a player.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(player: Player) {
+    /// if let Some(wolf) = player.world().spawn("wolf", player.position()) {
+    ///     wolf.tame(player);
+    /// }
+    /// # }
+    /// ```
+    #[track_caller]
+    pub fn tame(&self, owner: impl Into<Player>) {
+        self.change(EntityChange::Owner(Some(owner.into().0.0.uuid)));
+    }
+    /// The pet belongs to nobody any more and is wild again.
+    #[track_caller]
+    pub fn untame(&self) {
+        self.change(EntityChange::Owner(None));
+    }
+    /// What a minecart or boat with a chest, or a donkey, mule or llama with one carries. `None` if it has no chest.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(player: Player) {
+    /// if let Some(chest) = player.vehicle().and_then(|donkey| donkey.container()) {
+    ///     chest.add(("wheat", 16));
+    /// }
+    /// # }
+    /// ```
+    pub fn container(&self) -> Option<Container> {
+        Some(Container(ContainerRef::Entity(self.0))).filter(Container::exists)
+    }
+    /// Whom a mob is attacking.
+    pub fn target(&self) -> Option<Entity> {
+        ask::<Option<_>>(Request::TargetOf(self.0)).map(Entity)
+    }
+    /// Lets a mob attack someone, or nobody. Peaceful animals have no way to attack.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(player: Player) {
+    /// for mob in player.nearby(10.0) {
+    ///     if mob.target() == Some(player.into()) {
+    ///         mob.set_target(None::<Entity>);
+    ///     }
+    /// }
+    /// # }
+    /// ```
+    #[track_caller]
+    pub fn set_target(&self, target: Option<impl Into<Entity>>) {
+        self.change(EntityChange::Target(target.map(|t| t.into().0)));
     }
     pub fn vehicle(&self) -> Option<Entity> {
         self.info().vehicle.map(Entity)

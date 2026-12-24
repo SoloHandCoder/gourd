@@ -104,6 +104,10 @@ impl Server {
                 self.throw_item(id, item);
             }
         } else if (1..=45).contains(&slot) {
+            if !crate::plugins::hooks::creative_click(self, id, slot as i32, &item) {
+                return self.send_inventory(id);
+            }
+            let Some(p) = self.players.get_mut(&id).filter(|p| p.creative()) else { return };
             p.inventory.slots[slot as usize] = item;
             crate::containers::client_set(self, id, slot as usize);
             self.held_item_changed(id);

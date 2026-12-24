@@ -138,6 +138,9 @@ pub fn can_grow(w: &World, p: BlockPos, s: State) -> bool {
 
 /// Turns a sapling (or azalea, or propagule) into a tree. False if there is no room.
 pub fn grow(s: &mut Server, dim: Dim, p: BlockPos, sapling: State) -> bool {
+    if !crate::plugins::hooks::grow(s, dim, p, sapling) || s.block(dim, p) != sapling {
+        return false;
+    }
     let w = s.world(dim);
     let big = square(w, p, sapling);
     let kind = match info(sapling).block {

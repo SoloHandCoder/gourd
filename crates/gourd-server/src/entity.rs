@@ -1,5 +1,6 @@
 //! What players, mobs, items and projectiles have in common, and showing them to clients.
 use crate::net::Conn;
+use crate::plugins::hidden::Hidden;
 use crate::server::Server;
 use bytes::Bytes;
 use gourd_data::fast::{HashMap, HashSet};
@@ -315,6 +316,11 @@ impl Body {
     pub(crate) fn passengers_packet(&self) -> Bytes {
         Packet::new(s2c::SET_PASSENGERS).varint(self.id).list(self.passengers.iter(), |p, i| p.varint(*i)).build()
     }
+    /// The same without those a viewer must not know about.
+    fn passengers_for(&self, viewer: EntityId, hidden: &Hidden) -> Bytes {
+        let seen: Vec<EntityId> = self.passengers.iter().copied().filter(|p| hidden.sees(viewer, *p)).collect();
+        Packet::new(s2c::SET_PASSENGERS).varint(self.id).list(seen.into_iter(), |p, i| p.varint(i)).build()
+    }
 
     /// Has changes that can't wait for the update interval.
     fn urgent(&self) -> bool {
@@ -415,7 +421,7 @@ struct Viewer {
     z: f64,
     range: f64,
 }
-type Boarded = Vec<(EntityId, Conn)>;
+type Boarded = Vec<(EntityId, EntityId, Conn)>;
 /// The viewers of a dimension by place: for every cell of 64 blocks those who may see something there.
 #[derive(Default)]
 struct Audience(HashMap<(i32, i32), Vec<Viewer>>);
@@ -434,12 +440,12 @@ impl Audience {
 
 impl Body {
     /// Updates which of the players in its dimension see it and sends them what changed.
-    fn show(&mut self, viewers: &[Viewer], conns: &HashMap<EntityId, Conn>, quiet: bool, boarded: &mut Boarded) {
+    fn show(&mut self, viewers: &[Viewer], conns: &HashMap<EntityId, Conn>, quiet: bool, hidden: &Hidden, boarded: &mut Boarded) {
         let range = self.ty().range as f64 * 16.0;
         let ([x, _, z], id) = (self.pos, self.id);
         let sees = |v: &&Viewer| {
             let (dx, dz, r) = (v.x - x, v.z - z, range.min(v.range));
-            dx * dx + dz * dz <= r * r && v.id != id
+            dx * dx + dz * dz <= r * r && v.id != id && hidden.sees(v.id, id)
         };
         let sees: Vec<EntityId> = viewers.iter().filter(sees).map(|v| v.id).collect();
         if sees.len() != self.seen_by.len() || !sees.iter().all(|v| self.seen_by.contains(v)) {
@@ -452,9 +458,14 @@ impl Body {
             });
         }
         let (out, own) = if quiet && !self.urgent() { Default::default() } else { self.changes() };
+        // who sits here is not the same for everyone if one of them is hidden
+        let seats = self.passengers.iter().any(|p| hidden.has(*p)).then(|| self.passengers_packet());
+        let send = |c: &Conn, v: EntityId, p: &Bytes| {
+            c.send_bytes(if seats.as_ref() == Some(p) { self.passengers_for(v, hidden) } else { p.clone() });
+        };
         if !out.is_empty() || !own.is_empty() {
-            for c in self.seen_by.iter().filter_map(|v| conns.get(v)) {
-                out.iter().chain(&own).for_each(|p| c.send_bytes(p.clone()));
+            for (v, c) in self.seen_by.iter().filter_map(|v| Some((*v, conns.get(v)?))) {
+                out.iter().chain(&own).for_each(|p| send(c, v, p));
             }
             if let Some(c) = conns.get(&id) {
                 own.iter().for_each(|p| c.send_bytes(p.clone()));
@@ -462,10 +473,11 @@ impl Body {
         }
         if sees.len() > self.seen_by.len() {
             let packets = self.spawn_packets();
-            for c in sees.iter().filter(|v| self.seen_by.insert(**v)).filter_map(|v| conns.get(v)) {
-                packets.iter().for_each(|p| c.send_bytes(p.clone()));
-                boarded.extend(self.vehicle.map(|id| (id, c.clone())));
+            for (v, c) in sees.iter().filter(|v| !self.seen_by.contains(v)).filter_map(|v| Some((*v, conns.get(v)?))) {
+                packets.iter().for_each(|p| send(c, v, p));
+                boarded.extend(self.vehicle.map(|id| (id, v, c.clone())));
             }
+            self.seen_by.extend(sees);
         }
     }
 }
@@ -537,12 +549,15 @@ impl Server {
         if body.cargo.is_empty() {
             crate::cargo::load(&mut body);
         }
+        let item = match &kind {
+            Kind::Item(i) if crate::plugins::hooks::hears(self, gourd_plugin_types::EventKind::ItemSpawn) => Some(i.item.clone()),
+            _ => None,
+        };
         crate::devices::spawned(self, &body);
         self.world_mut(dim).entities.insert(id, Entity { body, kind, removed: false });
-        if mob
-            && !self.allowed(crate::events::Event::MobSpawn { entity: id, cancelled: false })
-            && let Some(e) = self.world_mut(dim).entities.get_mut(&id)
-        {
+        let refused = mob && !self.allowed(crate::events::Event::MobSpawn { entity: id, cancelled: false })
+            || item.is_some_and(|i| !crate::plugins::hooks::item_spawn(self, id, &i));
+        if refused && let Some(e) = self.world_mut(dim).entities.get_mut(&id) {
             e.removed = true; // callers still find it until the end of the tick
         }
         id
@@ -588,11 +603,12 @@ impl Server {
         }
         // passengers that appeared for someone: their vehicle must be announced again
         let mut boarded: Boarded = vec![];
+        let hidden = &self.plugins.hidden;
         for p in self.players.values_mut() {
             // the body stays for the falling over animation
-            let hidden = p.dead && p.vitals.death_time > 20 || p.credits;
-            let around = if hidden { &[] } else { viewers[p.body.dim as usize].at(p.body.pos) };
-            p.body.show(around, &conns, false, &mut boarded);
+            let gone = p.dead && p.vitals.death_time > 20 || p.credits;
+            let around = if gone { &[] } else { viewers[p.body.dim as usize].at(p.body.pos) };
+            p.body.show(around, &conns, false, hidden, &mut boarded);
         }
         for w in &mut self.worlds {
             let around = &viewers[w.dim as usize];
@@ -604,7 +620,7 @@ impl Server {
                     let shown = crate::contain::survives(|| {
                         // mobs move every tick but clients only need a position every few
                         let quiet = matches!(e.kind, Kind::Mob(_)) && (e.body.age as i32 + e.body.id) % e.body.ty().interval.max(1) != 0;
-                        e.body.show(around.at(e.body.pos), &conns, quiet, &mut boarded);
+                        e.body.show(around.at(e.body.pos), &conns, quiet, hidden, &mut boarded);
                     });
                     if !shown {
                         failed.lock().unwrap().push(e.body.id);
@@ -620,9 +636,9 @@ impl Server {
             }
             w.faulty.extend(failed.into_inner().unwrap());
         }
-        for (vehicle, conn) in boarded {
+        for (vehicle, viewer, conn) in boarded {
             if let Some(b) = self.body(vehicle) {
-                conn.send_bytes(b.passengers_packet());
+                conn.send_bytes(b.passengers_for(viewer, &self.plugins.hidden));
             }
         }
     }

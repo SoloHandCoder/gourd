@@ -1,6 +1,6 @@
 use crate::rt::{act, ask};
-use crate::{Block, Entity, Hit, Item, Sound, Ticks};
-use gourd_plugin_types::{Audience, GameMode, ItemData, PlayerChange, PlayerInfo, Request, Slot, UiChange};
+use crate::{Block, Container, Entity, Hit, Item, Sign, Sound, Ticks};
+use gourd_plugin_types::{Audience, ContainerRef, GameMode, ItemData, PlayerChange, PlayerInfo, Request, Slot, UiChange};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -265,6 +265,49 @@ impl Player {
         act(Request::RunCommand(Some(self.0.0), command.to_string()));
     }
 
+    /// Has this player been here before today's visit? `false` for somebody who joined for the first time.
+    pub fn played_before(&self) -> bool {
+        ask(Request::PlayedBefore(self.0.0))
+    }
+
+    // ---- who sees whom ----
+
+    fn hidden(&self, from: Option<Player>, hide: bool) {
+        act(Request::HidePlayer { player: self.0.0, from: from.map(|p| p.0.0), hide });
+    }
+    /// Hides them from everyone, also from those who join later: they vanish from the world, the player list and Tab
+    /// suggestions. It lasts until [`show`](Self::show), until they leave or until your plugin stops.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(server: &mut Setup) {
+    /// server.command("vanish", |ctx| {
+    ///     let me = ctx.player()?;
+    ///     me.hide();
+    ///     players().iter().filter(|p| p.is_op()).for_each(|p| me.show_to(p));
+    ///     Ok(())
+    /// }).op();
+    /// # }
+    /// ```
+    pub fn hide(&self) {
+        self.hidden(None, true);
+    }
+    /// Shows them to everyone again. If another plugin hides them too, they stay hidden.
+    pub fn show(&self) {
+        self.hidden(None, false);
+    }
+    /// Hides them from one other player.
+    pub fn hide_from(&self, viewer: impl Into<Player>) {
+        self.hidden(Some(viewer.into()), true);
+    }
+    /// Shows them to one other player, also while they are hidden from everyone else.
+    pub fn show_to(&self, viewer: impl Into<Player>) {
+        self.hidden(Some(viewer.into()), false);
+    }
+    /// `false` if a plugin hides the other one from this player. Walls and distance don't matter.
+    pub fn can_see(&self, other: impl Into<Player>) -> bool {
+        ask(Request::CanSee(self.0.0, other.into().0.0))
+    }
+
     // ---- rights ----
 
     pub fn is_op(&self) -> bool {
@@ -387,6 +430,35 @@ impl Player {
         act(Request::CloseMenu(self.0.0));
     }
 
+    /// Their ender chest.
+    pub fn ender_chest(&self) -> Container {
+        Container(ContainerRef::Ender(self.0.0))
+    }
+    /// The chest, furnace or other container they have open right now.
+    pub fn opened_container(&self) -> Option<Container> {
+        ask::<Option<_>>(Request::OpenedContainer(self.0.0)).map(Container)
+    }
+    /// Opens a container for them, from any distance. Everything they take or put in is real.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(server: &mut Setup) {
+    /// server.command("ec", |ctx| {
+    ///     let me = ctx.player()?;
+    ///     me.open_container(me.ender_chest());
+    ///     Ok(())
+    /// });
+    /// # }
+    /// ```
+    #[track_caller]
+    pub fn open_container(&self, container: Container) {
+        act(Request::ShowContainer(self.0.0, container.0));
+    }
+    /// Lets them write on a sign near them. What they wrote arrives in [`on_sign_edit`](crate::Setup::on_sign_edit).
+    #[track_caller]
+    pub fn edit_sign(&self, sign: &Sign) {
+        act(Request::EditSign(self.0.0, sign.block.pos, sign.front));
+    }
+
     // ---- looking ----
 
     /// The block they look at, up to `distance` blocks away.
@@ -449,7 +521,7 @@ pub struct ItemMatch {
 }
 impl ItemMatch {
     #[track_caller]
-    fn matches(&self, i: &Item) -> bool {
+    pub(crate) fn matches(&self, i: &Item) -> bool {
         match &self.tag {
             Some(t) => i.has_tag(t),
             None => i.is(&self.pattern),

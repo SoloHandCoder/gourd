@@ -103,16 +103,25 @@ pub fn fill(s: &mut Server, id: EntityId, player: Option<EntityId>) {
         crate::loot::with_seed(seed, || containers::scatter(&mut b.cargo, loot));
     }
 }
+/// Everything it carries, and the chest itself of an animal.
+pub fn carried(b: &Body) -> Vec<ItemStack> {
+    let chest = has_chest(b).then(|| ItemStack::new(item::CHEST, 1));
+    b.cargo.iter().filter(|i| !i.is_empty()).cloned().chain(chest).collect()
+}
+/// Takes all of that away.
+pub fn unload(b: &mut Body) -> Vec<ItemStack> {
+    let all = carried(b);
+    b.cargo.clear();
+    if has_chest(b) {
+        b.nbt.set("ChestedHorse", false);
+    }
+    all
+}
 /// Everything it carries falls to the ground.
 pub fn spill(s: &mut Server, id: EntityId) {
     fill(s, id, None);
     let Some(b) = s.body_mut(id) else { return };
-    let (dim, pos, mut cargo) = (b.dim, b.pos, std::mem::take(&mut b.cargo));
-    if has_chest(b) {
-        // the chest itself; the animal has none any more
-        b.nbt.set("ChestedHorse", false);
-        cargo.push(ItemStack::new(item::CHEST, 1));
-    }
+    let (dim, pos, cargo) = (b.dim, b.pos, unload(b));
     for i in cargo {
         let r = || random_range(-0.05..0.05);
         s.drop_item(dim, pos, [r(), 0.2, r()], i, 10);
@@ -187,12 +196,25 @@ fn open(s: &mut Server, player: EntityId, id: EntityId) -> bool {
     if watching && b.nbt.get("LootTable").is_some() {
         return false;
     }
+    if !crate::plugins::hooks::open_container(s, player, dim, block_pos(pos), Some(id))
+        || s.entity(id).is_none_or(|e| e.removed)
+        || !s.players.contains_key(&player)
+    {
+        return true;
+    }
     fill(s, id, Some(player));
     containers::open_cargo(s, player, id);
     if container && !watching {
         crate::devices::vibration::emit(s, dim, game_event::CONTAINER_OPEN, pos, Some(player));
     }
     true
+}
+
+/// Shows a player what something carries from any distance, for plugins.
+pub fn show(s: &mut Server, player: EntityId, id: EntityId) {
+    if open(s, player, id) {
+        containers::from_anywhere(s, player, id);
+    }
 }
 
 /// Things lying around and carts to put something in, by block. Hoppers share it within a tick.

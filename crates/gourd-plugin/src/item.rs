@@ -125,6 +125,17 @@ impl Item {
     pub fn get_tag(&self) -> Option<&str> {
         self.0.tag.as_deref()
     }
+    /// How many of it fit in one slot: `item("egg").max_stack()` is 16.
+    pub fn max_stack(&self) -> i32 {
+        self.limits().0
+    }
+    /// How much use it lasts, 0 if it never breaks: `item("diamond_sword").max_durability()` is 1561.
+    pub fn max_durability(&self) -> i32 {
+        self.limits().1
+    }
+    fn limits(&self) -> (i32, i32) {
+        ask(Request::ItemLimits(self.0.clone()))
+    }
     /// Is it this kind of item (`"stick"`) or in this group (`"#logs"`, `"#swords"`)? Comparing with `==` does the same.
     #[track_caller]
     pub fn is(&self, what: &str) -> bool {

@@ -35,7 +35,7 @@ pub fn state(text: &str) -> Result<State, String> {
 }
 
 fn tag(registry: &str, name: &str) -> Result<&'static [u16], String> {
-    let tags = &gourd_data::TAGS[registry];
+    let tags = gourd_data::TAGS.get(registry).ok_or("there are no groups of these")?;
     let key = strip_ns(name.trim_start_matches('#'));
     tags.get(key).map(|v| &v[..]).ok_or_else(|| unknown("group", name, tags.keys().map(|k| k.as_str())))
 }

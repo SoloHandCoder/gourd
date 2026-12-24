@@ -228,7 +228,7 @@ impl Server {
             }
             c2s::ATTACK => {
                 let target = r.varint()?;
-                if !crate::mobs::attack_vehicle(self, id, target) {
+                if self.sees(id, target) && !crate::mobs::attack_vehicle(self, id, target) {
                     crate::combat::player_attack(self, id, target);
                 }
             }
@@ -314,7 +314,7 @@ impl Server {
         p.body.on_ground = on_ground;
         if on_ground {
             let (dim, fell) = (p.body.dim, p.body.fall_distance + (from[1] - to[1]).max(0.0));
-            crate::blocks::stepped_on(self, dim, to, fell);
+            crate::blocks::stepped_on(self, id, dim, to, fell);
         }
         crate::survival::moved(self, id, from, to, on_ground);
         Ok(())
@@ -357,6 +357,7 @@ impl Server {
             1 | 2 => {
                 p.sprinting = action == 1;
                 p.body.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 3, action == 1);
+                crate::plugins::hooks::sprint(self, id, action == 1);
             }
             _ => crate::survival::player_command(self, id, action),
         }

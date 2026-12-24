@@ -58,6 +58,14 @@ pub fn registry(name: &str) -> Vec<String> {
 }
 /// What is in a tag, in the order of the numbers: `tag("item", "planks")`. `registry("tag/item")` gives the names of all tags
 /// of items.
+/// ```no_run
+/// # use gourd_plugin::*;
+/// # fn f() {
+/// for wood in tag("block", "logs") {
+///     log!("{wood} is a log");
+/// }
+/// # }
+/// ```
 pub fn tag(registry: &str, name: &str) -> Vec<String> {
     self::registry(&format!("tag/{registry}/{name}"))
 }

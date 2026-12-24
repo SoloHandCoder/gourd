@@ -53,6 +53,8 @@ pub struct Menu {
     pub dim: Dim,
     /// The block it belongs to; meaningless for custom menus.
     pub pos: BlockPos,
+    /// A plugin showed it, so the player needn't be near.
+    anywhere: bool,
     source: Source,
     /// Slots after the ones of `source`.
     items: Vec<ItemStack>,
@@ -307,6 +309,10 @@ pub fn open_block(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos) -> bool
     if spectator && size == 0 {
         return true;
     }
+    let used = class != "LecternBlock" || prop_on(state, "has_book");
+    if used && (!crate::plugins::hooks::open_container(s, id, dim, pos, None) || s.block(dim, pos) != state || !s.players.contains_key(&id)) {
+        return true;
+    }
     let mut title = Nbt::from_json(&Text::translate(title, []).0);
     let source = match class {
         "EnderChestBlock" => {
@@ -375,11 +381,15 @@ fn open(
         Source::Cargo(e) if kind == Kind::Mount => s.body(e).map(|b| (e, crate::cargo::columns(b))),
         _ => None,
     };
+    let state = s.block(dim, pos);
     let Some(p) = s.players.get_mut(&id) else { return };
     let window = p.sync.last_window % 100 + 1;
-    let lifts_lid = p.gamemode != GameMode::Spectator && !matches!(kind, Kind::Custom | Kind::Merchant) && !matches!(source, Source::Cargo(_));
+    // plugins can show an ender chest where there is none
+    let anywhere = matches!(source, Source::EnderChest) && gourd_data::block_of(state).class != "EnderChestBlock";
+    let lidless = anywhere || matches!(kind, Kind::Custom | Kind::Merchant) || matches!(source, Source::Cargo(_));
+    let lifts_lid = p.gamemode != GameMode::Spectator && !lidless;
     p.sync.last_window = window;
-    p.menu = Some(Menu { id: window, kind, dim, pos, source, items, station, remote: vec![], data: vec![], state: 0, menu_id, lifts_lid });
+    p.menu = Some(Menu { id: window, kind, dim, pos, anywhere, source, items, station, remote: vec![], data: vec![], state: 0, menu_id, lifts_lid });
     p.send(match mount {
         Some((e, columns)) => Packet::new(s2c::MOUNT_SCREEN_OPEN).varint(window).varint(columns as i32).i32(e),
         None => Packet::new(s2c::OPEN_SCREEN).varint(window).varint(ty as i32).nbt(&title),
@@ -401,6 +411,31 @@ pub fn open_custom(s: &mut Server, player: EntityId, title: Text, rows: u8, mut 
     let ty = menu::GENERIC_9X1 + rows as u16 - 1;
     let at = (p.body.dim, p.body.block_pos());
     open(s, player, Kind::Custom, ty, title.to_nbt(), at, Source::Loose, Station::default(), items, menu_id);
+}
+/// Shows a player their ender chest wherever they are.
+pub fn open_ender(s: &mut Server, id: EntityId) {
+    let Some(p) = s.players.get(&id) else { return };
+    let (at, title) = ((p.body.dim, p.body.block_pos()), Text::translate("container.enderchest", []).to_nbt());
+    open(s, id, Kind::Chest, menu::GENERIC_9X3, title, at, Source::EnderChest, Station::default(), vec![], 0);
+}
+/// Opens a block for a player who may be far away. False if it has no window with items.
+pub fn open_remote(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos) -> bool {
+    let state = s.block(dim, pos);
+    if window(state).is_none_or(|w| w.1 == NO_MENU || w.3 == 0) || prop(state, "has_book") == Some("false") {
+        return false;
+    }
+    open_block(s, id, dim, pos);
+    if let Some(m) = s.players.get_mut(&id).and_then(|p| p.menu.as_mut()).filter(|m| (m.dim, m.pos) == (dim, pos)) {
+        m.anywhere = true;
+    }
+    true
+}
+/// The window of this cart, boat or animal stays open wherever the player goes.
+pub fn from_anywhere(s: &mut Server, player: EntityId, id: EntityId) {
+    let menu = s.players.get_mut(&player).and_then(|p| p.menu.as_mut());
+    if let Some(m) = menu.filter(|m| matches!(m.source, Source::Cargo(e) if e == id)) {
+        m.anywhere = true;
+    }
 }
 /// Opens the window of a cart, boat or animal.
 pub fn open_cargo(s: &mut Server, player: EntityId, id: EntityId) {
@@ -465,6 +500,10 @@ fn finish(s: &mut Server, id: EntityId) {
     loose.extend(p.inventory.slots[1..5].iter_mut().map(std::mem::take));
     p.inventory.slots[0] = ItemStack::EMPTY;
     let menu = p.menu.take();
+    let block = menu
+        .as_ref()
+        .filter(|m| !matches!(m.kind, Kind::Custom | Kind::Merchant) && !m.nowhere())
+        .map(|m| (m.dim, m.pos, if let Source::Cargo(e) = m.source { Some(e) } else { None }));
     let custom = menu.as_ref().filter(|m| m.kind == Kind::Custom).map(|m| m.menu_id);
     if let Some(m) = menu
         && m.kind.loose() > 0
@@ -474,7 +513,8 @@ fn finish(s: &mut Server, id: EntityId) {
             for i in m.items {
                 s.drop_from_player(id, i);
             }
-            return hand_back(s, id, loose);
+            hand_back(s, id, loose);
+            return block.into_iter().for_each(|(dim, pos, e)| crate::plugins::hooks::close_container(s, id, dim, pos, e));
         }
         let result = m.kind.result();
         loose.extend(m.items.into_iter().enumerate().filter(|(i, _)| m.kind != Kind::Crafter && Some(*i) != result).map(|i| i.1));
@@ -482,6 +522,9 @@ fn finish(s: &mut Server, id: EntityId) {
     hand_back(s, id, loose);
     if let Some(menu) = custom {
         s.fire(&mut Event::MenuClose { player: id, menu });
+    }
+    if let Some((dim, pos, e)) = block {
+        crate::plugins::hooks::close_container(s, id, dim, pos, e);
     }
 }
 fn hand_back(s: &mut Server, id: EntityId, loose: Vec<ItemStack>) {
@@ -546,7 +589,28 @@ fn lids(s: &mut Server, id: EntityId, opened: bool) {
     }
 }
 
+/// What a window shows.
+pub enum Holds {
+    /// What is in a block, or two for a double chest.
+    Blocks(BlockPos),
+    Ender,
+    /// What a cart, boat or animal carries.
+    Cargo(EntityId),
+    Nothing,
+}
 impl Menu {
+    /// An ender chest without a block.
+    fn nowhere(&self) -> bool {
+        self.anywhere && matches!(self.source, Source::EnderChest)
+    }
+    pub fn holds(&self) -> Holds {
+        match self.source {
+            Source::Blocks(_) => Holds::Blocks(self.pos),
+            Source::EnderChest => Holds::Ender,
+            Source::Cargo(e) => Holds::Cargo(e),
+            Source::Merchant(_) | Source::Loose => Holds::Nothing,
+        }
+    }
     /// Items that lie in the window itself.
     pub fn loose(&self) -> &[ItemStack] {
         &self.items
@@ -631,14 +695,14 @@ fn valid(s: &Server, p: &Player) -> bool {
         return !p.dead && s.body(e).is_some_and(near) && s.mob(e).is_some_and(|m| m.alive() && m.villager.is_some());
     }
     if let Source::Cargo(e) = m.source {
-        let Some(e) = s.world(m.dim).entities.get(&e).filter(|e| !e.removed && p.body.dim == m.dim && !p.dead) else { return false };
+        let Some(e) = s.world(m.dim).entities.get(&e).filter(|e| !e.removed && !p.dead && (m.anywhere || p.body.dim == m.dim)) else { return false };
         // a chest was put on or taken off
         let same = m.own(&s.worlds, &p.ender_chest).is_some_and(|own| own.len() == m.remote.len());
         let alive = e.mob().is_none_or(|m| m.alive());
-        return same && alive && crate::combat::within(p, &crate::physics::body_box(&e.body), 4.0);
+        return same && alive && (m.anywhere || crate::combat::within(p, &crate::physics::body_box(&e.body), 4.0));
     }
-    let same_block = window(s.block(m.dim, m.pos)).is_some_and(|w| w.0 == m.kind);
-    let here = p.body.dim == m.dim && distance(p.body.eye(), center(m.pos)) <= 9.0;
+    let same_block = m.nowhere() || window(s.block(m.dim, m.pos)).is_some_and(|w| w.0 == m.kind);
+    let here = m.anywhere || p.body.dim == m.dim && distance(p.body.eye(), center(m.pos)) <= 9.0;
     same_block && here && !p.dead && m.own(&s.worlds, &p.ender_chest).is_some()
 }
 
@@ -738,6 +802,7 @@ fn store(s: &mut Server, id: EntityId, v: View) {
                 crate::progress::count(s, id, "enchant_item", 1);
                 let f = crate::progress::Facts { item: Some(&item), number: levels as i64, ..Default::default() };
                 crate::progress::trigger(s, id, "enchanted_item", f);
+                crate::plugins::hooks::enchant(s, id, &item, levels);
             }
             Fx::Brewed(potion) => {
                 let name = gourd_data::name_of("potion", potion);

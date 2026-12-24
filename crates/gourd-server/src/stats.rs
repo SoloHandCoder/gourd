@@ -324,6 +324,9 @@ impl Server {
         if broke {
             crate::progress::award(self, id, Stat::new(crate::progress::Kind::Broken, worn.id), 1);
             self.entity_event(id, [47, 48, 52, 51, 50, 49][slot]);
+            if !worn.is_empty() {
+                crate::plugins::hooks::tool_break(self, id, &worn);
+            }
         }
     }
     /// Plays a client-side animation or sound tied to an entity: 3 death, 35 totem, 47-52 broken equipment...

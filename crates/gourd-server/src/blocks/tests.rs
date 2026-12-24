@@ -330,14 +330,14 @@ fn fire_and_portals() {
     s.rules.fire_spread_radius_around_player = -1;
     // netherrack burns for ever, stone does not
     put(&mut s, (0, 63, 0), "netherrack");
-    assert!(super::fire::ignite(&mut s, D, (0, 64, 0)) && super::fire::ignite(&mut s, D, (5, 64, 0)));
+    assert!(super::fire::ignite(&mut s, D, (0, 64, 0), None) && super::fire::ignite(&mut s, D, (5, 64, 0), None));
     run(&mut s, 1500);
     expect(&s, (0, 64, 0), "fire");
     expect(&s, (5, 64, 0), "air");
     for x in 0..5 {
         put(&mut s, (x, 64, 20), "oak_planks");
     }
-    assert!(super::fire::ignite(&mut s, D, (0, 65, 20)));
+    assert!(super::fire::ignite(&mut s, D, (0, 65, 20), None));
     run(&mut s, 6000);
     let left = (0..5).filter(|x| is(s.block(D, (*x, 64, 20)), block::OAK_PLANKS)).count();
     assert!(left < 5, "{left} planks left");
@@ -348,7 +348,7 @@ fn fire_and_portals() {
             }
         }
     }
-    assert!(super::fire::ignite(&mut s, D, (1, 65, -10)));
+    assert!(super::fire::ignite(&mut s, D, (1, 65, -10), None));
     for (x, y) in [(1, 65), (2, 65), (1, 67), (2, 67)] {
         expect(&s, (x, y, -10), "nether_portal[axis=x]");
     }

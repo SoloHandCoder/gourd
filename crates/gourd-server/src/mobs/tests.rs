@@ -228,7 +228,7 @@ fn nothing_worn_drops_without_mob_drops() {
     s.rules.mob_drops = false;
     let id = mob(&mut s, e::PIG, 8.0);
     s.body_mut(id).unwrap().gear[1] = ItemStack::new(item::SADDLE, 1);
-    died(&mut s, id, Cause::new(damage_type::GENERIC), true);
+    died(&mut s, id, Cause::new(damage_type::GENERIC), true, None);
     assert_eq!(items(&s, item::SADDLE), 0);
 }
 

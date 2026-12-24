@@ -213,7 +213,7 @@ fn pick_up(s: &mut Server, dim: Dim, cells: &HashMap<(i32, i32, i32), Vec<Entity
                 e.body.meta.set(metadata::ITEM_ENTITY_DATA_ITEM, |p| p.item(&it.item));
             }
             let pos = e.body.pos;
-            s.broadcast_near(dim, pos, 64.0, Packet::new(s2c::TAKE_ITEM_ENTITY).varint(*id).varint(player).varint(taken), None);
+            s.broadcast_near_of(player, dim, pos, 64.0, Packet::new(s2c::TAKE_ITEM_ENTITY).varint(*id).varint(player).varint(taken), None);
             crate::progress::award(s, player, Stat::new(crate::progress::Kind::PickedUp, picked.id), taken);
             if let Some(from) = thrower {
                 let f = Facts { item: Some(&picked), entity: Some(from), ..Default::default() };
