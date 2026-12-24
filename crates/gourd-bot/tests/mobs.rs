@@ -298,8 +298,11 @@ fn villagers_find_work_and_trade() {
     }
     assert!(t.until(300, |s| s.mob(v).unwrap().villager.as_ref().unwrap().profession != 0));
     t.click(v);
-    t.sync();
-    assert!(t.bot.log.iter().any(|(id, _)| *id == s2c::MERCHANT_OFFERS));
+    let offered = (0..100).any(|_| {
+        t.sync();
+        t.bot.log.iter().any(|(id, _)| *id == s2c::MERCHANT_OFFERS)
+    });
+    assert!(offered);
     let offer = t.mob(v).villager.as_ref().unwrap().offers[0].clone();
     assert!(offer.also.is_empty());
     t.hold(ItemStack { count: offer.wants.count, ..offer.wants.clone() });

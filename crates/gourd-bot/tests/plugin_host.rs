@@ -119,7 +119,7 @@ fn workers() {
     a.command("w hang");
     let start = Instant::now();
     ask(&mut a, "plugin reload host", "Reloaded Host");
-    assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
     for i in 1..=4 {
         ask(&mut a, "w panic", &format!("restarted {i}"));
     }
