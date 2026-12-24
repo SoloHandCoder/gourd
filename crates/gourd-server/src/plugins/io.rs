@@ -1,7 +1,7 @@
 //! Answers [`Io`]: what every part of a plugin can use on its own thread, without the game.
 use super::api;
 use super::instance::Ctx;
-use super::workers::{Event, Job, Shared};
+use super::workers::{Event, Job, Mailbox, Shared};
 use gourd_plugin_types::{Io, MAIN, Request, encode};
 use serde::Serialize;
 use std::sync::Arc;
@@ -35,9 +35,12 @@ pub fn answer(c: &mut Ctx, io: Io) -> Answer {
         _ => {}
     }
     // a slow disk is not the plugin's fault
+    let disk = matches!(io, Io::ReadFile(_) | Io::WriteFile(..) | Io::AppendFile(..) | Io::DeleteFile(_) | Io::ListFiles(_));
     let start = Instant::now();
     let r = slow(c, &shared, io);
-    c.excluded += start.elapsed();
+    if disk {
+        c.excluded += start.elapsed();
+    }
     r
 }
 
@@ -147,10 +150,8 @@ pub fn worker_request(c: &mut Ctx, r: Request) -> Result<Vec<u8>, String> {
 impl Shared {
     /// Hands a message to another part of the plugin.
     fn send(&self, from: u32, to: u32, data: &[u8]) -> Result<(), String> {
-        /// Bytes that may wait there.
-        const LIMIT: usize = 64 << 20;
         let to = self.mailbox(to).ok_or("this part of the plugin doesn't run any more")?;
-        if to.waiting(data.len()) > LIMIT {
+        if to.waiting(data.len()) > Mailbox::LIMIT {
             return Err("too many messages are waiting there already".into());
         }
         to.push(Event::Message { from, data: data.to_vec() });
