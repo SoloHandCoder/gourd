@@ -133,6 +133,47 @@ impl Server {
             c2s::COMMAND_SUGGESTION => {
                 p.guard.question = Some((r.varint()?, r.string(32500)?.to_owned()));
             }
+            // F3+F4 and F3+N
+            c2s::CHANGE_GAME_MODE => {
+                if let Some(mode) = GameMode::from_id(r.varint()?) {
+                    self.menu_command(id, &format!("gamemode {}", mode.name()));
+                }
+            }
+            c2s::CHANGE_DIFFICULTY => {
+                if let Some(d) = usize::try_from(r.varint()?).ok().and_then(|d| crate::config::DIFFICULTIES.get(d)) {
+                    self.menu_command(id, &format!("difficulty {d}"));
+                }
+            }
+            c2s::SET_GAME_RULE => {
+                for _ in 0..r.varint()?.min(256) {
+                    let rule = gourd_data::name_of("game_rule", r.varint()? as u16);
+                    let value = r.string(64)?;
+                    if !rule.is_empty() && value.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+                        self.menu_command(id, &format!("gamerule {rule} {value}"));
+                    }
+                }
+            }
+            // the menu of spectators
+            c2s::TELEPORT_TO_ENTITY => {
+                let to = r.uuid()?;
+                let bodies = self.worlds.iter().flat_map(|w| w.entities.values()).map(|e| &e.body);
+                let found = self.players.values().map(|p| &p.body).chain(bodies).find(|b| b.uuid == to);
+                if let Some((dim, pos, yaw, pitch)) = found.map(|b| (b.dim, b.pos, b.yaw, b.pitch))
+                    && self.players[&id].gamemode == GameMode::Spectator
+                {
+                    self.change_dim(id, dim, pos);
+                    self.teleport(id, pos, yaw, pitch);
+                }
+            }
+            // a spectator clicked on somebody
+            c2s::SPECTATOR_ACTION => {
+                let target = r.varint()? - 1;
+                let (dim, eye) = (p.body.dim, p.body.pos);
+                let near = |b: &crate::entity::Body| b.dim == dim && crate::entity::distance(b.pos, eye) < 10.0;
+                if p.gamemode == GameMode::Spectator && target != id && self.body(target).is_some_and(near) {
+                    crate::viewer::spectate(self, id, Some(target));
+                }
+            }
             c2s::SET_COMMAND_BLOCK => crate::command_block::edit(self, id, &mut r)?,
             c2s::SET_COMMAND_MINECART => crate::command_block::edit_cart(self, id, &mut r)?,
             c2s::SIGN_UPDATE => {
@@ -204,9 +245,15 @@ impl Server {
                 crate::containers::select_trade(self, id, i);
             }
             c2s::CLIENT_COMMAND => match r.varint()? {
-                0 if self.players[&id].credits => crate::portals::credits_done(self, id),
+                0 if p.credits => crate::portals::credits_done(self, id),
                 0 => crate::survival::respawn(self, id),
                 1 => crate::progress::send_stats(self, id),
+                2 if p.op_level >= 2 => {
+                    let all = crate::rules::Rules::ALL.iter().filter_map(|(name, _)| Some((name, self.rules.get(name)?)));
+                    let all: Vec<_> = all.collect();
+                    let packet = Packet::new(s2c::GAME_RULE_VALUES);
+                    p.send(packet.list(all.into_iter(), |p, (name, value)| p.string(&format!("minecraft:{name}")).string(&value)));
+                }
                 _ => {}
             },
             c2s::SEEN_ADVANCEMENTS => crate::progress::seen(self, id, &mut r)?,
@@ -282,6 +329,13 @@ impl Server {
         }
     }
     /// Throws out players who flood the chat or send what can't be typed. Operators may write as much as they like.
+    /// Does what somebody chose in a menu that only operators have, with the same rights and messages as the command.
+    fn menu_command(&mut self, id: EntityId, line: &str) {
+        if self.players.get(&id).is_some_and(|p| p.op_level >= 2) {
+            crate::commands::run(self, crate::commands::Source::Player(id), line);
+        }
+    }
+
     fn may_talk(&mut self, id: EntityId, text: &str, command: bool) -> bool {
         let Some(p) = self.players.get_mut(&id) else { return false };
         let count = if command { &mut p.guard.commands } else { &mut p.guard.chat };

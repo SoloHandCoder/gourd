@@ -317,7 +317,11 @@ fn op(c: &mut Ctx) -> Outcome {
     let mut n = 0;
     for u in accounts(c)? {
         match c.s.access.op(u.uuid).map(|o| o.level) {
-            Some(l) if l == level => continue,
+            Some(l) if l == level => {
+                // in case the client shows something else
+                refresh(c, &u);
+                continue;
+            }
             Some(l) if l > own => return Err(format!("{} has a higher level than you", u.name).into()),
             _ => {}
         }
