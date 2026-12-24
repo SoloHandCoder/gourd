@@ -1,4 +1,4 @@
-use gourd_bot::{Bot, TestServer};
+use gourd_bot::{Bot, TestServer, mock_services};
 use gourd_data::packet::{play_c2s, play_s2c as s2c};
 use gourd_protocol::{Nbt, Packet, Reader};
 use gourd_server::commands::{ArgKind, Source};
@@ -309,49 +309,6 @@ fn wrong_entities_are_refused() {
     a.wait_message("No matching").unwrap();
 }
 
-/// Answers like Mojang's services for the one session it is told about.
-fn mock_services() -> (String, std::sync::mpsc::Sender<String>) {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", l.local_addr().unwrap());
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    let url = base.clone();
-    std::thread::spawn(move || {
-        let id = "069a79f444e94726a5befca90e38aaf5";
-        for mut s in l.incoming().map_while(Result::ok) {
-            let mut buf = vec![];
-            while !buf.ends_with(b"\r\n\r\n") {
-                let mut b = [0; 1];
-                if s.read(&mut b).unwrap_or(0) == 0 {
-                    break;
-                }
-                buf.push(b[0]);
-            }
-            let request = String::from_utf8_lossy(&buf).into_owned();
-            let path = request.split(' ').nth(1).unwrap_or("");
-            let body = if path == "/discover" {
-                format!(
-                    r#"{{"discovery":{{"session":{{"endpoints":{{"verify":{{"uri":"{url}/verify"}}}}}},"profiles":{{"endpoints":{{"getByName":{{"uri":"{url}/name/{{name}}"}}}}}}}}}}"#
-                )
-            } else if path.starts_with("/verify?username=Tester&serverId=") {
-                // the client told the service the same id
-                let told = rx.recv_timeout(Duration::from_secs(5)).unwrap();
-                if path.contains(&format!("serverId={told}")) && path.contains("&ip=127.0.0.1") {
-                    format!(r#"{{"id":"{id}","name":"Tester","properties":[{{"name":"textures","value":"c2tpbg==","signature":"c2ln"}}]}}"#)
-                } else {
-                    String::new()
-                }
-            } else if path == "/name/notch" {
-                format!(r#"{{"id":"{id}","name":"Notch"}}"#)
-            } else {
-                String::new()
-            };
-            let status = if body.is_empty() { "204 No Content" } else { "200 OK" };
-            let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-        }
-    });
-    (format!("{base}/discover"), tx)
-}
-
 #[test]
 fn online_mode() {
     let (url, sessions) = mock_services();
@@ -372,8 +329,8 @@ fn online_mode() {
     assert!(e.to_string().contains("unverified_username"), "{e}");
     // someone in the middle who swaps the key fails the signature check
     let x = crypto::KeyExchange::new();
-    let (key, signature, _) = crypto::answer(&crypto::KeyExchange::new().public_key(), x.salt, "Tester").unwrap();
-    assert!(x.finish(&key, "Tester", &signature).is_err());
+    let (key, signature, _) = crypto::answer(&crypto::KeyExchange::new().public_key(), x.salt, "Tester", gourd_data::PROTOCOL).unwrap();
+    assert!(x.finish(&key, "Tester", &signature, gourd_data::PROTOCOL).is_err());
 }
 
 #[test]
