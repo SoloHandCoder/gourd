@@ -1,0 +1,102 @@
+# Builds everything for a tag like v0.2.0 and makes a draft release of it. See docs/LAUNCHER.md.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare the tag with both versions
+        run: |
+          server=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)".*/\1/p' Cargo.toml)
+          launcher=$(sed -n '/^\[package\]/,/^\[/s/^version = "\([^"]*\)".*/\1/p' launcher/Cargo.toml)
+          echo "tag $TAG, server $server, launcher $launcher"
+          if [ "$TAG" != "v$server" ] || [ "$TAG" != "v$launcher" ]; then
+            echo "::error::The tag and the versions in Cargo.toml and launcher/Cargo.toml must be the same"
+            exit 1
+          fi
+
+  build:
+    needs: version
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - { system: windows-x64, runner: windows-latest, target: x86_64-pc-windows-msvc, exe: .exe, test: true }
+          # an older system, so that the programs also run on older ones
+          - { system: linux-x64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, test: true }
+          - { system: macos-arm64, runner: macos-latest, target: aarch64-apple-darwin, test: true }
+          - { system: macos-x64, runner: macos-latest, target: x86_64-apple-darwin, test: false }
+    env:
+      # Windows computers don't all have the C runtime
+      RUSTFLAGS: ${{ matrix.exe && '-C target-feature=+crt-static' || '' }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      CARGO_PROFILE_RELEASE_STRIP: "true"
+      TARGET: ${{ matrix.target }}
+      SYSTEM: ${{ matrix.system }}
+      EXE: ${{ matrix.exe }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "$TARGET"
+      - name: Build the server
+        run: cargo build --release --locked -p gourd-server --bin gourd --target "$TARGET"
+      - name: Build the launcher
+        run: cargo build --release --locked --manifest-path launcher/Cargo.toml --target "$TARGET"
+      - name: Test the launcher with this server
+        if: matrix.test
+        working-directory: launcher
+        run: GOURD_TEST_SERVER="$GITHUB_WORKSPACE/target/$TARGET/release/gourd$EXE" cargo test --locked -- --include-ignored
+      - name: Pack
+        env:
+          COPYFILE_DISABLE: "1" # no extra files from macOS in the archives
+        run: |
+          mkdir dist
+          tar -czf "dist/gourd-server-$SYSTEM.tar.gz" -C "target/$TARGET/release" "gourd$EXE"
+          if [ -n "$EXE" ]; then
+            cp "launcher/target/$TARGET/release/gourd-launcher.exe" "dist/gourd-launcher-$SYSTEM.exe"
+          else
+            tar -czf "dist/gourd-launcher-$SYSTEM.tar.gz" -C "launcher/target/$TARGET/release" gourd-launcher
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.system }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Make a draft release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum gourd-* > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" = 8
+          options=(--draft --verify-tag --generate-notes --title "Gourd ${TAG#v}")
+          case "$TAG" in *-*) options+=(--prerelease) ;; esac
+          gh release create "$TAG" "${options[@]}" gourd-* SHA256SUMS

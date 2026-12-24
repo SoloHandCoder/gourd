@@ -1,6 +1,6 @@
 //! Installing and updating from a release server on this computer.
 mod common;
-use common::{PROGRAM, Releases, fake, folder, listing};
+use common::{Releases, fake, folder, listing};
 use gourd_launcher::install::{Folder, Installed, Next, install_server, update_launcher};
 use gourd_launcher::release::{Release, Source, launcher_asset, server_asset};
 use semver::Version;
@@ -36,9 +36,9 @@ fn fresh_install() {
     assert!(other_files.is_empty());
     install(&folder, &releases.source(), &release).unwrap();
     assert_eq!(folder.installed(), Installed::Yes(v("0.1.0")));
-    let names: Vec<_> = listing(&folder.path).into_iter().map(|(p, _)| p.strip_prefix(&folder.path).unwrap().to_owned()).collect();
-    let launcher = folder.launcher.file_name().unwrap();
-    assert_eq!(names, [PROGRAM.as_ref(), launcher.as_ref(), "gourd.toml".as_ref(), "plugins".as_ref()] as [&std::path::Path; 4]);
+    let mut expected = [folder.server(), folder.launcher.clone(), folder.path.join("gourd.toml"), folder.path.join("plugins")];
+    expected.sort();
+    assert_eq!(listing(&folder.path).into_iter().map(|(p, _)| p).collect::<Vec<_>>(), expected);
     // the same version again: nothing to do but to run it
     assert!(matches!(folder.next(&folder.installed(), &releases.source()), Next::Run { note: None, .. }));
 }

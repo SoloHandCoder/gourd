@@ -99,23 +99,28 @@ pub fn title(ui: &mut Ui, text: &str) {
 }
 
 /// A coloured message with a bar at its left.
-pub fn notice(ui: &mut Ui, color: Color32, text: &str) {
+pub fn notice(ui: &mut Ui, color: Color32, text: &str) -> Response {
     let r = Frame::new().inner_margin(Margin { left: 14, right: 4, top: 4, bottom: 4 }).show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
     let rect = r.response.rect;
     ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, vec2(4.0, rect.height())), 2.0, color);
+    r.response
 }
 
 pub fn filled(ui: &mut Ui, text: &str, fill: Color32, size: Vec2) -> Response {
-    ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE).size(17.0)).fill(fill).stroke(Stroke::NONE).min_size(size))
+    let button = egui::Button::new(RichText::new(text).color(Color32::WHITE).size(17.0)).fill(fill).stroke(Stroke::NONE);
+    ui.add_sized(size, button)
 }
 
 /// The two answers to a question, also given by the keys Y and N.
 pub fn yes_no(ui: &mut Ui, yes: &str, no: &str) -> Option<bool> {
-    let p = palette(ui);
+    let fill = palette(ui).go;
+    choose(ui, fill, yes, no)
+}
+pub fn choose(ui: &mut Ui, fill: Color32, yes: &str, no: &str) -> Option<bool> {
     let size = vec2(150.0, 44.0);
     let clicked = ui
         .horizontal(|ui| {
-            let y = filled(ui, &format!("{yes}  (Y)"), p.go, size).clicked();
+            let y = filled(ui, &format!("{yes}  (Y)"), fill, size).clicked();
             let n = ui.add(egui::Button::new(RichText::new(format!("{no}  (N)")).size(17.0)).min_size(size)).clicked();
             if y { Some(true) } else { n.then_some(false) }
         })

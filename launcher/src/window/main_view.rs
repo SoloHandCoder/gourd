@@ -1,5 +1,5 @@
 //! The launcher itself: start and stop, console, players, settings, plugins.
-use super::style::{card, dim, filled, notice, palette, right_to_left, small, title, yes_no};
+use super::style::{card, choose, dim, filled, notice, palette, right_to_left, small, title};
 use crate::install::Folder;
 use crate::plain;
 use crate::server::{Kind, Server, State};
@@ -225,10 +225,7 @@ impl MainView {
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
                 dim(ui, "Saving the world …")
             }
-            State::Crashed(why) => {
-                ScrollArea::vertical().max_height(130.0).show(ui, |ui| notice(ui, p.red, why));
-                ui.label("")
-            }
+            State::Crashed(why) => ScrollArea::vertical().id_salt("why").max_height(130.0).show(ui, |ui| notice(ui, p.red, why)).inner,
         };
         let size = vec2(ui.available_width(), 46.0);
         match state {
@@ -243,7 +240,7 @@ impl MainView {
                 }
             }
             State::Stopping => {
-                ui.add_enabled(false, egui::Button::new(RichText::new("Stopping …").size(17.0)).min_size(size));
+                ui.add_enabled_ui(false, |ui| ui.add_sized(size, egui::Button::new(RichText::new("Stopping …").size(17.0))));
                 if seconds > 15.0 {
                     small(ui, "This takes unusually long.");
                     if ui.button("End it now").clicked() {
@@ -296,7 +293,7 @@ impl MainView {
             dim(ui, "Nobody is online.");
         }
         let mut commands = vec![];
-        ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("players").auto_shrink([false, true]).show(ui, |ui| {
             for name in &self.server.players {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = vec2(7.0, 4.0);
@@ -428,7 +425,9 @@ impl MainView {
         });
         ui.add_space(6.0);
         match &self.saved {
-            Some(Err(why)) => notice(ui, p.red, why),
+            Some(Err(why)) => {
+                notice(ui, p.red, why);
+            }
             _ if self.needs_restart => {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Saved. The server uses it after a restart.").color(p.yellow));
@@ -482,6 +481,9 @@ impl MainView {
             for (name, size) in &self.files.plugins {
                 ui.horizontal(|ui| {
                     ui.label(name);
+                    if self.server.lines.iter().any(|l| l.kind == Kind::Error && l.text.contains(name.as_str())) {
+                        ui.label(RichText::new("has a problem, see the console").color(palette(ui).red));
+                    }
                     right_to_left(ui, |ui| small(ui, format!("{} KB", size.div_ceil(1000))));
                 });
                 ui.separator();
@@ -498,13 +500,14 @@ impl MainView {
                 ("The server is still running".into(), "Closing the launcher stops the server. The world is saved first.".into(), "Stop and close")
             }
         };
-        let answer = Modal::new(Id::unique("dialog")).show(ui.ctx(), |ui| {
+        let answer = Modal::new(Id::unique("dialog")).frame(egui::Frame::popup(ui.style()).inner_margin(22)).show(ui.ctx(), |ui| {
             ui.set_width(400.0);
             ui.add_space(6.0);
             title(ui, &heading);
             ui.add(egui::Label::new(text).wrap());
             ui.add_space(12.0);
-            yes_no(ui, yes, "Cancel")
+            let halt = palette(ui).halt;
+            choose(ui, halt, yes, "Cancel")
         });
         let answer = answer.inner.or(answer.should_close().then_some(false));
         match (answer, self.dialog.take()) {
@@ -523,14 +526,20 @@ impl MainView {
 /// One setting: name and explanation at the left, the control at the right.
 fn row(ui: &mut Ui, name: &str, hint: &str, control: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(vec2(ui.available_width() - 250.0, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.set_width(ui.available_width());
-            ui.label(name);
-            if !hint.is_empty() {
+        let left = ui.available_width() - 250.0;
+        if hint.is_empty() {
+            ui.allocate_ui_with_layout(vec2(left, 30.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(left);
+                ui.label(name);
+            });
+        } else {
+            ui.allocate_ui_with_layout(vec2(left, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.set_width(left);
+                ui.label(name);
                 small(ui, hint);
-            }
-        });
+            });
+        }
         control(ui);
     });
     ui.separator();
