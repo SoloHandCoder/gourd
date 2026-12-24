@@ -180,6 +180,8 @@ pub fn teardown(s: &mut Server, plugin: PluginId) {
     mine(headers).for_each(|p| p.send(empty()));
     let holograms: Vec<EntityId> = ui.holograms.extract_if(|_, h| h.plugin == plugin).map(|x| x.0).collect();
     sidebars.into_iter().for_each(|p| scoreboard::clear_sidebar(s, p));
+    // there may not be another tick
+    crate::bossbar::tick(s);
     for id in holograms {
         s.worlds.iter_mut().filter_map(|w| w.entities.get_mut(&id)).for_each(|e| e.removed = true);
     }
