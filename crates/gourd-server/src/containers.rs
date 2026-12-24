@@ -214,24 +214,26 @@ pub fn fill_loot(s: &mut Server, dim: Dim, pos: BlockPos) -> Option<String> {
     let c = s.world_mut(dim).chunk_at_mut(pos)?;
     let be = c.block_entities.get_mut(&pos)?;
     let table = gourd_data::strip_ns(be.nbt.str("LootTable")?).to_owned();
+    let seed = be.nbt.i64("LootTableSeed").unwrap_or(0);
     if let Nbt::Compound(n) = &mut be.nbt {
         n.retain(|(k, _)| k != "LootTable" && k != "LootTableSeed");
     }
     c.dirty = true;
-    let mut loot = crate::loot::roll(&table, Default::default());
+    let mut loot = crate::loot::with_seed(seed, || crate::loot::roll(&table, Default::default()));
     crate::maps::explore(s, dim, pos, &mut loot);
-    scatter(&mut block_entity(s, dim, pos)?.items, loot);
+    let slots = &mut block_entity(s, dim, pos)?.items;
+    crate::loot::with_seed(seed, || scatter(slots, loot));
     Some(table)
 }
 /// Spreads loot over the empty slots.
 pub fn scatter(slots: &mut [ItemStack], mut loot: Vec<ItemStack>) {
     let mut free: Vec<usize> = (0..slots.len()).filter(|i| slots[*i].is_empty()).collect();
     use rand::seq::SliceRandom;
-    free.shuffle(&mut rand::rng());
+    free.shuffle(&mut crate::loot::Dice);
     // break up stacks while there is room, so loot looks scattered
     for i in 0..loot.len() {
         if loot[i].count > 1 && loot.len() < free.len() {
-            let n = rand::random_range(1..=loot[i].count / 2);
+            let n = rand::Rng::random_range(&mut crate::loot::Dice, 1..=loot[i].count / 2);
             let half = loot[i].take(n);
             loot.push(half);
         }

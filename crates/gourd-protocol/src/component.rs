@@ -31,6 +31,8 @@ enum Shape {
     /// Registry entry by id + 1; 0 would be an inline definition, which is not supported.
     Holder(&'static str),
     Enum(&'static [&'static str]),
+    /// Names with numbers of their own.
+    Sparse(&'static [(&'static str, i32)]),
     List(&'static Shape),
     /// Keys are `Str` or `Reg`.
     Map(&'static Shape, &'static Shape),
@@ -76,6 +78,21 @@ const COLORS: Shape = Enum(&[
     "black",
 ]);
 /// One byte, so the same as a bool on the wire.
+/// Patterns of tropical fish: 1 for a large body, plus 256 for every step in the list of its size.
+const PATTERNS: Shape = Sparse(&[
+    ("kob", 0),
+    ("sunstreak", 256),
+    ("snooper", 512),
+    ("dasher", 768),
+    ("brinely", 1024),
+    ("spotty", 1280),
+    ("flopper", 1),
+    ("stripey", 257),
+    ("glitter", 513),
+    ("blockfish", 769),
+    ("betty", 1025),
+    ("clayfish", 1281),
+]);
 const SKIN_MODEL: Shape = Enum(&["wide", "slim"]);
 const ENCHANTMENTS: Shape = Map(&Reg("enchantment"), &VarInt);
 static EFFECT_DETAILS: [Field; 6] = [
@@ -238,6 +255,7 @@ static SHAPES: &[(&str, Shape)] = &[
     ("horse/variant", Enum(&["white", "creamy", "chestnut", "brown", "black", "gray", "dark_brown"])),
     ("llama/variant", Enum(&["creamy", "white", "brown", "gray"])),
     ("axolotl/variant", Enum(&["lucy", "wild", "gold", "cyan", "blue"])),
+    ("tropical_fish/pattern", PATTERNS),
     ("tropical_fish/base_color", COLORS),
     ("tropical_fish/pattern_color", COLORS),
     ("sheep/color", COLORS),
@@ -312,6 +330,11 @@ fn decode(s: &Shape, r: &mut Reader, depth: usize) -> Result<Nbt> {
             full_name(reg, id as usize - 1)?.into()
         }
         Enum(names) => (*names.get(r.varint()? as usize).context("bad enum value")?).into(),
+        // like vanilla, the first stands for numbers nobody knows
+        Sparse(names) => {
+            let n = r.varint()?;
+            names.iter().find(|v| v.1 == n).unwrap_or(&names[0]).0.into()
+        }
         List(e) => (0..count(r)?).map(|_| decode(e, r, depth + 1)).collect::<Result<Vec<_>>>()?.into(),
         Map(k, v) => {
             let mut out = vec![];
@@ -421,6 +444,10 @@ fn encode(s: &Shape, n: &Nbt, p: Packet, depth: usize) -> Result<Packet> {
         }
         Reg(r) => p.varint(reg(r)? as i32),
         Holder(r) => p.varint(reg(r)? as i32 + 1),
+        Sparse(names) => {
+            let name = n.as_str().context("not a string")?;
+            p.varint(names.iter().find(|v| v.0 == name).context("unknown name")?.1)
+        }
         Enum(names) => {
             let v = text()?;
             p.varint(names.iter().position(|e| *e == v).context("unknown value")? as i32)

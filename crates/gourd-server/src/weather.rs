@@ -128,9 +128,12 @@ pub fn lightning(s: &mut Server, dim: Dim, pos: Vec3) -> Vec<EntityId> {
     let mut struck = vec![];
     for (id, at) in crate::projectile::living_near(s, dim, pos, 6.0) {
         if (at[0] - pos[0]).abs() <= 3.0 && (at[2] - pos[2]).abs() <= 3.0 {
+            struck.push(id);
+            if crate::mobs::struck(s, id) {
+                continue;
+            }
             ignite(s, id, 160);
             hurt(s, id, 5.0, Cause::new(damage_type::LIGHTNING_BOLT));
-            struck.push(id);
         }
     }
     let spared: Vec<EntityId> = crate::projectile::living_near(s, dim, pos, 15.0).into_iter().map(|n| n.0).filter(|n| !struck.contains(n)).collect();
@@ -175,11 +178,9 @@ pub fn precipitation(s: &mut Server, dim: Dim, chunk: gourd_world::ChunkPos) {
     let snow = block_of(here).name == "snow";
     if most > 0 && cold(y) && dim_above && !freezes {
         let layers: i32 = prop(here, "layers").and_then(|l| l.parse().ok()).unwrap_or(0);
-        let holds = !block_in_tag(ground, "cannot_support_snow_layer")
-            && (block_in_tag(ground, "support_override_snow_layer") || info(ground).face_sturdy(1));
         if snow && layers < most {
             s.set_block(dim, top, gourd_data::with(here, "layers", &(layers + 1).to_string()));
-        } else if here == 0 && holds {
+        } else if here == 0 && holds_snow(ground) {
             s.set_block(dim, top, state::SNOW);
         }
     }
@@ -194,6 +195,10 @@ pub fn precipitation(s: &mut Server, dim: Dim, chunk: gourd_world::ChunkPos) {
     {
         s.set_block(dim, below, gourd_data::with(b.default, "level", &(level + 1).to_string()));
     }
+}
+/// Can a layer of snow lie on this?
+pub fn holds_snow(ground: gourd_data::State) -> bool {
+    !block_in_tag(ground, "cannot_support_snow_layer") && (block_in_tag(ground, "support_override_snow_layer") || info(ground).face_sturdy(1))
 }
 /// Would rain fall on this block if the weather was bad?
 pub fn open_to_rain(w: &crate::world::World, p: BlockPos) -> bool {

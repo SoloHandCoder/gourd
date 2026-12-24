@@ -90,16 +90,17 @@ pub fn save(b: &Body, n: &mut Nbt) {
 pub fn fill(s: &mut Server, id: EntityId, player: Option<EntityId>) {
     let Some(b) = s.body_mut(id).filter(|b| !b.cargo.is_empty()) else { return };
     let Some(table) = b.nbt.str("LootTable").map(|t| gourd_data::strip_ns(t).to_owned()) else { return };
+    let seed = b.nbt.i64("LootTableSeed").unwrap_or(0);
     b.nbt.remove("LootTable");
     b.nbt.remove("LootTableSeed");
     let (dim, pos) = (b.dim, b.block_pos());
     if let Some(p) = player {
         crate::progress::trigger(s, p, "player_generates_container_loot", Facts { name: &table, ..Default::default() });
     }
-    let mut loot = crate::loot::roll(&table, Default::default());
+    let mut loot = crate::loot::with_seed(seed, || crate::loot::roll(&table, Default::default()));
     crate::maps::explore(s, dim, pos, &mut loot);
     if let Some(b) = s.body_mut(id) {
-        containers::scatter(&mut b.cargo, loot);
+        crate::loot::with_seed(seed, || containers::scatter(&mut b.cargo, loot));
     }
 }
 /// Everything it carries falls to the ground.

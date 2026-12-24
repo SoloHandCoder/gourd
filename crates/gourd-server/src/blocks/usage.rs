@@ -699,7 +699,6 @@ fn pour(s: &mut Server, id: EntityId, hand: i32, dim: Dim, clicked: BlockPos, fa
         // a source that was already there still counts as poured
         crate::fluids::schedule(s, dim, p);
     }
-    let fish = held.name().trim_end_matches("_bucket");
     let sound = match held.id {
         item::LAVA_BUCKET => sound::ITEM_BUCKET_EMPTY_LAVA,
         item::WATER_BUCKET => sound::ITEM_BUCKET_EMPTY,
@@ -707,11 +706,7 @@ fn pour(s: &mut Server, id: EntityId, hand: i32, dim: Dim, clicked: BlockPos, fa
         item::TADPOLE_BUCKET => sound::ITEM_BUCKET_EMPTY_TADPOLE,
         _ => sound::ITEM_BUCKET_EMPTY_FISH,
     };
-    if !matches!(held.id, item::LAVA_BUCKET | item::WATER_BUCKET)
-        && let Some(kind) = id_of("entity_type", fish)
-    {
-        crate::mobs::spawn_mob(s, dim, [p.0 as f64 + 0.5, p.1 as f64, p.2 as f64 + 0.5], kind);
-    }
+    crate::mobs::release(s, dim, [p.0 as f64 + 0.5, p.1 as f64, p.2 as f64 + 0.5], held);
     s.block_sound(dim, p, sound, 1.0, 1.0, Some(id));
     crate::progress::placed(s, id, held, p);
     exchange(s, id, hand, ItemStack::new(item::BUCKET, 1));

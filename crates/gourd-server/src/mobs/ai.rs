@@ -35,6 +35,8 @@ pub struct Ai {
     pub busy: i32,
     /// Ticks until it picks something up again.
     pub rest: i32,
+    /// Ticks a skeleton spent in powder snow.
+    pub frozen: i32,
     pub(super) look: Option<Focus>,
     look_time: i32,
     silence: i32,
@@ -148,7 +150,19 @@ impl Brain<'_> {
         // a rider at the reins, or sitting in a boat itself
         let ridden = self.b.passengers.first().is_some_and(|p| self.s.get(*p).is_some_and(is_player));
         let led = ridden && super::vehicle::steerable(self.b, self.m, self.s.get(self.b.passengers[0]));
-        if !led && self.b.vehicle.is_none() {
+        if !led && self.b.vehicle.is_some() {
+            // it goes where the vehicle goes, but it can still fight
+            if self.each(10) {
+                self.choose_target();
+            }
+            if self.m.target.is_some() {
+                self.think();
+            } else if self.m.ai.goal.is_some() {
+                self.leave_goal();
+                self.m.ai.goal = None;
+            }
+            self.look();
+        } else if !led {
             if self.each(10) {
                 self.choose_target();
             }

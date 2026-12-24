@@ -554,6 +554,10 @@ impl trade::Villager {
 fn places(s: &Server, dim: Dim) -> impl Iterator<Item = BlockPos> {
     villagers(s, dim).flat_map(|(_, v)| [v.life.job.filter(|_| v.life.settled), v.life.bed]).flatten()
 }
+/// Beds that somebody sleeps in.
+pub fn beds(s: &Server, dim: Dim) -> impl Iterator<Item = BlockPos> {
+    villagers(s, dim).filter_map(|(_, v)| v.life.bed)
+}
 /// Is this at most so many chunk sections away from a village?
 pub fn near(s: &Server, dim: Dim, (x, y, z): BlockPos, sections: i32) -> bool {
     let off = |a: i32, b: i32| ((a >> 4) - (b >> 4)).abs();

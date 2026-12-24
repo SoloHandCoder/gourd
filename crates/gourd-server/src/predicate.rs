@@ -9,6 +9,7 @@ use crate::server::Server;
 use gourd_data::{id_of, strip_ns};
 use gourd_protocol::{ItemStack, Nbt};
 use gourd_world::{BlockPos, Dim};
+use rand::Rng;
 use serde_json::Value;
 
 /// References deeper than this are taken for loops.
@@ -83,7 +84,7 @@ pub fn condition(p: &Value, c: &Context, w: &Place) -> Option<bool> {
             within(&p["value"], p["period"].as_i64().filter(|p| *p > 0).map_or(time, |p| time % p) as f64, c)
         }
         "int_value_check" | "float_value_check" => within(&p["test"], number(&p["value"], c), c),
-        "random_chance" => rand::random::<f64>() < number(&p["chance"], c),
+        "random_chance" => crate::loot::Dice.random::<f64>() < number(&p["chance"], c),
         "match_block" if c.block == 0 => {
             let at = block_pos(w.pos);
             block(w.s, p, w.dim, at)
@@ -123,7 +124,6 @@ pub fn number(v: &Value, c: &Context) -> f64 {
     deeper(|| compute(v, c).filter(|n| n.is_finite()).unwrap_or(0.0))
 }
 fn compute(v: &Value, c: &Context) -> Option<f64> {
-    use rand::Rng;
     let of = |k: &str| number(&v[k], c);
     let inputs = || list(&v["inputs"]).map(|i| number(i, c));
     let w = c.place;
@@ -164,7 +164,7 @@ fn compute(v: &Value, c: &Context) -> Option<f64> {
         },
         "weighted_list" => {
             let weight = |e: &Value| e["weight"].as_f64().unwrap_or(1.0);
-            let mut pick = rand::random::<f64>() * list(&v["distribution"]).map(weight).sum::<f64>();
+            let mut pick = crate::loot::Dice.random::<f64>() * list(&v["distribution"]).map(weight).sum::<f64>();
             let hit = list(&v["distribution"]).find(|e| {
                 pick -= weight(e);
                 pick < 0.0
@@ -189,14 +189,14 @@ fn compute(v: &Value, c: &Context) -> Option<f64> {
         "enchantment_level" => crate::stats::level_value(&v["amount"], 0),
         "binomial" => {
             let p = of("p");
-            (0..of("n").min(1e5) as i32).filter(|_| rand::random::<f64>() < p).count() as f64
+            (0..of("n").min(1e5) as i32).filter(|_| crate::loot::Dice.random::<f64>() < p).count() as f64
         }
         "uniform" => {
             let (min, max) = (of("min"), of("max"));
             if v["min"].is_f64() || v["max"].is_f64() || max.fract() != 0.0 || min.fract() != 0.0 {
-                min + rand::random::<f64>() * (max - min)
+                min + crate::loot::Dice.random::<f64>() * (max - min)
             } else {
-                rand::rng().random_range(min as i64..=(max as i64).max(min as i64)) as f64
+                crate::loot::Dice.random_range(min as i64..=(max as i64).max(min as i64)) as f64
             }
         }
         _ => return None,
@@ -308,15 +308,38 @@ fn location(s: &Server, p: &Value, dim: Dim, pos: Vec3) -> bool {
         "light" => w.loaded(at) && in_range(&v["light"], s.light_at(dim, at) as f64),
         "block" => block(s, v, dim, at),
         "fluid" => {
-            let state = s.block(dim, at);
-            let i = gourd_data::info(state);
-            let name = ["empty", "water", "lava"].get(i.fluid_kind() as usize).copied().unwrap_or("empty");
-            let name = if i.fluid_kind() == 0 || i.fluid_source() { name.to_owned() } else { format!("flowing_{name}") };
-            v["fluids"].is_null() || id_of("fluid", &name).is_some_and(|f| holder_set("fluid", &v["fluids"]).contains(&f))
+            let st = s.block(dim, at);
+            let state = v["state"].as_object().into_iter().flatten();
+            w.loaded(at)
+                && (v["fluids"].is_null() || holder_set("fluid", &v["fluids"]).contains(&fluid(st)))
+                && state.into_iter().all(|(k, v)| fluid_property(st, k, v))
         }
         "can_see_sky" => v.as_bool() == Some(w.chunk_at(at).is_some_and(|c| c.light(at.0, at.1, at.2).0 == 15)),
         _ => false,
     })
+}
+/// The fluid in a block. Flowing ones are the same fluid with other properties.
+pub(crate) fn fluid(st: gourd_data::State) -> u16 {
+    let name = ["empty", "water", "lava"].get(gourd_data::info(st).fluid_kind() as usize).copied().unwrap_or("empty");
+    id_of("fluid", name).unwrap_or(0)
+}
+pub(crate) fn fluid_property(st: gourd_data::State, name: &str, want: &Value) -> bool {
+    let i = gourd_data::info(st);
+    if i.fluid_kind() == 0 {
+        return false;
+    }
+    // the block counts down from the source, 8 and more is falling
+    let level = gourd_data::prop(st, "level").and_then(|l| l.parse::<i64>().ok()).filter(|_| !i.fluid_source()).unwrap_or(0);
+    let is = |have: &str| want.as_str().map_or_else(|| want.to_string() == have, |w| w == have);
+    match name {
+        "source" => is(if i.fluid_source() { "true" } else { "false" }),
+        "level" => {
+            let have = if level >= 8 { 8 } else { 8 - level };
+            let bound = |k: &str, or| want[k].as_str().and_then(|v| v.parse().ok()).or(want[k].as_i64()).unwrap_or(or);
+            if want.is_object() { (bound("min", i64::MIN)..=bound("max", i64::MAX)).contains(&have) } else { is(&have.to_string()) }
+        }
+        _ => false,
+    }
 }
 fn block(s: &Server, p: &Value, dim: Dim, at: BlockPos) -> bool {
     let state = s.block(dim, at);
@@ -444,5 +467,16 @@ mod tests {
         let mut book = ItemStack::new(gourd_data::item::SHULKER_BOX, 1);
         book.set_contents(&[i.clone(), i]);
         assert!(component("container", &json!({"items":{"size":2,"count":[{"test":{"items":"diamond_sword"},"count":2}]}}), &book));
+    }
+    #[test]
+    fn fluids() {
+        use gourd_data::{state, with};
+        let (still, thin, falling) = (state::WATER, with(state::WATER, "level", "7"), with(state::WATER, "level", "8"));
+        let water = id_of("fluid", "water").unwrap();
+        assert!([still, thin, falling].iter().all(|s| fluid(*s) == water) && fluid(0) != water && fluid(state::LAVA) != water);
+        let is = |st, k: &str, v: Value| fluid_property(st, k, &v);
+        assert!(is(still, "source", json!("true")) && is(thin, "source", json!(false)) && !is(0, "source", json!("false")));
+        assert!(is(still, "level", json!(8)) && is(thin, "level", json!("1")) && is(falling, "level", json!({"min": "8"})));
+        assert!(!is(thin, "level", json!({"min": 2})) && !is(thin, "falling", json!(true)));
     }
 }

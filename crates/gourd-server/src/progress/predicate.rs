@@ -251,11 +251,12 @@ fn location(v: &Value, dim: Dim, at: Vec3, scene: &Scene) -> bool {
             })
         }
         "fluid" => {
-            let kind = match info(w.get(p)) {
-                i if i.fluid_kind() == 0 => "empty",
-                i => [["flowing_water", "water"], ["flowing_lava", "lava"]][i.fluid_kind() as usize - 1][i.fluid_source() as usize],
-            };
-            entries(v).all(|(k, v)| k == "fluids" && listed("fluid", v, id_of("fluid", kind).unwrap_or(0)))
+            let st = w.get(p);
+            entries(v).all(|(k, v)| match k {
+                "fluids" => listed("fluid", v, crate::predicate::fluid(st)),
+                "state" => entries(v).all(|(k, v)| crate::predicate::fluid_property(st, k, v)),
+                _ => false,
+            })
         }
         _ => false,
     })

@@ -194,9 +194,10 @@ fn brush(s: &mut Server, dim: Dim, p: BlockPos, st: State, face: usize) -> bool 
 fn dig_out(s: &mut Server, dim: Dim, p: BlockPos) {
     let Some(b) = entity_mut(s, dim, p) else { return };
     let Some(table) = b.nbt.str("LootTable").map(str::to_owned) else { return };
+    let seed = b.nbt.i64("LootTableSeed").unwrap_or(0);
     b.nbt.remove("LootTable");
     b.nbt.remove("LootTableSeed");
-    if let Some(i) = crate::loot::roll(&table, Default::default()).first() {
+    if let Some(i) = crate::loot::with_seed(seed, || crate::loot::roll(&table, Default::default())).first() {
         b.nbt.set("item", i.to_nbt());
     }
     show(s, dim, p);

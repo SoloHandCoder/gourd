@@ -104,7 +104,7 @@ pub fn describe(e: &Entity) -> Nbt {
     n
 }
 /// Shows what vanilla lets data packs decide about any entity.
-fn show(b: &mut Body) {
+pub(super) fn show(b: &mut Body) {
     b.marks = mark::ALL.iter().filter(|(key, _)| flag(&b.nbt, key)).fold(0, |m, (_, bit)| m | bit);
     let on = |bit| b.marks & bit != 0;
     let (glowing, silent, floats, still, named) =

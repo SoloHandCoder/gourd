@@ -496,7 +496,10 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     let harm = s.fire_harm(&mut Event::Death { entity: id, killer: cause.attacker.or(recent) }, harm);
     s.count_kill(cause.attacker.or(recent), id);
     crate::devices::vibration::emit(s, dim, gourd_data::game_event::ENTITY_DIE, pos, cause.attacker.or(Some(id)));
-    crate::progress::killed(s, id, Cause { attacker: cause.attacker.or(recent), ..cause });
+    // what tame wolves kill counts for their owner
+    let killer = cause.attacker.or(recent);
+    let killer = crate::mobs::master(s, killer).1.or(killer);
+    crate::progress::killed(s, id, Cause { attacker: killer, ..cause });
     let rules = s.rules.clone();
     let Some(p) = s.players.get_mut(&id) else {
         if is_living(s, id) {

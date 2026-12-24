@@ -153,7 +153,7 @@ fn act(s: &mut Server, id: EntityId, a: Act) {
                 s.sound(dim, pos, if open { sound::BLOCK_WOODEN_DOOR_OPEN } else { sound::BLOCK_WOODEN_DOOR_CLOSE }, 4, 1.0, 1.0, None);
             }
         }
-        Act::Convert(into) => convert(s, id, into),
+        Act::Convert(into) => _ = convert(s, id, into),
         Act::Buck => buck(s, id),
         Act::Vanish => {
             event(s, id, 60);
@@ -327,27 +327,31 @@ fn mix(a: u8, b: u8) -> u8 {
     made.unwrap_or(if rand::random() { a } else { b })
 }
 
-pub fn convert(s: &mut Server, id: EntityId, into: u16) {
+pub fn convert(s: &mut Server, id: EntityId, into: u16) -> Option<EntityId> {
     gifts::spill(s, id);
     super::dismount(s, id);
     for rider in s.body(id).map_or(vec![], |b| b.passengers.clone()) {
         super::dismount(s, rider);
     }
-    let Some(old) = s.entity_mut(id) else { return };
+    let old = s.entity_mut(id)?;
     old.removed = true;
+    let own = matches!(into, e::WITCH | e::ZOMBIFIED_PIGLIN);
     let (dim, pos, yaw, gear, leash) = (old.body.dim, old.body.pos, old.body.yaw, old.body.equipment.clone(), old.body.leash);
     let kept = ["drop_chances", "CanPickUpLoot"].map(|k| (k, old.body.nbt.get(k).cloned()));
-    let Some(m) = old.mob() else { return };
+    let m = old.mob()?;
     let (small, name, persistent, villager, age) = (m.small, m.name.clone(), m.persistent, m.villager.clone(), m.age);
     let healer = m.cure.and_then(|c| c.1);
     let new = spawn_with(s, dim, pos, into, |b, m| {
-        (b.yaw, b.equipment, b.leash) = (yaw, gear, leash);
+        (b.yaw, b.leash) = (yaw, leash);
+        if !own {
+            b.equipment = gear;
+        }
         kept.into_iter().filter_map(|(k, v)| Some((k, v?))).for_each(|(k, v)| b.nbt.set(k, v));
         // villagers grow up, their undead cousins don't
         m.small = into != e::VILLAGER && (small || into == e::ZOMBIE_VILLAGER && age < 0);
         m.age = if into == e::VILLAGER && small { -24000 } else { 0 };
         (m.name, m.persistent) = (name, persistent);
-        m.villager = villager.or(m.villager.take());
+        m.villager = if own { None } else { villager.or(m.villager.take()) };
         if let Some(v) = m.villager.as_mut().filter(|_| into != e::VILLAGER) {
             v.life.leave();
         }
@@ -365,6 +369,7 @@ pub fn convert(s: &mut Server, id: EntityId, into: u16) {
             crate::progress::trigger(s, p, "cured_zombie_villager", Facts { entity: Some(new), ..Default::default() });
         }
     }
+    new
 }
 
 fn buck(s: &mut Server, id: EntityId) {
@@ -387,6 +392,16 @@ fn buck(s: &mut Server, id: EntityId) {
     }
 }
 
+/// Whose doing it is: the player itself, or the owner of a tame wolf if they are here. The first says whether it counts as a player's.
+pub fn master(s: &Server, attacker: Option<EntityId>) -> (bool, Option<EntityId>) {
+    let Some(a) = attacker else { return (false, None) };
+    if s.players.contains_key(&a) {
+        return (true, Some(a));
+    }
+    let wolf = s.body(a).is_some_and(|b| b.kind == e::WOLF);
+    let Some(m) = s.mob(a).filter(|m| wolf && m.tame) else { return (false, None) };
+    (true, s.players.values().find(|p| Some(p.profile.uuid) == m.owner).map(|p| p.body.id))
+}
 /// Called by `survival::hurt` after a mob lost health: it gets angry or runs.
 pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
     let by_player = cause.attacker.is_some_and(|a| s.players.contains_key(&a));
@@ -395,6 +410,7 @@ pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
     }
     // creative players are not worth fighting
     let foe = cause.attacker.filter(|a| *a != id && s.players.get(a).is_none_or(|p| p.can_be_hurt()));
+    let counts = master(s, cause.attacker).0;
     let owner = foe.and_then(|f| s.players.get(&f)).map(|p| p.profile.uuid);
     let universal = s.rules.universal_anger;
     let Some(e) = s.entity_mut(id) else { return };
@@ -403,7 +419,7 @@ pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
     m.ai.panic = 100;
     m.love = 0;
     m.idle = 0;
-    if by_player {
+    if counts {
         m.hit_by_player = Some(age);
     }
     if m.sitting && kind != e::PARROT {
@@ -492,7 +508,7 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
     if crate::bosses::died(s, id) {
         return;
     }
-    let by_player = cause.attacker.is_some_and(|a| s.players.contains_key(&a));
+    let by_player = master(s, cause.attacker).0;
     let Some(entity) = s.entity_mut(id) else { return };
     let (b, Kind::Mob(m)) = (&mut entity.body, &mut entity.kind) else { return };
     if m.dying > 0 {
@@ -559,7 +575,8 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
         && cause.attacker.and_then(|a| s.body(a)).is_some_and(|a| a.ty().supers.contains(&"Zombie"))
         && random_range(0..2) < s.difficulty() - 1
     {
-        return convert(s, id, e::ZOMBIE_VILLAGER);
+        convert(s, id, e::ZOMBIE_VILLAGER);
+        return;
     }
     let base = def(kind).map_or(0, |d| d.xp) as i32;
     let worth = match kind {

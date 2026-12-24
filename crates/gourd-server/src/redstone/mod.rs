@@ -389,6 +389,10 @@ fn placed(s: &mut Server, dim: Dim, p: BlockPos, st: State, replaced: bool) {
     }
 }
 /// The last words of a component that is gone.
+/// Does this block take part in redstone at all?
+pub fn reacts(st: State) -> bool {
+    facts(st).kind != Kind::None
+}
 fn removed(s: &mut Server, dim: Dim, p: BlockPos, old: State) {
     let f = facts(old);
     let id = info(old).block;

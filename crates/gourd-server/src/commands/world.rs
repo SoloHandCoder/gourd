@@ -373,8 +373,15 @@ fn fill(c: &mut Ctx) -> Outcome {
     let (area, dim, (block, data)) = (area(c, "from", "to"), c.origin().dim, c.block("block"));
     area.check(c, dim, "commands.fill.toobig")?;
     let (mode, filter) = (c.word("mode").and_then(Mode::parse).unwrap_or(Mode::Replace), c.filter("filter"));
-    let mut n = 0;
-    for p in area.blocks() {
+    let inside = match mode {
+        Mode::Replace | Mode::Strict => Some((block, data)),
+        Mode::Hollow => Some((state::AIR, None)),
+        _ => None,
+    };
+    let inside = inside.filter(|b| b.1.is_none() && filter.is_none());
+    let quick = inside.and_then(|b| super::bulk::fill_inside(c.s, dim, area, b.0, |s, p| place(s, dim, p, b, mode)));
+    let mut n = quick.unwrap_or(0);
+    for p in area.blocks().filter(|p| quick.is_none() || area.on_edge(*p)) {
         let block = match mode {
             Mode::Outline if !area.on_edge(p) => continue,
             Mode::Hollow if !area.on_edge(p) => (state::AIR, None),

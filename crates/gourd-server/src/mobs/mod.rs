@@ -5,6 +5,8 @@
 //! entities or blocks is collected as an [`Act`] and carried out afterwards in `acts.rs`.
 mod acts;
 mod ai;
+mod bucket;
+mod climate;
 mod fangs;
 mod gifts;
 mod interact;
@@ -23,7 +25,9 @@ mod vehicle;
 pub mod village;
 
 pub use crate::xp::spawn as drop_xp;
-pub use acts::{Act, died, forgive, on_hurt};
+pub use acts::{Act, died, forgive, master, on_hurt};
+pub use bucket::release;
+pub use climate::{stray, struck};
 pub use gifts::{armoured, hear};
 pub use interact::{equip, gear_slot, interact, shear, use_item, use_item_on_block, use_spawn_egg};
 pub use looks::Look;
@@ -239,6 +243,7 @@ pub fn tick(s: &mut Server) {
     village::tick(s);
     raid::tick(s);
     gifts::tick(s);
+    climate::tick(s);
     fangs::tick(s);
     s.profile.mark("vehicles");
     spawning::tick(s);

@@ -4,9 +4,7 @@ use super::{facts, tnt};
 use crate::blocks::{center, offset};
 use crate::entity::{Body, EntityId, Vec3};
 use crate::server::Server;
-use gourd_data::{
-    DISPENSE_BEHAVIORS, State, block, block_in_tag, block_of, entity, flag, id_of, info, item, prop, prop_int, prop_on, sound, state, with,
-};
+use gourd_data::{DISPENSE_BEHAVIORS, State, block, block_in_tag, block_of, flag, id_of, info, item, prop, prop_int, prop_on, sound, state, with};
 use gourd_protocol::{ItemStack, Packet};
 use gourd_world::{BlockPos, Dim};
 use rand::seq::IteratorRandom;
@@ -391,11 +389,8 @@ fn empty_bucket(s: &mut Server, src: &Source, st: State, stack: ItemStack) -> Ou
     }
     s.sound(dim, center(target), sound, 4, 1.0, 1.0, None);
     // buckets with an animal inside
-    if fluid == state::WATER
-        && let Some(kind) = name.strip_suffix("_bucket").filter(|n| *n != "water").and_then(|n| id_of("entity_type", n))
-        && gourd_data::entity_type(kind).id != entity::PLAYER
-    {
-        crate::mobs::spawn_mob(s, dim, [target.0 as f64 + 0.5, target.1 as f64, target.2 as f64 + 0.5], kind);
+    if fluid == state::WATER {
+        crate::mobs::release(s, dim, [target.0 as f64 + 0.5, target.1 as f64, target.2 as f64 + 0.5], &stack);
     }
     exchange(s, src, stack, ItemStack::new(item::BUCKET, 1))
 }
