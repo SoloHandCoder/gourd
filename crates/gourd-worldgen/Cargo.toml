@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+rayon.workspace = true
 gourd-data.workspace = true
 gourd-protocol.workspace = true
 gourd-world.workspace = true

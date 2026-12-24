@@ -65,7 +65,12 @@ fn main() {
     let start = std::time::Instant::now();
     let chunks: HashMap<(i32, i32), Chunk> = (0..n * rows).map(|i| (cx + i % n, cz + i / n)).map(|p| (p, g.generate(dim, p))).collect();
     let ms = start.elapsed().as_secs_f64() * 1000.0;
-    println!("{:.1} ms per chunk", ms / chunks.len() as f64);
+    // tells whether a change that was only to make it faster changed the terrain
+    let mut all: Vec<_> = chunks.iter().collect();
+    all.sort_unstable_by_key(|c| c.0);
+    let cells = all.iter().flat_map(|(_, c)| &c.sections).flat_map(|s| s.states.iter().chain(s.biomes.iter()));
+    let hash = cells.fold(0xcbf29ce484222325u64, |h, v| (h ^ v as u64).wrapping_mul(0x100000001b3));
+    println!("{:.1} ms per chunk, hash {hash:016x}", ms / chunks.len() as f64);
     let mut img = vec![];
     let width = n * 16;
     let height = if cut.is_some() { dim.height() } else { width };

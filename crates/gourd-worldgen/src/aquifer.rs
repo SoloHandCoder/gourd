@@ -66,7 +66,7 @@ pub struct Aquifer<'a> {
     /// Smallest grid cell and number of cells.
     min: [i32; 3],
     size: [i32; 3],
-    centers: Vec<Option<[i32; 3]>>,
+    centers: Vec<[i32; 3]>,
     fluids: Vec<Option<Fluid>>,
     surface: HashMap<(i32, i32), i32>,
     /// Above this the sea rules.
@@ -93,9 +93,24 @@ impl<'a> Aquifer<'a> {
         let max = [((end[0] - 5) >> 4) + 1, (end[1] + 1).div_euclid(12) + 1, ((end[2] - 5) >> 4) + 1];
         let size = [0, 1, 2].map(|a| max[a] - min[a] + 1);
         let n = if c.is_some() { size.iter().product::<i32>() as usize } else { 0 };
-        let mut a =
-            Self { g, c, sea, min, size, centers: vec![None; n], fluids: vec![None; n], surface: HashMap::default(), top: i32::MIN, flowing: false };
+        let mut a = Self {
+            g,
+            c,
+            sea,
+            min,
+            size,
+            centers: Vec::with_capacity(n),
+            fluids: vec![None; n],
+            surface: HashMap::default(),
+            top: i32::MIN,
+            flowing: false,
+        };
         if let Some(c) = c {
+            for (y, z, x) in (0..size[1]).flat_map(|y| (0..size[2]).flat_map(move |z| (0..size[0]).map(move |x| (y, z, x)))) {
+                let cell = [min[0] + x, min[1] + y, min[2] + z];
+                let mut r = c.random.at(cell[0], cell[1], cell[2]);
+                a.centers.push([cell[0] * 16 + r.int(10), cell[1] * 12 + r.int(9), cell[2] * 16 + r.int(10)]);
+            }
             let (x0, z0) = ((min[0] * 16) >> 2, (min[2] * 16) >> 2);
             let (x1, z1) = ((max[0] * 16 + 9) >> 2, (max[2] * 16 + 9) >> 2);
             let v = Vol { size: [(x1 - x0 + 1) as usize, 1, (z1 - z0 + 1) as usize], min: [x0 * 4, 0, z0 * 4], step: [4, 1, 4] };
@@ -120,8 +135,7 @@ impl<'a> Aquifer<'a> {
             return SOLID;
         }
         let global = self.sea.at(y).at(y);
-        let Some(c) = self.c else { return global };
-        if y > self.top || global == state::LAVA {
+        if self.c.is_none() || y > self.top || global == state::LAVA {
             return global;
         }
         let anchor = [(x - 5) >> 4, (y + 1).div_euclid(12), (z - 5) >> 4];
@@ -130,18 +144,19 @@ impl<'a> Aquifer<'a> {
         for dx in 0..=1 {
             for dy in -1..=1 {
                 for dz in 0..=1 {
-                    let cell = [anchor[0] + dx, anchor[1] + dy, anchor[2] + dz];
-                    let o = [0, 1, 2].map(|a| cell[a] - self.min[a]);
-                    let i = ((o[1] * self.size[2] + o[2]) * self.size[0] + o[0]) as usize;
-                    let p = *self.centers[i].get_or_insert_with(|| {
-                        let mut r = c.random.at(cell[0], cell[1], cell[2]);
-                        [cell[0] * 16 + r.int(10), cell[1] * 12 + r.int(9), cell[2] * 16 + r.int(10)]
-                    });
+                    let [ox, oy, oz] = [anchor[0] + dx - self.min[0], anchor[1] + dy - self.min[1], anchor[2] + dz - self.min[2]];
+                    let i = ((oy * self.size[2] + oz) * self.size[0] + ox) as usize;
+                    let p = self.centers[i];
                     let d = (p[0] - x).pow(2) + (p[1] - y).pow(2) + (p[2] - z).pow(2);
-                    if let Some(k) = near.iter().position(|n| n.0 >= d) {
-                        near.copy_within(k..3, k + 1);
-                        near[k] = (d, i);
+                    if d > near[3].0 {
+                        continue;
                     }
+                    let mut k = 3;
+                    while k > 0 && near[k - 1].0 >= d {
+                        near[k] = near[k - 1];
+                        k -= 1;
+                    }
+                    near[k] = (d, i);
                 }
             }
         }
@@ -207,7 +222,7 @@ impl<'a> Aquifer<'a> {
         if let Some(f) = self.fluids[i] {
             return f;
         }
-        let f = self.compute(self.centers[i].unwrap(), s);
+        let f = self.compute(self.centers[i], s);
         self.fluids[i] = Some(f);
         f
     }
