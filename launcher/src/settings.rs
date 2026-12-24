@@ -115,7 +115,7 @@ mod tests {
     fn saving_keeps_comments_and_unknown_keys() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(FILE);
-        std::fs::write(&file, "# my server\naddress = \"[::]:25565\" # all\nfuture_key = [1, 2]\nmax_players = 5 # friends\n\n[later]\nseed = 1\n")
+        std::fs::write(&file, "# my server\naddress = \"[::]:25565\" # all\nfuture_key = [1, 2]\nmax_players = 5 # friends\n\n[plugins.\"Voice Chat\"]\nlisten = [\"udp:24454\"] # allowed\n")
             .unwrap();
         let before = Settings::load(dir.path()).unwrap();
         assert_eq!((before.max_players, before.port, before.host.as_str()), (5, 25565, "[::]"));
@@ -126,7 +126,7 @@ mod tests {
         after.save(dir.path(), &before).unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            "# my server\naddress = \"[::]:25570\" # all\nfuture_key = [3]\npvp = false\nmax_players = 8 # friends\nseed = 'a \"b\"'\n\n[later]\nseed = 1\n"
+            "# my server\naddress = \"[::]:25570\" # all\nfuture_key = [3]\npvp = false\nmax_players = 8 # friends\nseed = 'a \"b\"'\n\n[plugins.\"Voice Chat\"]\nlisten = [\"udp:24454\"] # allowed\n"
         );
         assert_eq!(Settings::load(dir.path()).unwrap(), after);
     }

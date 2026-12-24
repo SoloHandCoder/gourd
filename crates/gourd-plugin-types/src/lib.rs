@@ -1,10 +1,14 @@
 //! The messages Gourd and its plugins exchange, encoded with postcard.
 //!
 //! The boundary is small on purpose. A plugin exports `gourd_abi`, `gourd_alloc` and `gourd_call`, and imports one
-//! function, `gourd.request`. The server calls a plugin with a [`Call`], a plugin asks the server with a [`Request`].
+//! function, `gourd.request`, and `gourd.io` if it uses anything of [`Io`]. The server calls a plugin with a [`Call`], a
+//! plugin asks the server with a [`Request`].
 //! New features are new enum variants at the end; anything else that changes the encoding must raise [`ABI`].
 //!
 //! Plugin authors want the `gourd-plugin` crate instead.
+mod io;
+pub use io::*;
+
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
@@ -12,14 +16,19 @@ use std::hash::{Hash, Hasher};
 /// Version of everything in this crate. The server refuses plugins built for another one.
 pub const ABI: u32 = 1;
 
-pub fn encode<T: Serialize>(v: &T) -> Vec<u8> {
+pub fn encode<T: Serialize + ?Sized>(v: &T) -> Vec<u8> {
     postcard::to_stdvec(v).expect("plain data always encodes")
+}
+/// Same, but uses a buffer again instead of making one.
+pub fn encode_into<T: Serialize>(v: &T, mut buffer: Vec<u8>) -> Vec<u8> {
+    buffer.clear();
+    postcard::to_extend(v, buffer).expect("plain data")
 }
 pub fn decode<T: DeserializeOwned>(b: &[u8]) -> Result<T, String> {
     postcard::from_bytes(b).map_err(|e| e.to_string())
 }
 /// Reads a value from the front and returns the rest.
-pub fn decode_part<T: DeserializeOwned>(b: &[u8]) -> Result<(T, &[u8]), String> {
+pub fn decode_part<'a, T: Deserialize<'a>>(b: &'a [u8]) -> Result<(T, &'a [u8]), String> {
     postcard::take_from_bytes(b).map_err(|e| e.to_string())
 }
 
@@ -654,6 +663,48 @@ pub enum Request {
     Emit(String, String),
     /// `String`
     CallService(String, String),
+
+    // while the plugin runs
+    /// Stop receiving events with this number.
+    Unsubscribe(u8),
+    UnregisterCommand(String),
+    /// Another name for a command of this plugin.
+    CommandAlias {
+        name: String,
+        alias: String,
+    },
+    /// `Vec<bool>`: which of these the owner allows. The log tells them how to allow the others.
+    Permits(Vec<Permit>),
+
+    // clients
+    /// Receive what clients send on a channel, and tell them about it.
+    OpenChannel(String),
+    CloseChannel(String),
+    SendPayload(EntityRef, String, #[serde(with = "serde_bytes")] Vec<u8>),
+    /// `Vec<String>`: channels the client told us about.
+    PlayerChannels(EntityRef),
+    /// `String`: what the client calls itself, such as `vanilla` or `fabric`.
+    PlayerBrand(EntityRef),
+    /// Receive [`Call::Connecting`].
+    WatchConnecting,
+    Connecting(u64, ConnectingChange),
+
+    /// Clients with these protocol versions talk through this plugin. `entry` and `f` are functions of the plugin.
+    Translate {
+        protocols: Vec<i32>,
+        entry: u32,
+        f: u32,
+    },
+}
+
+/// What can be done with someone who is joining, before they are a player.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ConnectingChange {
+    Payload(String, #[serde(with = "serde_bytes")] Vec<u8>),
+    /// Don't let them in before this plugin says `Release`.
+    Hold,
+    Release,
+    Kick(String),
 }
 
 /// What the server tells a plugin. The answer of each is noted; an empty answer means nothing to say.
@@ -697,6 +748,36 @@ pub enum Call {
     },
     /// The plugin is about to be unloaded.
     Stop,
+    /// Followed by one or more [`Wake`]s.
+    Wake,
+    /// Run a worker or translator instead of `main`. Followed by the input of the worker.
+    InitWorker {
+        id: u32,
+        seed: u64,
+        entry: u32,
+        f: u32,
+        translator: bool,
+    },
+    /// Followed by the bytes a client sent.
+    Payload {
+        player: EntityRef,
+        channel: String,
+    },
+    /// Someone is joining and still in the configuration phase.
+    Connecting(ConnectingInfo),
+    /// Followed by the bytes.
+    ConnectingPayload {
+        id: u64,
+        channel: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConnectingInfo {
+    pub id: u64,
+    pub name: String,
+    pub uuid: u128,
+    pub address: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

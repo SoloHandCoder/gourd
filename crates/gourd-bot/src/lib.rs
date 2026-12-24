@@ -6,7 +6,7 @@ use gourd_protocol::{ItemStack, Nbt, Packet, Reader, Text, frame};
 use gourd_server::{Config, Server, crypto};
 use gourd_world::BlockPos;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -69,6 +69,26 @@ impl Drop for TestServer {
     }
 }
 
+/// How a bot differs from a normal client.
+pub struct Client<'a> {
+    pub protocol: i32,
+    /// Added to the numbers of all packets after the handshake, for tests of translators.
+    pub shift: i32,
+    /// The same, for the play state only.
+    pub play_shift: i32,
+    /// Sent in the configuration phase: channel and content.
+    pub payloads: Vec<(&'a str, Vec<u8>)>,
+    /// Answers a payload in the configuration phase.
+    pub answer: &'a dyn Fn(&str, &[u8]) -> Option<Vec<u8>>,
+    /// Gets the id a real client would send to the session service.
+    pub announce: &'a dyn Fn(&str),
+}
+impl Default for Client<'_> {
+    fn default() -> Self {
+        Self { protocol: gourd_data::PROTOCOL, shift: 0, play_shift: 0, payloads: vec![], answer: &|_, _| None, announce: &|_| {} }
+    }
+}
+
 pub struct Bot {
     sock: TcpStream,
     buf: BytesMut,
@@ -76,6 +96,7 @@ pub struct Bot {
     /// Set after logging in to a server in online mode.
     encryption: Option<crypto::Session>,
     playing: bool,
+    shift: i32,
     pub entity_id: i32,
     pub pos: [f64; 3],
     /// Yaw and pitch.
@@ -92,18 +113,24 @@ impl Bot {
     }
     /// For servers in online mode: `announce` gets the id a real client would send to the session service.
     pub fn join_as(addr: SocketAddr, name: &str, announce: impl Fn(&str)) -> Result<Bot> {
-        let mut b = Self::connect(addr, 2)?;
-        b.login(name, announce)?;
+        Self::join_with(addr, name, Client { announce: &announce, ..Client::default() })
+    }
+    pub fn join_with(addr: SocketAddr, name: &str, client: Client) -> Result<Bot> {
+        let mut b = Self::connect(addr, 2, &client)?;
+        b.login(name, client)?;
         Ok(b)
     }
     /// The JSON shown in the server list.
     pub fn status(addr: SocketAddr) -> Result<String> {
-        let mut b = Self::connect(addr, 1)?;
+        Self::status_with(addr, Client::default())
+    }
+    pub fn status_with(addr: SocketAddr, client: Client) -> Result<String> {
+        let mut b = Self::connect(addr, 1, &client)?;
         b.send(Packet::new(status_c2s::STATUS_REQUEST));
         let (_, d) = b.read(Duration::from_secs(5))?;
         Ok(Reader::new(&d).string(32767)?.to_owned())
     }
-    fn connect(addr: SocketAddr, next: i32) -> Result<Bot> {
+    fn connect(addr: SocketAddr, next: i32, client: &Client) -> Result<Bot> {
         let sock = TcpStream::connect(addr)?;
         sock.set_nodelay(true)?;
         sock.set_read_timeout(Some(Duration::from_millis(20)))?;
@@ -113,28 +140,46 @@ impl Bot {
             compression: None,
             encryption: None,
             playing: false,
+            shift: 0,
             entity_id: 0,
             pos: [0.0; 3],
             look: [0.0; 2],
             seq: 0,
             log: vec![],
         };
-        b.send(Packet::new(handshake_c2s::INTENTION).varint(gourd_data::PROTOCOL).string("localhost").u16(addr.port()).varint(next));
+        b.send(Packet::new(handshake_c2s::INTENTION).varint(client.protocol).string("localhost").u16(addr.port()).varint(next));
+        b.shift = client.shift;
         Ok(b)
     }
-    fn login(&mut self, name: &str, announce: impl Fn(&str)) -> Result<()> {
+    fn login(&mut self, name: &str, client: Client) -> Result<()> {
+        // versions before 26.4
+        let classic = client.protocol < 778;
         let b = self;
         b.send(Packet::new(login_c2s::HELLO).string(name).u128(0));
         let (mut threshold, mut session) = (None, None);
         loop {
             let (id, d) = b.read(Duration::from_secs(5))?;
             match id {
-                login_s2c::SETUP_COMPRESSION => threshold = Some(Reader::new(&d).varint()? as usize),
+                login_s2c::SETUP_COMPRESSION => {
+                    threshold = Some(Reader::new(&d).varint()? as usize);
+                    if classic {
+                        b.compression = threshold;
+                    }
+                }
+                login_s2c::KEY if classic => {
+                    let mut r = Reader::new(&d);
+                    let (server, key, token) = (r.string(20)?.to_owned(), r.byte_array(512)?, r.byte_array(16)?);
+                    ensure!(server.is_empty() && r.bool()?, "unexpected key packet");
+                    let (answer, s) = crypto::classic_answer(key, token)?;
+                    (client.announce)(&s.server_id);
+                    b.send(Packet::new(login_c2s::KEY).byte_array(&answer[0]).byte_array(&answer[1]));
+                    b.encryption = Some(s);
+                }
                 login_s2c::KEY => {
                     let mut r = Reader::new(&d);
                     let (salt, _) = (r.i64()?, r.string(20)?);
-                    let (key, signature, s) = crypto::answer(r.byte_array(128)?, salt, name)?;
-                    announce(&s.server_id);
+                    let (key, signature, s) = crypto::answer(r.byte_array(128)?, salt, name, client.protocol)?;
+                    (client.announce)(&s.server_id);
                     session = Some(s);
                     b.send(Packet::new(login_c2s::KEY).byte_array(&key).bytes(&signature));
                 }
@@ -161,9 +206,19 @@ impl Bot {
                 .bool(true)
                 .varint(0),
         );
+        for (channel, data) in &client.payloads {
+            b.send(Packet::new(configuration_c2s::CUSTOM_PAYLOAD).string(channel).bytes(data));
+        }
         loop {
-            let (id, _) = b.read(Duration::from_secs(5))?;
+            let (id, d) = b.read(Duration::from_secs(5))?;
             match id {
+                configuration_s2c::CUSTOM_PAYLOAD => {
+                    let mut r = Reader::new(&d);
+                    let channel = r.string(32767)?;
+                    if let Some(a) = (client.answer)(channel, r.data) {
+                        b.send(Packet::new(configuration_c2s::CUSTOM_PAYLOAD).string(channel).bytes(&a));
+                    }
+                }
                 configuration_s2c::SELECT_KNOWN_PACKS => b.send(
                     Packet::new(configuration_c2s::SELECT_KNOWN_PACKS).varint(1).string("minecraft").string("core").string(gourd_data::VERSION),
                 ),
@@ -173,6 +228,7 @@ impl Bot {
             }
         }
         b.send(Packet::new(configuration_c2s::FINISH_CONFIGURATION));
+        b.shift += client.play_shift;
         b.playing = true;
         let d = b.wait(play_s2c::LOGIN)?;
         b.entity_id = Reader::new(&d).i32()?;
@@ -183,7 +239,12 @@ impl Bot {
 
     pub fn send(&mut self, p: Packet) {
         let mut out = vec![];
-        frame::encode(&p.buf, self.compression, &mut out);
+        let shifted = (self.shift != 0).then(|| {
+            let mut r = Reader::new(&p.buf);
+            let id = r.varint().expect("an id");
+            Packet::new(id + self.shift).bytes(r.data)
+        });
+        frame::encode(&shifted.as_ref().unwrap_or(&p).buf, self.compression, &mut out);
         if let Some(e) = &mut self.encryption {
             e.outbound.encrypt(&mut out);
         }
@@ -195,7 +256,7 @@ impl Bot {
         loop {
             if let Some(f) = frame::decode(&mut self.buf, self.compression.is_some())? {
                 let mut r = Reader::new(&f);
-                let id = r.varint()?;
+                let id = r.varint()? - self.shift;
                 let data = f.slice(f.len() - r.data.len()..);
                 if self.entity_id != 0 || self.playing && [play_s2c::PLAYER_POSITION, play_s2c::DISCONNECT].contains(&id) {
                     self.react(id, &data)?;
@@ -320,4 +381,47 @@ impl Bot {
         let p = Packet::new(play_c2s::SET_CREATIVE_MODE_SLOT).i16(slot);
         self.send(if item.is_empty() { p.varint(0) } else { p.varint(item.count).varint(item.id as i32).varint(0).varint(0) });
     }
+}
+
+/// Answers like Mojang's services for the one session it is told about.
+pub fn mock_services() -> (String, std::sync::mpsc::Sender<String>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let url = base.clone();
+    std::thread::spawn(move || {
+        let id = "069a79f444e94726a5befca90e38aaf5";
+        for mut s in l.incoming().map_while(Result::ok) {
+            let mut buf = vec![];
+            while !buf.ends_with(b"\r\n\r\n") {
+                let mut b = [0; 1];
+                if s.read(&mut b).unwrap_or(0) == 0 {
+                    break;
+                }
+                buf.push(b[0]);
+            }
+            let request = String::from_utf8_lossy(&buf).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or("");
+            let body = if path == "/discover" {
+                format!(
+                    r#"{{"discovery":{{"session":{{"endpoints":{{"verify":{{"uri":"{url}/verify"}}}}}},"profiles":{{"endpoints":{{"getByName":{{"uri":"{url}/name/{{name}}"}}}}}}}}}}"#
+                )
+            } else if path.starts_with("/verify?username=Tester&serverId=") {
+                // the client told the service the same id
+                let told = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                if path.contains(&format!("serverId={told}")) && path.contains("&ip=127.0.0.1") {
+                    format!(r#"{{"id":"{id}","name":"Tester","properties":[{{"name":"textures","value":"c2tpbg==","signature":"c2ln"}}]}}"#)
+                } else {
+                    String::new()
+                }
+            } else if path == "/name/notch" {
+                format!(r#"{{"id":"{id}","name":"Notch"}}"#)
+            } else {
+                String::new()
+            };
+            let status = if body.is_empty() { "204 No Content" } else { "200 OK" };
+            let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    (format!("{base}/discover"), tx)
 }

@@ -1,7 +1,9 @@
 # Example plugins. Build all of them with `cargo build --release` in this folder.
 [workspace]
 resolver = "2"
-members = ["hello", "homes", "kits", "magic-items", "regions", "spleef", "welcome"]
+members = [
+    "guests", "hello", "homes", "kits", "magic-items", "mod-hello", "news", "other-version", "regions", "spleef", "texts", "udp-echo", "welcome",
+]
 
 [workspace.package]
 version = "1.0.0"

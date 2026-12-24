@@ -164,6 +164,8 @@ impl Command {
 #[derive(Default)]
 pub struct Commands {
     all: BTreeMap<String, Command>,
+    /// The server's own commands that plugins replaced.
+    replaced: BTreeMap<String, Command>,
     /// Goes up with every change, so that parsed commands can be thrown away.
     pub(super) version: u64,
     /// What was typed, while it runs: for commands that have to wait for an answer from elsewhere and run again.
@@ -231,13 +233,31 @@ impl Commands {
         });
         let mut root = Node::literal(name.as_str(), None);
         root.add(&steps, &End { run: Some(run), next: None });
-        self.insert(name, Command { level, description, root, alias_of: None });
+        self.insert_dynamic(name, Command { level, description, root, alias_of: None });
     }
-    /// Removes a command and its aliases.
-    pub fn unregister(&mut self, name: &str) {
+    /// Another name for a command from [`Self::register_dynamic`].
+    pub fn alias_dynamic(&mut self, name: &str, alias: String) {
+        let Some(level) = self.all.get(name).map(|c| c.level) else { return };
+        let c = Command { level, description: String::new(), root: Node::literal(alias.as_str(), None), alias_of: Some(name.into()) };
+        self.insert_dynamic(alias, c);
+    }
+    fn insert_dynamic(&mut self, name: String, c: Command) {
         self.version += 1;
-        self.all.remove(name);
-        self.all.retain(|_, c| c.alias_of.as_deref() != Some(name));
+        if let Some(old) = self.all.insert(name.clone(), c) {
+            self.replaced.entry(name).or_insert(old);
+        }
+    }
+    /// Removes a command and its aliases, and puts back what they had replaced. Returns their names.
+    pub fn unregister(&mut self, name: &str) -> Vec<String> {
+        self.version += 1;
+        let gone: Vec<String> = self.all.iter().filter(|(n, c)| *n == name || c.alias_of.as_deref() == Some(name)).map(|(n, _)| n.clone()).collect();
+        for n in &gone {
+            self.all.remove(n);
+            if let Some(old) = self.replaced.remove(n) {
+                self.all.insert(n.clone(), old);
+            }
+        }
+        gone
     }
     /// Follows aliases.
     pub(super) fn find(&self, name: &str, level: i32) -> Option<&Command> {

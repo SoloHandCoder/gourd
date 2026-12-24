@@ -23,6 +23,10 @@ See [PLUGINS.md](PLUGINS.md) for writing them. The host is `gourd-server/src/plu
 - Events are listed once, in `for_each_event!`; both sides make their structs from it. `plugins/bridge.rs` converts them.
 - A plugin is never entered twice. While it runs its instance is taken out of `Plugins`; events it causes reach others at once and itself afterwards, when they can't be changed or cancelled any more.
 - Calls may take 2 s and 128 MB. A crash turns the plugin off and removes its commands, timers, bars, menus and holograms.
+- A second host function, `io`, answers everything that doesn't need the game (files, sockets, workers, ciphers) on the calling thread, `plugins/io.rs`. A crash or unload closes all of it through `workers::Shared`.
+- Workers (`workers.rs`) are further instances of the module with a thread and a mailbox. Sockets (`sockets.rs`) run on tokio and put into mailboxes; every queue has a limit. The game thread never waits for a worker, except up to a second at unload.
+- What the owner allows is in `permits.rs`, read again from `gourd.toml` whenever a plugin is loaded.
+- Virtual players and clients with a translator (`connections.rs`) use the same `net::serve` or `net::play` as others, over a `Pipe` instead of a socket. The protocol number of the handshake decides, so native clients only pay for that comparison.
 - Plugins that didn't subscribe to an event cost nothing; `Event::Move` isn't even serialised then.
 
 ## Conventions

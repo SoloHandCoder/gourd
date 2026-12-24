@@ -214,6 +214,10 @@ impl Server {
         Ok(server)
     }
 
+    pub(crate) fn runtime(&self) -> &tokio::runtime::Handle {
+        self._runtime.handle()
+    }
+
     /// Runs until `/stop`, ctrl-c or [`Server::stop`].
     pub fn run(mut self) {
         let mut next = Instant::now();
@@ -260,6 +264,8 @@ impl Server {
                     tracing::info!("Remote console ran /{line}");
                     let _ = reply.send(self.run_captured(line.trim().trim_start_matches('/')));
                 }
+                NetEvent::Connecting { id, profile, addr, steps } => crate::plugins::connections::connecting(self, id, profile, addr, steps),
+                NetEvent::ConnectingPayload { id, channel, data } => crate::plugins::connections::connecting_payload(self, id, channel, &data),
                 NetEvent::Packet { conn, data } => {
                     if let Some(id) = self.conns.get(&conn).copied() {
                         self.actor = Some(id);

@@ -40,11 +40,13 @@ impl Server {
                 p.chunk_rate = if rate.is_finite() { rate.clamp(0.1, 64.0) } else { 1.0 };
             }
             c2s::CLIENT_INFORMATION => {
-                p.info = crate::net::ClientInfo::read(&mut r)?;
+                let (brand, channels) = (std::mem::take(&mut p.info.brand), std::mem::take(&mut p.info.channels));
+                p.info = crate::net::ClientInfo { brand, channels, ..crate::net::ClientInfo::read(&mut r)? };
                 p.view_distance = p.info.view_distance.clamp(2, self.config.view_distance);
                 let skin = p.info.skin_parts;
                 p.body.meta.set(metadata::AVATAR_DATA_PLAYER_MODE_CUSTOMISATION, |m| m.u8(skin));
             }
+            c2s::CUSTOM_PAYLOAD => crate::plugins::connections::payload(self, id, &mut r)?,
             c2s::PLAYER_ABILITIES => {
                 let fly = r.u8()? & 2 != 0;
                 let allowed = p.may_fly();
