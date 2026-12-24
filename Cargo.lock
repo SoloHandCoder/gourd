@@ -700,6 +700,7 @@ dependencies = [
  "gourd-protocol",
  "gourd-server",
  "gourd-world",
+ "rand 0.9.5",
  "serde_json",
  "toml",
  "uuid",

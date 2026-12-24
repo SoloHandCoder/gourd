@@ -7,7 +7,7 @@ use crate::physics::{self, Travel, body_box};
 use crate::server::Server;
 use crate::world::World;
 use gourd_data::{Aabb, State, block_in_tag, block_of, entity as e, flag, id_of, info, item, metadata as md, prop, state};
-use gourd_protocol::{ItemStack, Packet};
+use gourd_protocol::{ItemStack, Nbt, Packet};
 use gourd_world::BlockPos;
 
 #[derive(Clone, Debug, Default)]
@@ -151,15 +151,28 @@ pub fn attack(s: &mut Server, player: EntityId, target: EntityId) -> bool {
     v.rocking = 10;
     if creative || v.damage > 40.0 {
         entity.removed = true;
-        let (pos, kind) = (entity.body.pos, entity.body.kind);
+        let (pos, kind, nbt) = (entity.body.pos, entity.body.kind, entity.body.nbt.clone());
         for p in entity.body.passengers.clone() {
             dismount(s, p);
         }
         if let Some(i) = id_of("item", gourd_data::entity_type(kind).name).filter(|_| !creative) {
             s.drop_item(dim, pos, [0.0, 0.1, 0.0], ItemStack::new(i, 1), 10);
         }
+        cargo(s, dim, pos, &nbt);
     }
     true
+}
+
+/// What a chest or hopper in a vehicle holds falls out when it breaks.
+fn cargo(s: &mut Server, dim: gourd_world::Dim, pos: Vec3, n: &Nbt) {
+    let mut items: Vec<ItemStack> = n.get("Items").into_iter().flat_map(|l| l.as_list()).map(ItemStack::from_nbt).collect();
+    if let Some(table) = n.str("LootTable") {
+        items = crate::loot::roll(gourd_data::strip_ns(table), Default::default());
+        crate::maps::explore(s, dim, crate::entity::block_pos(pos), &mut items);
+    }
+    for i in items.into_iter().filter(|i| !i.is_empty()) {
+        s.drop_item(dim, pos, [0.0, 0.2, 0.0], i, 10);
+    }
 }
 
 /// Puts a boat or minecart into the world.

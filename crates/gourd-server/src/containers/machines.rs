@@ -10,7 +10,7 @@ use crate::server::Server;
 use gourd_data::fast::HashMap;
 use gourd_data::{State, block_in_tag, component, flag, in_tag, info, item, metadata, prop, prop_on, with};
 use gourd_protocol::{ItemStack, Nbt};
-use gourd_world::{BlockPos, ChunkPos, Dim};
+use gourd_world::{BlockEntity, BlockPos, ChunkPos, Dim};
 
 const HOPPER_DELAY: i32 = 8;
 const BREW_TICKS: i32 = 400;
@@ -133,10 +133,16 @@ fn smelt(s: &mut Server, dim: Dim, pos: BlockPos, r: &crafting::Cooking, mut inp
 /// Experience for everything a furnace made since the last time, and the names of the recipes.
 pub fn take_xp(s: &mut Server, dim: Dim, pos: BlockPos) -> (i32, Vec<&'static str>) {
     let Some(be) = block_entity(s, dim, pos) else { return (0, vec![]) };
-    let Some(Nbt::Compound(used)) = be.nbt.get("RecipesUsed").cloned() else { return (0, vec![]) };
-    be.nbt.set("RecipesUsed", Nbt::Compound(vec![]));
+    let out = xp_of(be);
+    if !out.1.is_empty() {
+        be.nbt.set("RecipesUsed", Nbt::Compound(vec![]));
+    }
+    out
+}
+pub fn xp_of(be: &BlockEntity) -> (i32, Vec<&'static str>) {
+    let Some(Nbt::Compound(used)) = be.nbt.get("RecipesUsed") else { return (0, vec![]) };
     let (mut points, mut names) = (0, vec![]);
-    for (name, n) in &used {
+    for (name, n) in used {
         let Some(r) = crafting::ALL.cooking.iter().find(|r| r.name == gourd_data::strip_ns(name)) else { continue };
         let xp = r.xp * n.as_i64().unwrap_or(0) as f32;
         points += xp as i32 + (rand::random::<f32>() < xp.fract()) as i32;

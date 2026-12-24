@@ -599,6 +599,10 @@ fn state_of(map: &ItemStack, known: &[(i32, u8, bool)]) -> Option<(u8, bool)> {
 pub fn can_zoom_out(map: &ItemStack, known: &[(i32, u8, bool)]) -> bool {
     state_of(map, known).is_some_and(|m| m.0 < MAX_SCALE)
 }
+/// False for maps that are to be zoomed out further than possible.
+pub fn craftable(s: &mut Server, made: &ItemStack) -> bool {
+    made.component(component::MAP_POST_PROCESSING).is_none() || map_id(made).and_then(|id| get(s, id)).is_some_and(|m| m.scale < MAX_SCALE)
+}
 /// The map that will be zoomed out once somebody takes it.
 pub fn zoomed_out(map: &ItemStack) -> Option<ItemStack> {
     map_id(map)?;

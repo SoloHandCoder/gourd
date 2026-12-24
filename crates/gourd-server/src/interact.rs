@@ -49,6 +49,7 @@ impl Server {
                 }
             }
             2 => p.digging = None,
+            4 | 5 | 8 if p.gamemode == GameMode::Spectator => self.send_inventory(id),
             4 | 5 => {
                 let slot = p.inventory.hand_slot(0);
                 let n = if action == 4 { i32::MAX } else { 1 };
@@ -112,7 +113,8 @@ impl Server {
         }
         let mut e = Event::BlockBreak { player: id, pos, state, cancelled: false };
         self.fire(&mut e);
-        if matches!(e, Event::BlockBreak { cancelled: true, .. }) || !self.players.contains_key(&id) {
+        // a plugin may have changed the block; the old one must not drop anything then
+        if matches!(e, Event::BlockBreak { cancelled: true, .. }) || !self.players.contains_key(&id) || self.block(dim, pos) != state {
             self.resend(id, pos);
             return false;
         }

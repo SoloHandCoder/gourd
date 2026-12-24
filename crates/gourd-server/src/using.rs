@@ -205,6 +205,17 @@ fn finish(s: &mut Server, id: EntityId, hand: i32) {
             Some(id),
         );
     }
+    // before the effects: whoever dies of them must not keep it
+    consume(s, id, hand);
+    let rest = component(&i, "use_remainder")["id"].as_str().and_then(|n| id_of("item", n));
+    if let (Some(rest), Some(p)) = (rest, s.players.get(&id).filter(|p| !p.creative())) {
+        let slot = p.inventory.hand_slot(hand);
+        if p.inventory.slots[slot].is_empty() {
+            s.set_slot(id, slot, ItemStack::new(rest, 1));
+        } else {
+            s.give(id, ItemStack::new(rest, 1));
+        }
+    }
     effects::apply_list(s, id, &eat["on_consume_effects"]);
     if component(&i, "potion_contents").is_object() {
         for e in effects::potion_contents(&i).1 {
@@ -217,16 +228,6 @@ fn finish(s: &mut Server, id: EntityId, hand: i32) {
     own_cooldown(s, id, &i);
     used(s, id, i.id);
     trigger(s, id, "consume_item", Facts { item: Some(&i), ..Default::default() });
-    consume(s, id, hand);
-    let rest = component(&i, "use_remainder")["id"].as_str().and_then(|n| id_of("item", n));
-    if let (Some(rest), Some(p)) = (rest, s.players.get(&id).filter(|p| !p.creative())) {
-        let slot = p.inventory.hand_slot(hand);
-        if p.inventory.slots[slot].is_empty() {
-            s.set_slot(id, slot, ItemStack::new(rest, 1));
-        } else {
-            s.give(id, ItemStack::new(rest, 1));
-        }
-    }
 }
 fn stew_effects(i: &ItemStack) -> Vec<effects::Effect> {
     let read = |b: &[u8]| -> anyhow::Result<Vec<effects::Effect>> {

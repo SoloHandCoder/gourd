@@ -157,10 +157,8 @@ impl Server {
             }
             c2s::SELECT_TRADE => {
                 let i = r.varint()?;
-                crate::mobs::trade::select(self, id, i);
+                crate::containers::select_trade(self, id, i);
             }
-            c2s::CONTAINER_CLICK if p.trade.is_some() => crate::mobs::trade::click(self, id, &mut r)?,
-            c2s::CONTAINER_CLOSE if p.trade.is_some() => crate::mobs::trade::close(self, id),
             c2s::CLIENT_COMMAND => match r.varint()? {
                 0 if self.players[&id].credits => crate::portals::credits_done(self, id),
                 0 => crate::survival::respawn(self, id),
