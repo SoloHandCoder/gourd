@@ -76,6 +76,7 @@ pub struct Senses {
     /// Villagers work from morning to afternoon.
     pub work_time: bool,
     pub night: bool,
+    pub universal_anger: bool,
     /// The rule `max_entity_cramming`.
     cramming: usize,
     crowd: Crowd,
@@ -93,6 +94,7 @@ impl Senses {
             trading: vec![],
             work_time: (2000..9000).contains(&(s.day_time % 24000)),
             night: s.day_time % 24000 >= 12000,
+            universal_anger: s.rules.universal_anger,
             raining: s.weather.raining() && w.dim == gourd_world::Dim::Overworld,
             cramming: s.rules.max_entity_cramming.max(0) as usize,
             crowd: Crowd::default(),

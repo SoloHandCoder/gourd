@@ -519,6 +519,15 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     p.send(Packet::new(s2c::PLAYER_COMBAT_KILL).varint(id).text(&shown));
     crate::using::stop(s, id);
     crate::containers::close(s, id);
+    if rules.forgive_dead_players {
+        crate::mobs::forgive(s, id);
+    }
+    if rules.ender_pearls_vanish_on_death {
+        let own = |e: &crate::entity::Entity| {
+            e.body.kind == gourd_data::entity::ENDER_PEARL && matches!(&e.kind, Kind::Projectile(p) if p.owner == Some(id))
+        };
+        s.worlds.iter_mut().flat_map(|w| w.entities.values_mut()).filter(|e| own(e)).for_each(|e| e.removed = true);
+    }
     effects::clear(s, id, None);
     s.entity_event(id, 3);
     if let Some(m) = harm.message {

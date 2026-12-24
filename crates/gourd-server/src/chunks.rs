@@ -256,6 +256,9 @@ impl Server {
             p.chunks.extend(ready);
             p.batches_in_flight += 1;
         }
+        if self.players[&id].gamemode == crate::player::GameMode::Spectator && !self.rules.spectators_generate_chunks {
+            return;
+        }
         for c in missing {
             self.request_chunk(dim, c);
         }

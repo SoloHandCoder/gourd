@@ -295,7 +295,16 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
     s.fire(&mut e);
     let Event::Explode { power, cancelled: false, .. } = e else { return };
     let tnt = source.and_then(|i| s.world(dim).entities.get(&i)).is_some_and(|e| matches!(e.kind, Kind::Tnt { .. }));
-    let by_mob = blame(s, dim, source).is_some_and(|b| s.mob(b).is_some());
+    let missile = source.and_then(|i| s.world(dim).entities.get(&i)).is_some_and(|e| matches!(e.kind, Kind::Projectile(_)));
+    let by_mob = !tnt && (missile || blame(s, dim, source).is_some_and(|b| s.mob(b).is_some()));
+    let r = &s.rules;
+    let decay = if tnt {
+        r.tnt_explosion_drop_decay
+    } else if by_mob {
+        r.mob_explosion_drop_decay
+    } else {
+        r.block_explosion_drop_decay
+    };
     let soft = source.and_then(|i| s.body(i)).is_some_and(crate::bosses::dangerous);
     let blocks = if by_mob && !s.rules.mob_griefing { Default::default() } else { blasted(s, dim, pos, power, soft) };
     let cause = Cause { kind: damage, attacker: blame(s, dim, source), direct: source, at: None };
@@ -315,7 +324,7 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
             continue;
         }
         let ctx =
-            crate::loot::Context { block: state, explosion: (!tnt).then_some(power), data: crate::devices::entity(s, dim, p), ..Default::default() };
+            crate::loot::Context { block: state, explosion: decay.then_some(power), data: crate::devices::entity(s, dim, p), ..Default::default() };
         let dropped = if b.loot.is_empty() { vec![] } else { crate::loot::roll(b.loot, ctx) };
         s.set_block(dim, p, 0);
         for mut i in dropped {

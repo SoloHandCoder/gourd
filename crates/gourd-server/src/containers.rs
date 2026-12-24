@@ -660,6 +660,7 @@ fn view(s: &mut Server, id: EntityId) -> Option<View> {
     v.creative = p.creative();
     v.levels = p.vitals.xp_level;
     v.maps = maps;
+    v.known = s.rules.limited_crafting.then(|| p.progress.recipes.known.clone());
     if let Some((e, _)) = merchant(p) {
         // they change with time and by trading
         v.station.trades = s.mob(e).and_then(|m| m.villager.as_ref()).map_or(vec![], |m| crate::mobs::trade::priced(&m.offers));

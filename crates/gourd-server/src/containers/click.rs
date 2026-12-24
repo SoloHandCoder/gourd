@@ -42,6 +42,8 @@ pub struct View {
     pub station: Station,
     /// The maps at hand: id, scale, locked.
     pub maps: Vec<(i32, u8, bool)>,
+    /// The only recipes that can be crafted, if there is a limit.
+    pub known: Option<std::collections::BTreeSet<&'static str>>,
     /// Selected entry of the bundle in this slot.
     pub bundle: Option<(usize, usize)>,
     /// Thrown out by the click.
@@ -66,6 +68,7 @@ impl View {
             levels: 0,
             station: Station::default(),
             maps: vec![],
+            known: None,
             bundle: None,
             drops: vec![],
             fx: vec![],
@@ -701,6 +704,20 @@ mod tests {
         v.inv[9] = stack(BLAZE_POWDER, 64);
         v.click(5, 0, input::QUICK_MOVE);
         assert_eq!(v.own[4].count, 64);
+    }
+
+    #[test]
+    fn crafting_only_what_is_known() {
+        let mut v = view(Kind::Crafting, 10);
+        v.own[1] = stack(OAK_LOG, 10);
+        v.known = Some(["stick"].into());
+        v.refresh();
+        assert!(v.own[0].is_empty());
+        v.click(0, 0, input::QUICK_MOVE);
+        assert_eq!((v.own[1].count, v.inv.iter().filter(|i| !i.is_empty()).count()), (10, 0));
+        v.known = Some(["oak_planks"].into());
+        v.refresh();
+        assert_eq!(v.own[0].count, 4);
     }
 
     #[test]

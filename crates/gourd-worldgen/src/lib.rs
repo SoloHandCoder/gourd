@@ -33,6 +33,7 @@ mod sketch;
 mod stronghold;
 mod structure;
 mod template;
+pub use biome::cold;
 pub use template::Flip;
 mod temples;
 mod terrain;

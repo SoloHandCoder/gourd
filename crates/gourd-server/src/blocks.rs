@@ -422,6 +422,14 @@ fn tick_chunks(s: &mut Server, dim: Dim, centers: Vec<ChunkPos>, range: i32) {
         }
         picked
     });
+    // one place in every chunk about every 48 ticks
+    if dim == Dim::Overworld && speed > 0 {
+        let every = (48 / speed).max(1) as usize;
+        let start = rand::random_range(0..every);
+        for c in s.world(dim).updates.random.known.keys().skip(start).step_by(every).copied().collect::<Vec<_>>() {
+            crate::weather::precipitation(s, dim, c);
+        }
+    }
     for (p, st) in picked {
         if s.block(dim, p) == st {
             random_tick(s, dim, p, st);

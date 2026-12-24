@@ -22,7 +22,7 @@ mod vehicle;
 pub mod village;
 
 pub use crate::xp::spawn as drop_xp;
-pub use acts::{Act, died, on_hurt};
+pub use acts::{Act, died, forgive, on_hurt};
 pub use interact::{equip, gear_slot, interact, shear, use_item, use_item_on_block, use_spawn_egg};
 pub use looks::Look;
 pub use save::{change, describe, spawn_nbt};
@@ -67,6 +67,8 @@ pub struct Mob {
     pub target: Option<EntityId>,
     /// Ticks of anger left.
     pub anger: i32,
+    /// Who it is angry at, nobody for all players.
+    pub grudge: Option<EntityId>,
     /// Never despawns.
     pub persistent: bool,
     /// Ticks without a player near.
@@ -112,6 +114,7 @@ impl Mob {
             temper: 0,
             target: None,
             anger: 0,
+            grudge: None,
             persistent: false,
             idle: 0,
             dying: 0,

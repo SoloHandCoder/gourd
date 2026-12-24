@@ -235,6 +235,9 @@ fn set_rule(c: &mut Ctx, rule: &str, value: &str) -> Outcome {
         "max_block_modifications" => 1,
         _ => 0,
     };
+    if rule == "max_snow_accumulation_height" && value.parse::<i32>().is_ok_and(|v| v > 8) {
+        return Err(tr!("argument.integer.big", 8, value));
+    }
     if value.parse::<i32>().is_ok_and(|v| v < low) || !c.s.rules.set(rule, value) {
         return Err(tr!("argument.integer.low", low, value));
     }
@@ -246,6 +249,14 @@ fn set_rule(c: &mut Ctx, rule: &str, value: &str) -> Outcome {
         "immediate_respawn" => {
             let on = c.s.rules.immediate_respawn as i32 as f32;
             c.s.broadcast(Packet::new(s2c::GAME_EVENT).u8(11).f32(on));
+        }
+        "limited_crafting" => {
+            let on = c.s.rules.limited_crafting as i32 as f32;
+            c.s.broadcast(Packet::new(s2c::GAME_EVENT).u8(12).f32(on));
+        }
+        "reduced_debug_info" => {
+            let event = if c.s.rules.reduced_debug_info { 22 } else { 23 };
+            c.s.players.values().for_each(|p| p.send(Packet::new(s2c::ENTITY_EVENT).i32(p.body.id).u8(event)));
         }
         "pvp" => {
             c.s.config.pvp = c.s.rules.pvp;

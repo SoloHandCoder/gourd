@@ -389,6 +389,7 @@ pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
     // creative players are not worth fighting
     let foe = cause.attacker.filter(|a| *a != id && s.players.get(a).is_none_or(|p| p.can_be_hurt()));
     let owner = foe.and_then(|f| s.players.get(&f)).map(|p| p.profile.uuid);
+    let universal = s.rules.universal_anger;
     let Some(e) = s.entity_mut(id) else { return };
     let (kind, dim, pos, age) = (e.body.kind, e.body.dim, e.body.pos, e.body.age);
     let (Some(d), Some(m)) = (def(kind), e.mob_mut()) else { return };
@@ -408,14 +409,19 @@ pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
         && !own
     {
         let tame = m.tame;
-        anger(m, foe);
+        let rage_all = universal && by_player;
+        if rage_all {
+            rage(m)
+        } else {
+            anger(m, foe)
+        }
         if group {
             for e in s.world_mut(dim).entities.values_mut() {
                 let near = e.body.kind == kind && distance(e.body.pos, pos) < 20.0;
                 if let Some(m) =
                     e.mob_mut().filter(|m| near && m.target.is_none() && m.tame == tame && m.alive() && m.owner.is_none_or(|o| Some(o) != owner))
                 {
-                    anger(m, foe);
+                    if rage_all { rage(m) } else { anger(m, foe) }
                 }
             }
         }
@@ -442,7 +448,23 @@ pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
 }
 pub(super) fn anger(m: &mut super::Mob, foe: EntityId) {
     m.target = Some(foe);
+    m.grudge = Some(foe);
     m.anger = random_range(400..800);
+}
+/// Angry at every player rather than the one who did it.
+fn rage(m: &mut super::Mob) {
+    (m.target, m.grudge, m.anger) = (None, None, random_range(400..800));
+}
+/// Those who were after a player let it be.
+pub fn forgive(s: &mut Server, player: EntityId) {
+    let Some((dim, pos)) = s.body(player).map(|b| (b.dim, b.pos)) else { return };
+    let apart = |p: Vec3, i: usize| (p[i] - pos[i]).abs();
+    let near = |p: Vec3| apart(p, 0).max(apart(p, 2)) <= 32.0 && apart(p, 1) <= 10.0;
+    for x in s.world_mut(dim).entities.values_mut().filter(|x| near(x.body.pos)) {
+        if let Some(m) = x.mob_mut().filter(|m| m.grudge == Some(player)) {
+            (m.target, m.grudge, m.anger) = (None, None, 0);
+        }
+    }
 }
 /// Tame wolves near `pos` attack `foe`.
 fn set_pets(s: &mut Server, dim: gourd_world::Dim, pos: Vec3, owner: uuid::Uuid, foe: EntityId) {

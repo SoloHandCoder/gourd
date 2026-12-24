@@ -170,12 +170,19 @@ impl Kind {
 }
 
 impl View {
+    /// What a grid makes, if the player may craft it.
+    fn allowed(&self, grid: &[ItemStack], width: usize) -> ItemStack {
+        let secret = |known: &std::collections::BTreeSet<&str>| {
+            crafting::recipe_for(grid, width).is_some_and(|r| !crafting::is_special(r) && !known.contains(r))
+        };
+        if self.known.as_ref().is_some_and(secret) { ItemStack::EMPTY } else { crafting::craft(grid, width) }
+    }
     /// Recomputes the result from the inputs.
     pub fn refresh(&mut self) {
         match self.kind {
-            Kind::Inventory => self.inv[0] = crafting::craft(&self.inv[1..5], 2),
+            Kind::Inventory => self.inv[0] = self.allowed(&self.inv[1..5], 2),
             Kind::Crafting => {
-                self.own[0] = crafting::craft(&self.own[1..10], 3);
+                self.own[0] = self.allowed(&self.own[1..10], 3);
                 if self.own[0].has(component::MAP_POST_PROCESSING) && !crate::maps::can_zoom_out(&self.own[0], &self.maps) {
                     self.own[0] = ItemStack::EMPTY;
                 }

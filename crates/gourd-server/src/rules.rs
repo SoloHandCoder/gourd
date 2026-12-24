@@ -45,20 +45,31 @@ rules! {
     allow_entering_nether_using_portals: bool = true,
     /// Broken blocks drop items.
     block_drops: bool = true,
+    /// Explosions of beds, crystals... destroy some of the drops.
+    block_explosion_drop_decay: bool = true,
     /// Tell operators what command blocks did.
     command_block_output: bool = true,
     command_blocks_work: bool = true,
     drowning_damage: bool = true,
+    /// Check how fast players glide.
+    elytra_movement_check: bool = true,
+    ender_pearls_vanish_on_death: bool = true,
     /// Boats, minecarts, paintings... drop items.
     entity_drops: bool = true,
     fall_damage: bool = true,
     fire_damage: bool = true,
     /// Distance in blocks from a player in which fire spreads, 0 to stop it, -1 for everywhere.
     fire_spread_radius_around_player: i32 = 128,
+    /// Angry animals calm down when who they are angry at dies.
+    forgive_dead_players: bool = true,
     freeze_damage: bool = true,
+    /// Some sounds are heard everywhere.
+    global_sound_events: bool = true,
     immediate_respawn: bool = false,
     keep_inventory: bool = false,
     lava_source_conversion: bool = false,
+    /// Players can only craft what they know.
+    limited_crafting: bool = false,
     /// Show players where the others are.
     locator_bar: bool = true,
     /// Tell other operators about commands.
@@ -70,9 +81,14 @@ rules! {
     /// Most commands a function or a chain of command blocks may run.
     max_command_sequence_length: i32 = 65536,
     max_entity_cramming: i32 = 24,
+    /// Layers of snow that fall, 0 to 8.
+    max_snow_accumulation_height: i32 = 1,
     mob_drops: bool = true,
+    mob_explosion_drop_decay: bool = true,
     mob_griefing: bool = true,
     natural_health_regeneration: bool = true,
+    /// Check how fast players move.
+    player_movement_check: bool = true,
     /// Ticks in a nether portal before players travel, in creative mode and otherwise.
     players_nether_portal_creative_delay: i32 = 0,
     players_nether_portal_default_delay: i32 = 80,
@@ -83,6 +99,8 @@ rules! {
     raids: bool = true,
     /// Random ticks per chunk section and tick.
     random_tick_speed: i32 = 3,
+    /// The debug screen of clients shows no coordinates.
+    reduced_debug_info: bool = false,
     respawn_radius: i32 = 10,
     /// Tell players what their commands did.
     send_command_feedback: bool = true,
@@ -96,8 +114,12 @@ rules! {
     spawn_wandering_traders: bool = true,
     spawn_wardens: bool = true,
     spawner_blocks_work: bool = true,
+    spectators_generate_chunks: bool = true,
     spread_vines: bool = true,
     tnt_explodes: bool = true,
+    tnt_explosion_drop_decay: bool = false,
+    /// Angry animals are angry at every player.
+    universal_anger: bool = false,
     water_source_conversion: bool = true,
 }
 

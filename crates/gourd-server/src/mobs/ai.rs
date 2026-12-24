@@ -307,7 +307,12 @@ impl Brain<'_> {
             // set as soon as it happens, see `on_hurt`
             Target::Revenge(_) => None,
             Target::Players => player(),
-            Target::AngryPlayers => (self.m.anger > 0).then(player).flatten(),
+            Target::AngryPlayers if self.m.anger == 0 => None,
+            Target::AngryPlayers if self.s.universal_anger && self.m.grudge.is_none() => player(),
+            Target::AngryPlayers => {
+                let own = |p: &Snap| Some(p.id) == self.m.grudge && p.prey && self.difficulty > 0 && visible(p);
+                self.s.nearest_player(pos, range, own).map(|p| p.id)
+            }
             Target::PlayersInDark => (self.light() < 12).then(player).flatten(),
             Target::Starers => {
                 let stares = |p: &Snap| {

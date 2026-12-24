@@ -466,6 +466,9 @@ impl Server {
 
     /// A world event everyone on the server hears, such as the death of a dragon.
     pub fn global_event(&self, dim: Dim, pos: BlockPos, event: i32) {
+        if !self.rules.global_sound_events {
+            return self.level_event(dim, pos, event, 0, None);
+        }
         let at = crate::blocks::center(pos);
         for p in self.players.values() {
             let from = p.body.pos;
