@@ -41,6 +41,12 @@ impl Rig {
         c.gamemode = gamemode.into();
         let mut r = Rig { s: Server::start(c).unwrap(), clients: vec![], _folder: folder };
         players.iter().for_each(|p| r.join(p));
+        // summoning needs the chunks around
+        let end = Instant::now() + Duration::from_secs(20);
+        while ![(20, 20), (20, -20), (-20, 20), (-20, -20)].iter().all(|(x, z)| r.s.world(W).loaded((*x, -60, *z))) {
+            assert!(Instant::now() < end, "chunks are missing");
+            r.step();
+        }
         Some(r)
     }
     fn join(&mut self, name: &str) {
@@ -129,7 +135,7 @@ impl Rig {
     /// The newest entity after this.
     fn summon(&mut self, what: &str) -> i32 {
         self.run(&format!("summon {what}"));
-        *self.s.world(W).entities.keys().max().unwrap()
+        *self.s.world(W).entities.keys().max().expect("nothing was summoned")
     }
     fn give(&mut self, i: usize, slot: usize, id: u16, n: i32) {
         let p = self.id(i);

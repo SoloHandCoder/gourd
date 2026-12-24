@@ -117,6 +117,7 @@ fn main(server: &mut Setup) {
         let (me, w) = (ctx.player()?, overworld());
         let at = (4.5, -60.0, 4.5);
         let [wolf, zombie, stand] = ["wolf", "zombie", "armor_stand"].map(|k| w.spawn(k, at).unwrap());
+        wolf.set_baby(false); // some are born as one
         same!((wolf.is_baby(), wolf.is_tamed(), wolf.owner(), wolf.target()), (false, false, None, None));
         wolf.tame(me);
         wolf.set_baby(true);
