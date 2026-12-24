@@ -283,7 +283,9 @@ fn creative_players_are_safe() {
     a.move_to([3.5, -60.0, 0.5], true);
     a.log.clear();
     a.idle(500).unwrap();
-    assert!(!a.log.iter().any(|(id, _)| matches!(*id, s2c::DAMAGE_EVENT | s2c::SET_HEALTH)));
+    // the full health sent on joining may come late on a busy machine
+    let hurt = |d: &[u8]| Reader::new(d).f32().unwrap() < 20.0;
+    assert!(!a.log.iter().any(|(id, d)| *id == s2c::DAMAGE_EVENT || *id == s2c::SET_HEALTH && hurt(d)));
 }
 
 #[test]
