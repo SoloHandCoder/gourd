@@ -209,6 +209,9 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     let unstoppable = cause.is("bypasses_invulnerability");
     let b = s.body(target).expect("living entities have a body");
     let is_fire = cause.is("is_fire");
+    if b.portal.leaving() && !unstoppable {
+        return false;
+    }
     if is_fire && (b.ty().fire_immune || effects::has(b, effect::FIRE_RESISTANCE))
         || cause.is("is_fall") && in_tag("entity_type", "fall_damage_immune", b.kind)
     {
@@ -1039,6 +1042,7 @@ pub fn respawn(s: &mut Server, id: EntityId) {
     let Some(p) = s.players.get_mut(&id).filter(|p| p.dead) else { return };
     p.vitals = Vitals { respawn: point.filter(|_| !missing), ..Default::default() };
     p.dead = false;
+    p.body.portal.stay();
     p.sprinting = false;
     p.sneaking = false;
     p.body.living = Default::default();

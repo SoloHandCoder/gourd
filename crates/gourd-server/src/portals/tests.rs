@@ -134,10 +134,18 @@ fn the_end_and_gateways() {
     until(&mut s, |s| s.hold_chunks(O, (0, 0), 1, 1_000_000));
     s.set_block(O, (3, -55, 3), state::END_PORTAL);
     let id = drop(&mut s, O, [3.5, -54.0, 3.5]);
-    until(&mut s, |s| s.body(id).unwrap().dim == Dim::End);
+    // it waits there while the End is loaded, even though nothing would keep it from falling out
+    until(&mut s, |s| s.body(id).unwrap().portal.leaving());
+    let at = s.body(id).unwrap().pos;
+    until(&mut s, |s| {
+        let b = s.body(id).unwrap();
+        assert!(b.dim == Dim::End || crate::entity::distance(b.pos, at) < 0.5);
+        b.dim == Dim::End
+    });
     assert_eq!(s.body(id).unwrap().block_pos(), (100, 50, 0));
     assert_eq!(s.block(Dim::End, (98, 48, 2)), state::OBSIDIAN);
     // a gateway without an exit finds one far away, and the one built there leads back
+    until(&mut s, |s| s.hold_chunks(Dim::End, (6, 0), 1, 1_000_000));
     place_gateway(&mut s, Dim::End, (96, 75, 0), None);
     s.body_mut(id).unwrap().portal.cooldown = 0;
     s.body_mut(id).unwrap().pos = [96.5, 75.2, 0.5];

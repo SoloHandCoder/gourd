@@ -674,6 +674,7 @@ fn end_portal(s: &mut Server, dim: Dim, p: BlockPos) {
                 s.destroy_block(dim, (cx + x, p.1, cz + z), true);
                 s.set_block(dim, (cx + x, p.1, cz + z), state::END_PORTAL);
             }
+            s.prepare_end();
             return s.global_event(dim, (cx, p.1, cz), 1038);
         }
     }

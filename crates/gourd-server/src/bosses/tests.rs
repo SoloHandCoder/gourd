@@ -79,6 +79,14 @@ fn the_dragon_circles_and_dies() {
     // the last hit sends it to the portal first
     set_health(&mut s, id, 1.0);
     run(&mut s, 20);
+    // sitting or near the portal it would die at once
+    for _ in 0..5000 {
+        if phase(&s, id) == 0 {
+            break;
+        }
+        s.tick();
+    }
+    s.body_mut(id).unwrap().pos = [40.0, 90.0, 0.0];
     aim(&mut s, id, 0);
     hurt(&mut s, id, 100.0, Cause::new(damage_type::EXPLOSION));
     run(&mut s, 1);
@@ -165,11 +173,13 @@ fn a_wither_is_built_and_born() {
     run(&mut s, 12);
     assert!(!hurt(&mut s, id, 5.0, shot));
     // it breaks out of walls
+    let still = s.body(id).unwrap().pos;
     let p = s.body(id).unwrap().block_pos();
     let wall = (p.0 + 1, p.1 + 1, p.2);
     s.set_block(Overworld, wall, state::OBSIDIAN);
     assert!(hurt(&mut s, id, 5.0, Cause::new(damage_type::GENERIC)));
     for _ in 0..25 {
+        s.body_mut(id).unwrap().pos = still;
         s.tick();
     }
     assert!(!block_in_tag(state::OBSIDIAN, "wither_immune") && s.block(Overworld, wall) == 0);

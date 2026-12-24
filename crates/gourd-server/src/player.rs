@@ -325,7 +325,8 @@ impl Server {
 
     /// Moves a player to a (possibly different) dimension.
     pub fn change_dim(&mut self, id: EntityId, dim: Dim, pos: Vec3) {
-        let Some(p) = self.players.get(&id) else { return };
+        let Some(p) = self.players.get_mut(&id) else { return };
+        p.body.portal.stay();
         if p.body.dim != dim {
             crate::containers::close(self, id);
             crate::using::stop(self, id);

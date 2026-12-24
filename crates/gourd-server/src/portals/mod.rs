@@ -1,7 +1,8 @@
 //! Portals of every kind: noticing who stands in one, waiting, and moving things to the other side.
 //!
 //! [`tick`] looks at every entity. Whoever has waited long enough gets a [`Way`] from `nether` or `end`. Finding it may
-//! take a few ticks while chunks are loaded in the background; the traveller just stays in the portal meanwhile.
+//! take a few ticks while chunks are loaded in the background. The trip is booked then, as most portals are easily left:
+//! things stop where they are, and players can't be hurt by what is behind the portal.
 mod end;
 mod nether;
 
@@ -39,6 +40,18 @@ pub struct Contact {
     time: i32,
     /// Position in the last tick.
     last: Option<Vec3>,
+    /// On its way as soon as the chunks there are loaded, from this position.
+    booked: Option<(Portal, BlockPos, Vec3)>,
+}
+
+impl Contact {
+    pub fn leaving(&self) -> bool {
+        self.booked.is_some()
+    }
+    /// For whoever got somewhere else in the meantime.
+    pub fn stay(&mut self) {
+        self.booked = None;
+    }
 }
 
 /// Where a portal leads.
@@ -101,6 +114,10 @@ pub fn scan(c: &Chunk) -> Vec<BlockPos> {
 }
 
 impl Server {
+    /// Gets the arrival in the End ready before anyone jumps.
+    pub fn prepare_end(&mut self) {
+        end::prepare(self);
+    }
     /// Keeps the chunks around `center` loaded for a while, loading what is missing. True once all are there.
     pub fn hold_chunks(&mut self, dim: Dim, center: ChunkPos, radius: i32, ticks: u64) -> bool {
         let until = self.tick + ticks;
@@ -178,6 +195,12 @@ fn delay(s: &Server, b: &Body) -> i32 {
 
 /// Updates the contact of a body and tells whether it wants to travel now.
 fn contact(w: &World, b: &mut Body, resting: &HashMap<(Dim, BlockPos), u64>, wait: i32) -> Option<(Portal, BlockPos)> {
+    if let Some((kind, p, from)) = b.portal.booked {
+        if b.kind != entity::PLAYER {
+            b.pos = from;
+        }
+        return Some((kind, p));
+    }
     let hit = touched(w, b).filter(|(k, p)| *k != Portal::Gateway || !resting.contains_key(&(w.dim, *p)));
     b.portal.last = Some(b.pos);
     let c = &mut b.portal;
@@ -289,11 +312,16 @@ fn enter(s: &mut Server, id: EntityId, kind: Portal, at: BlockPos) {
         Portal::Gateway => end::gateway_way(s, id, at),
     };
     if matches!(way, Search::Wait) {
+        // one can still walk out of a nether portal
+        let player = s.players.contains_key(&id);
+        if let Some(b) = s.body_mut(id).filter(|_| !player || kind != Portal::Nether) {
+            b.portal.booked.get_or_insert((kind, at, b.pos));
+        }
         return;
     }
     rest(s, id);
     if let Some(b) = s.body_mut(id) {
-        (b.portal.inside, b.portal.time) = (None, 0);
+        (b.portal.inside, b.portal.time, b.portal.booked) = (None, 0, None);
     }
     if let Search::Found(way) = way
         && may_enter(s, id, dim, way.dim)

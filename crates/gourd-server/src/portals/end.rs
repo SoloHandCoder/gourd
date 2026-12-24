@@ -25,8 +25,11 @@ pub(super) fn way(s: &mut Server, id: EntityId) -> Search {
     let Some(dim) = s.body(id).map(|b| b.dim) else { return Search::Nowhere };
     if dim == Dim::End { back(s, id) } else { arrive(s, id) }
 }
+pub(super) fn prepare(s: &mut Server) -> bool {
+    s.hold_chunks(Dim::End, chunk_of(ARRIVAL), 1, HOLD)
+}
 fn arrive(s: &mut Server, id: EntityId) -> Search {
-    if !s.hold_chunks(Dim::End, chunk_of(ARRIVAL), 1, HOLD) {
+    if !prepare(s) {
         return Search::Wait;
     }
     if !spectator(s, id) {
