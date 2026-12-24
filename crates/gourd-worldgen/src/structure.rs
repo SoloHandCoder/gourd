@@ -59,10 +59,6 @@ pub trait Part: Send + Sync {
     fn links(&self) -> &[BlockPos] {
         &[]
     }
-    #[cfg(test)]
-    fn describe(&self) -> String {
-        String::new()
-    }
 }
 
 pub struct Piece {
@@ -599,25 +595,6 @@ impl Structures {
         base.flows.extend(flows);
         out.heights = Some(base.count_heights(t.dim.min_y()));
         base.extras = out;
-    }
-
-    /// The structures starting in a chunk, for tests.
-    #[cfg(test)]
-    pub fn describe(&self, t: &Terrain, at: ChunkPos) -> Vec<String> {
-        let mut out = vec![];
-        for i in 0..self.sets.len() {
-            if self.near(&self.sets[i], t, at, 0).is_empty() {
-                continue;
-            }
-            if let Some(s) = self.start(t, i, at).as_ref() {
-                out.push(format!("S {} {} {} {}", s.kind.name, at.0, at.1, s.pieces.len()));
-                out.extend(s.pieces.iter().map(|p| {
-                    let (a, b) = (p.bounds.min, p.bounds.max);
-                    format!("P {} {} {} {} {} {} {}{}", p.kind, a[0], a[1], a[2], b[0], b[1], b[2], p.part.describe())
-                }));
-            }
-        }
-        out
     }
 }
 

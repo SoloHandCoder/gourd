@@ -260,12 +260,6 @@ impl Part for PoolPart {
     fn links(&self) -> &[BlockPos] {
         &self.laid.links
     }
-    #[cfg(test)]
-    fn describe(&self) -> String {
-        let l = &self.laid;
-        let s = l.links.iter().fold((0i32, 0i32, 0i32), |a, l| add(a, l.0, l.1, l.2));
-        format!(" {} {} {} {} {}", l.turn, l.ground, s.0, s.1, s.2)
-    }
 }
 
 impl Element {
