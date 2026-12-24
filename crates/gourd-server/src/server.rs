@@ -109,11 +109,16 @@ impl Server {
         let (chunk_tx, chunk_rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let (line_tx, console) = mpsc::channel();
+        let s = stop.clone();
         std::thread::spawn(move || {
             for line in std::io::stdin().lines().map_while(Result::ok) {
                 if line_tx.send(line).is_err() {
                     break;
                 }
+            }
+            // the launcher holds the other end: if it is gone, nobody can stop the server any more
+            if std::env::var_os("GOURD_LAUNCHER").is_some() {
+                s.store(true, Ordering::Relaxed);
             }
         });
         let s = stop.clone();

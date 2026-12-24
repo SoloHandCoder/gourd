@@ -1,0 +1,90 @@
+# The launcher
+
+A small program that installs the Gourd server, keeps it up to date and runs it.
+
+## Get started
+
+1. Make a new, empty folder, for example `Gourd` in your documents. Everything goes in there.
+2. Download the launcher from the [release page](https://github.com/SoloHandCoder/gourd/releases/latest) into that folder:
+
+   | Your computer | File |
+   |---|---|
+   | Windows | `gourd-launcher-windows-x64.exe` |
+   | Mac with an Apple chip (M1 or newer) | `gourd-launcher-macos-arm64.tar.gz` |
+   | Mac with an Intel chip | `gourd-launcher-macos-x64.tar.gz` |
+   | Linux | `gourd-launcher-linux-x64.tar.gz` |
+
+   A `.tar.gz` file has to be unpacked first: double-click it, and put the `gourd-launcher` in it into your folder.
+3. Start the launcher. The first time, your system warns you, see below.
+4. It tells you what it will install and where. Click **Yes** or press **Y**. **No** quits and leaves nothing behind.
+5. Click **Yes** again to run the server. When it says `Done! Online in ... ms`, join in Minecraft with the address `localhost`.
+
+### "Unknown developer" warnings
+
+Windows and macOS warn about every program whose author hasn't paid for a certificate. Gourd has none. Only go on if you downloaded the file from the release page above.
+
+- **Windows:** "Windows protected your PC" appears. Click **More info**, then **Run anyway**. When the server starts for the first time, the firewall may ask too: allow it for private networks, or others can't join.
+- **macOS:** a message says that the launcher can't be opened. Close it, open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. Or type `xattr -d com.apple.quarantine ` in the Terminal (with a space at the end), drag the launcher into the Terminal window and press Enter. A Terminal window stays open next to the launcher, that is normal.
+- **Linux:** no warning. If a double-click does nothing, run `./gourd-launcher` in a terminal.
+
+## What it does
+
+**At every start** it looks for a newer version. If there is one, it shows both version numbers and asks. With **No** you keep yours. Without internet it says so, and you can run what is installed.
+
+**An update** replaces the server and the launcher. Worlds, settings, plugins and player data are not touched. The old server is kept until the new one is downloaded, checked and in place, and it is put back if something fails. The new launcher is used from its next start on. There are no updates while the server runs. Making a copy of the `world` folder before an update is still a good idea.
+
+**Stop** saves the world first. Closing the window while the server runs asks, then does the same. If stopping takes unusually long, you can end the server by force, which loses everything since the last save.
+
+**Settings** are written to `gourd.toml`. Your comments and all other settings in there stay. The server reads them when it starts, so the launcher offers a restart.
+
+**Friends** in the same network use the second address in the launcher. For friends elsewhere, your router has to forward port 25565 (TCP) to your computer; they join with your public address.
+
+### Without a window
+
+`gourd-launcher --terminal` asks the same questions as text and then shows the server's own console. This also happens by itself where no window can be opened, for example on a rented server. `--folder <folder>` uses another folder, `--help` shows all options.
+
+### If something goes wrong
+
+The launcher shows the reason next to the Start button, for example that the port is in use. The console has the details. To remove Gourd, delete the folder; nothing is stored elsewhere.
+
+## Is the download safe?
+
+Downloads use HTTPS, and each file is compared with the SHA-256 sum in `SHA256SUMS` of the same release. This finds broken and incomplete downloads. It does **not** protect against somebody who takes over the GitHub account: they could replace the sums as well.
+
+## For the owner: making a release
+
+1. Set the new version in **both** `Cargo.toml` (`[workspace.package]`) and `launcher/Cargo.toml`. Run `cargo check` in both folders so that both `Cargo.lock` files follow, and commit.
+2. Tag that commit and push the tag:
+   ```bash
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+3. The workflow [`release.yml`](../.github/workflows/release.yml) builds and tests everything, then makes a **draft** release. It stops if the tag and the two versions differ.
+4. Open the draft on GitHub, write a few lines about what is new (the launcher shows notes up to 1200 characters), and click **Publish**. Only then do launchers see it. A version with a hyphen like `v0.2.0-beta.1` becomes a pre-release, which launchers ignore.
+
+The repository must be public, because launchers have no login. While it is private, they say that there is no published version. Building in a private repository also uses up the free minutes of GitHub Actions, on macOS and Windows several times as fast.
+
+A release has these files. The launcher depends on their names:
+
+- `gourd-server-<system>.tar.gz` with only `gourd` (`gourd.exe`) in it
+- `gourd-launcher-<system>.tar.gz` with only `gourd-launcher` in it, or `gourd-launcher-windows-x64.exe`
+- `SHA256SUMS`, as `sha256sum` writes it
+
+`<system>` is `windows-x64`, `linux-x64`, `macos-arm64` or `macos-x64`.
+
+## For developers
+
+The launcher is a separate workspace in `launcher/`, so the server builds without it. It shares no code with the server and relies on this:
+
+- `gourd --version` prints `gourd <version> for Minecraft <version>`
+- `gourd init` writes `gourd.toml` if it is missing, and fails if the file can't be read
+- the console lines `Done! Online in <n> ms`, `Stopping`, `<name> joined from <address>`, `<name> left`, and the answer to `list`
+- with `GOURD_LAUNCHER` set, the server stops when its input ends, so it doesn't outlive a launcher that crashed
+
+```bash
+cd launcher
+cargo test
+GOURD_TEST_SERVER=../target/debug/gourd cargo test --test real_server -- --ignored
+```
+
+`--releases <url>` or `GOURD_RELEASES_URL` makes it look for `<url>/releases/latest` instead of GitHub; the answer has the format of the GitHub API.
