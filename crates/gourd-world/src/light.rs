@@ -348,10 +348,8 @@ pub fn prepare(c: &mut Chunk) {
                 emitters.push((cell(16 + (i as i32 & 15), s as i32 * 16 + (i as i32 >> 8), 16 + (i as i32 >> 4 & 15)), e));
             }
         };
-        match &section.states {
-            Cells::Uniform(v) if TABLES.of(*v).emission == 0 => {}
-            Cells::Uniform(v) => (0..4096).for_each(|i| check(i, *v)),
-            Cells::Dense(d) => d.iter().enumerate().for_each(|(i, v)| check(i, *v)),
+        if section.states.may_have(|v| TABLES.of(v).emission > 0) {
+            section.states.iter().enumerate().for_each(|(i, v)| check(i, v));
         }
     }
     let mut g = Grid::new([None, None, None, None, Some(c), None, None, None, None]);

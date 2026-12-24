@@ -111,7 +111,7 @@ fn show(b: &mut Body) {
             b.meta.set(field, |p| p.bool(on));
         }
     }
-    if b.ty().supers.contains(&"Mob") {
+    if b.ty().mob {
         b.meta.set_bit(md::MOB_DATA_MOB_FLAGS_ID, 0, still);
     }
     if let Some(name) = b.nbt.get("CustomName").map(interact::text) {

@@ -70,6 +70,8 @@ pub struct Server {
     pub net: Arc<NetShared>,
     /// Set to stop after the current tick. Shared with signal handlers and tests.
     pub stop: Arc<AtomicBool>,
+    /// Chunks that are still waiting to be loaded are no longer needed.
+    pub(crate) closing: Arc<AtomicBool>,
     pub addr: std::net::SocketAddr,
     pub(crate) chunk_tx: mpsc::Sender<Chunk>,
     pub(crate) chunk_rx: mpsc::Receiver<Chunk>,
@@ -190,6 +192,7 @@ impl Server {
             portals: Default::default(),
             net: net.clone(),
             stop,
+            closing: Default::default(),
             addr,
             chunk_tx,
             chunk_rx,
@@ -337,7 +340,7 @@ impl Server {
         self.profile.mark("tick_chunks");
         self.track_entities();
         self.profile.mark("track_entities");
-        self.profile.end(self.tick);
+        self.profile.end(self.tick, &self.worlds);
     }
 
     fn shutdown(&mut self) {
@@ -353,10 +356,10 @@ impl Server {
         // let the network threads flush
         std::thread::sleep(Duration::from_millis(200));
         // chunk loaders hold on to the world folder
-        while self.worlds.iter().any(|w| !w.pending.is_empty())
-            && let Ok(c) = self.chunk_rx.recv_timeout(Duration::from_secs(10))
-        {
-            self.world_mut(c.dim).pending.remove(&c.pos);
+        self.closing.store(true, Ordering::Relaxed);
+        let start = Instant::now();
+        while Arc::strong_count(&self.closing) > 1 && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

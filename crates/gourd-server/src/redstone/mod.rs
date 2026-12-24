@@ -9,7 +9,7 @@ mod diode;
 mod dispense;
 mod piston;
 mod sensors;
-mod signal;
+pub(crate) mod signal;
 #[cfg(test)]
 mod tests;
 mod tnt;

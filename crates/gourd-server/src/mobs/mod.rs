@@ -22,6 +22,7 @@ pub use acts::{Act, died, on_hurt};
 pub use interact::{interact, use_item, use_item_on_block, use_spawn_egg};
 pub use looks::Look;
 pub use save::{bring_to_life, change, describe, spawn_nbt};
+pub use spawning::Habitat;
 pub use spawning::{populate, sky_darkness};
 pub use vehicle::{Vehicle, attack as attack_vehicle, dismount, mount, move_vehicle, paddle};
 
@@ -207,11 +208,15 @@ pub fn tick(s: &mut Server) {
         }
         w.entities = entities;
     }
+    s.profile.mark("mobs");
     acts::run(s, acts);
+    s.profile.mark("mob acts");
     vehicle::tick(s);
     trade::tick(s);
     fangs::tick(s);
+    s.profile.mark("vehicles");
     spawning::tick(s);
+    s.profile.mark("spawning");
 }
 
 /// Metadata that changes all the time; everything else is written by `looks::sync` when `changed` is set.
@@ -221,7 +226,7 @@ fn sync_state(b: &mut Body, m: &mut Mob) {
         looks::sync(b, m);
     }
     b.meta.set(md::LIVING_ENTITY_DATA_HEALTH_ID, |p| p.f32(m.health));
-    if b.ty().supers.contains(&"Mob") {
+    if b.ty().mob {
         b.meta.set_bit(md::MOB_DATA_MOB_FLAGS_ID, 2, m.target.is_some());
     }
 }

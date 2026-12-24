@@ -9,6 +9,9 @@ fn main() -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
     let config = Config::load("gourd.toml")?;
+    // the game thread takes part in what it hands out, so a tick doesn't have to wait for other threads to wake up
+    let pool = rayon::ThreadPoolBuilder::new().use_current_thread().thread_name(|i| format!("tick {i}"));
+    pool.build_global()?;
     let server = Server::start(config)?;
     // the launcher looks for this line
     tracing::info!("Done! Online in {} ms", began.elapsed().as_millis());

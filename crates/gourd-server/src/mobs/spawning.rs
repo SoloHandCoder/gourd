@@ -2,7 +2,7 @@
 use super::path::{Space, space};
 use super::{spawn_with, table};
 use crate::entity::{Vec3, distance};
-use crate::near::Crowd;
+use crate::near::{Crowd, pieces};
 use crate::physics;
 use crate::server::Server;
 use crate::world::World;
@@ -26,6 +26,7 @@ const CATEGORIES: [(&str, usize, u64); 7] = [
     ("water_ambient", 20, 1),
 ];
 const CREATURE: usize = 1;
+const AXOLOTLS: usize = 3;
 
 struct Biome {
     lists: [Vec<Entry>; CATEGORIES.len()],
@@ -59,6 +60,10 @@ fn choose<'a>(list: &'a [Entry], rng: &mut SmallRng) -> Option<&'a Entry> {
         hit
     })
 }
+
+/// Index in [`CATEGORIES`] by entity type.
+static CATEGORY_OF: LazyLock<Vec<Option<usize>>> =
+    LazyLock::new(|| gourd_data::entity_types().iter().map(|t| CATEGORIES.iter().position(|c| c.0 == t.category)).collect());
 
 /// How much of the sky light is missing: 0 at noon, 11 at midnight.
 pub fn sky_darkness(day_time: u64) -> i32 {
@@ -118,20 +123,6 @@ impl Spot<'_> {
         let lamps = if self.dim == Dim::Nether { 15 } else { 0 };
         self.light.0 as i32 <= rng.random_range(0..32) && self.light.1 <= lamps && self.brightness() <= most
     }
-    /// Room and floor, whatever the light.
-    fn fits(&self, kind: u16) -> bool {
-        let [below, at, above] = [-1, 0, 1].map(|d| space(self.near(d)));
-        let t = entity_type(kind);
-        if t.category.contains("water") || matches!(kind, e::DROWNED | e::GUARDIAN | e::AXOLOTL) {
-            return at == Space::Water && above != Space::Solid;
-        }
-        if kind == e::STRIDER {
-            return at == Space::Lava && above == Space::Open;
-        }
-        let flies = table::def(kind).is_some_and(|d| d.motion == table::Motion::Fly);
-        let firm = below == Space::Solid && info(self.near(-1)).face_sturdy(1) && info(self.near(-1)).block != block::BEDROCK;
-        at == Space::Open && (t.height <= 1.0 || above == Space::Open) && (firm || flies && kind != e::PARROT)
-    }
     /// Light, height and ground this kind asks for.
     fn allows(&self, kind: u16, rng: &mut SmallRng) -> bool {
         let y = self.pos.1;
@@ -161,6 +152,21 @@ impl Spot<'_> {
         }
     }
 }
+/// Room and floor for a kind, whatever the light.
+fn fits(kind: u16, get: impl Fn(i32) -> State) -> bool {
+    let floor = get(-1);
+    let [below, at, above] = [floor, get(0), get(1)].map(space);
+    let t = entity_type(kind);
+    if t.category.contains("water") || matches!(kind, e::DROWNED | e::GUARDIAN | e::AXOLOTL) {
+        return at == Space::Water && above != Space::Solid;
+    }
+    if kind == e::STRIDER {
+        return at == Space::Lava && above == Space::Open;
+    }
+    let flies = table::def(kind).is_some_and(|d| d.motion == table::Motion::Fly);
+    let firm = below == Space::Solid && info(floor).face_sturdy(1) && info(floor).block != block::BEDROCK;
+    at == Space::Open && (t.height <= 1.0 || above == Space::Open) && (firm || flies && kind != e::PARROT)
+}
 /// One chunk in ten has slimes deep down.
 fn slime_chunk(c: ChunkPos) -> bool {
     let h = (c.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (c.1 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
@@ -184,53 +190,133 @@ pub fn tick(s: &mut Server) {
     }
 }
 
+/// Ticks between two looks at a chunk whose blocks change.
+const REFRESH: i32 = 400;
+
+/// What decides whether it is worth trying to place mobs in a chunk.
+#[derive(Clone, Copy)]
+pub struct Habitat {
+    /// The share of places that aren't inside of a block.
+    open: f32,
+    /// Categories (bits) that can live in its biomes, structures and waters, and those of its neighbours too.
+    own: u8,
+    tries: u8,
+    stale: bool,
+}
+fn is_full(st: State) -> bool {
+    info(st).is(flag::FULL_COLLISION)
+}
+impl Habitat {
+    fn of(c: &Chunk) -> Self {
+        let (min, max) = (c.dim.min_y(), c.dim.min_y() + c.dim.height() - 1);
+        let mut free = [0; 256];
+        for s in &c.sections {
+            free.iter_mut().zip(s.states.columns(|st| !is_full(st))).for_each(|(a, b)| *a += b as i32);
+        }
+        let share = |(i, free): (usize, &i32)| {
+            let (x, z) = (i as i32 & 15, i as i32 >> 4);
+            let top = c.surface(x, z);
+            let above = if top >= max { !is_full(c.get(x, max, z)) as i32 } else { max - top };
+            (free - above - !is_full(c.get(x, min, z)) as i32) as f32 / (top - min + 1) as f32
+        };
+        let open = free.iter().enumerate().map(share).sum::<f32>() / 256.0;
+        let wet = c.sections.iter().any(|s| s.states.may_have(|st| info(st).fluid_kind() == 1));
+        let lives = |i: usize| {
+            let native = c.sections.iter().any(|s| s.biomes.may_have(|b| !LISTS[b as usize].lists[i].is_empty()));
+            (native || c.structures.iter().any(|a| a.has_spawns(CATEGORIES[i].0))) && (wet || !CATEGORIES[i].0.contains("water") && i != AXOLOTLS)
+        };
+        let own = (0..CATEGORIES.len()).filter(|i| lives(*i)).fold(0, |a, i| a | 1 << i);
+        Self { open, own, tries: own, stale: false }
+    }
+    pub fn changed(&mut self, old: State, new: State) {
+        self.stale |= is_full(old) != is_full(new) || info(new).fluid_kind() == 1;
+    }
+}
+/// A random place in a chunk that isn't inside of a block.
+fn start(c: &Chunk, rng: &mut SmallRng) -> Option<BlockPos> {
+    let (min, max) = (c.dim.min_y(), c.dim.min_y() + c.dim.height() - 1);
+    (0..4096).find_map(|_| {
+        let (x, z) = (c.pos.0 * 16 + rng.random_range(0..16), c.pos.1 * 16 + rng.random_range(0..16));
+        let y = rng.random_range(min..=c.surface(x, z));
+        (y > min && y < max && !is_full(c.get(x, y, z))).then_some((x, y, z))
+    })
+}
+
 fn natural(s: &mut Server, i: usize) {
     let dim = s.worlds[i].dim;
     let watching = s.players.values().filter(|p| p.body.dim == dim && p.gamemode != crate::player::GameMode::Spectator);
     let players = Crowd::new(watching.clone().map(|p| p.body.pos));
-    s.worlds[i].near[1].update(watching.map(|p| p.body.chunk()), s.config.simulation_distance.min(8));
+    let centers: Vec<ChunkPos> = watching.map(|p| p.body.chunk()).collect();
+    let (now, range) = (s.tick, s.config.simulation_distance.min(8));
+    let World { habitats, chunks, .. } = &mut s.worlds[i];
+    let new = habitats.update(centers.into_iter(), range, now.is_multiple_of(100), chunks, Habitat::of);
+    let turn = |c: &ChunkPos| (now as i32).wrapping_add(c.0 * 31 + c.1 * 17).rem_euclid(REFRESH) == 0;
+    let stale = habitats.known.iter().filter(|(c, h)| h.stale && turn(c)).filter_map(|(c, _)| Some((*c, Habitat::of(chunks.get(c)?))));
+    let stale: Vec<_> = stale.collect();
+    for (c, h) in new.into_iter().chain(stale) {
+        habitats.known.insert(c, h);
+        // packs wander to the next chunk
+        let around = (-1..=1).flat_map(|x| (-1..=1).map(move |z| (c.0 + x, c.1 + z)));
+        let mut all = h.own;
+        for n in around.filter(|n| *n != c) {
+            if let Some(n) = habitats.known.get_mut(&n) {
+                n.tries |= h.own;
+                all |= n.own;
+            }
+        }
+        habitats.known.get_mut(&c).unwrap().tries = all;
+    }
     let (w, peaceful) = (&s.worlds[i], s.difficulty() == 0);
-    let mut near = w.near[1].chunks();
-    near.retain(|c| w.chunks.contains_key(c));
+    let mut near: Vec<(ChunkPos, Habitat)> = w.habitats.known.iter().map(|(c, h)| (*c, *h)).collect();
     if near.is_empty() {
         return;
     }
     let mut counts = [0; CATEGORIES.len()];
     for e in w.entities.values().filter(|e| e.mob().is_some_and(|m| !m.persistent)) {
-        if let Some(c) = CATEGORIES.iter().position(|c| c.0 == e.body.ty().category) {
+        if let Some(c) = CATEGORY_OF[e.body.kind as usize] {
             counts[c] += 1;
         }
     }
-    let mut rng = SmallRng::from_rng(&mut rand::rng());
     let home = (dim == Dim::Overworld).then_some([s.spawn.0 as f64, s.spawn.1 as f64, s.spawn.2 as f64]);
     let darkness = sky_darkness(s.day_time);
-    let mut born = vec![];
-    for (c, (name, cap, every)) in CATEGORIES.into_iter().enumerate() {
-        let mut left = (cap * near.len()).div_ceil(289).saturating_sub(counts[c]);
-        if !s.tick.is_multiple_of(every) || name == "monster" && (peaceful || !s.rules.spawn_monsters) {
+    let mut left: [usize; CATEGORIES.len()] = std::array::from_fn(|c| {
+        let (name, cap, every) = CATEGORIES[c];
+        let now = s.tick.is_multiple_of(every) && (name != "monster" || !peaceful && s.rules.spawn_monsters);
+        if now { (cap * near.len()).div_ceil(289).saturating_sub(counts[c]) } else { 0 }
+    });
+    // start anywhere, so no chunk is favoured when the limit is close
+    let first = rand::random_range(0..near.len());
+    near.rotate_left(first);
+    let born = pieces(&mut near, 512, |near| {
+        let mut rng = SmallRng::from_rng(&mut rand::rng());
+        let mut packs = vec![];
+        let mut left = left;
+        for (at, h) in &*near {
+            let tries = (0..CATEGORIES.len()).filter(|c| h.tries >> c & 1 == 1);
+            for c in tries {
+                if left[c] == 0 || rng.random::<f32>() >= h.open {
+                    continue;
+                }
+                let Some(start) = w.chunks.get(at).and_then(|c| start(c, &mut rng)) else { continue };
+                let mut born = vec![];
+                for _ in 0..3 {
+                    pack(w, start, c, darkness, &players, home, &mut rng, &mut born);
+                }
+                left[c] = left[c].saturating_sub(born.len());
+                packs.extend((!born.is_empty()).then_some((c, born)));
+            }
+        }
+        packs
+    });
+    for (c, born) in born.into_iter() {
+        // the threads didn't know of each other
+        if left[c] == 0 {
             continue;
         }
-        // start anywhere, so no chunk is favoured when the limit is close
-        let start = rng.random_range(0..near.len());
-        for &(cx, cz) in near[start..].iter().chain(&near[..start]) {
-            if left == 0 {
-                break;
-            }
-            let chunk = &w.chunks[&(cx, cz)];
-            let (x, z) = (cx * 16 + rng.random_range(0..16), cz * 16 + rng.random_range(0..16));
-            let y = rng.random_range(dim.min_y()..=chunk.surface(x, z));
-            if !w.in_height(y - 1) || !w.in_height(y + 1) || info(chunk.get(x, y, z)).is(flag::FULL_COLLISION) {
-                continue;
-            }
-            let before = born.len();
-            for _ in 0..3 {
-                pack(w, (x, y, z), c, darkness, &players, home, &mut rng, &mut born);
-            }
-            left = left.saturating_sub(born.len() - before);
+        left[c] = left[c].saturating_sub(born.len());
+        for (kind, pos) in born {
+            spawn_with(s, dim, pos, kind, |_, _| {});
         }
-    }
-    for (kind, pos) in born {
-        spawn_with(s, dim, pos, kind, |_, _| {});
     }
 }
 /// Tries to place a group of one kind around a block.
@@ -257,6 +343,10 @@ fn pack(
         if !(24.0..128.0).contains(&d) || home.is_some_and(|h| distance(h, at) < 24.0) {
             continue;
         }
+        // most places are nothing for the kind this pack is made of, whatever else is there
+        if entry.is_some_and(|(e, left)| left > 0 && !fits(e.kind, |d| c.get(x, y + d, z))) {
+            continue;
+        }
         let biome = c.biome(x, y, z);
         let own = c.structures.iter().find_map(|a| a.spawns(CATEGORIES[category].0, (x, y, z), c.get(x, y - 1, z)));
         let list = own.unwrap_or(&LISTS[biome as usize].lists[category]);
@@ -275,7 +365,7 @@ fn pack(
         entry = Some((e, left));
         let get = |p: BlockPos| w.get(p);
         let spot = Spot { get: &get, pos: (x, y, z), biome, dim: w.dim, light: c.light(x, y, z), darkness };
-        if spot.fits(e.kind) && spot.allows(e.kind, rng) && room(w, e.kind, at) {
+        if fits(e.kind, |d| c.get(x, y + d, z)) && spot.allows(e.kind, rng) && room(w, e.kind, at) {
             born.push((e.kind, at));
             entry = Some((e, left - 1));
         }
@@ -299,7 +389,7 @@ pub fn populate(c: &mut Chunk) {
                 let get = |p: BlockPos| c.get(p.0, p.1, p.2);
                 let inside = y > c.dim.min_y() && y + 2 < c.dim.min_y() + c.dim.height();
                 let spot = Spot { get: &get, pos: (wx, y, wz), biome, dim: c.dim, light: (15, 0), darkness: 0 };
-                if inside && spot.fits(e.kind) && spot.allows(e.kind, &mut rng) {
+                if inside && fits(e.kind, |d| c.get(wx, y + d, wz)) && spot.allows(e.kind, &mut rng) {
                     let pos = vec![Nbt::Double(wx as f64 + 0.5), Nbt::Double(y as f64), Nbt::Double(wz as f64 + 0.5)];
                     born.push(compound! { "id" => format!("minecraft:{}", entity_type(e.kind).name), "Pos" => pos });
                     break;

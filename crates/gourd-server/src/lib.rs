@@ -24,6 +24,7 @@ pub mod golems;
 pub mod interact;
 pub mod inventory;
 pub mod items;
+pub mod jobs;
 pub mod level;
 pub mod light;
 pub mod loot;

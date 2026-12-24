@@ -369,12 +369,11 @@ fn random_tick_speed() {
         }
         s.world_mut(D).chunks.insert((x, z), c);
     }
-    let near: Vec<_> = (-10..10).flat_map(|x| (-10..10).map(move |z| (x, z))).collect();
-    tick_chunks(&mut s, D, &near);
+    tick_chunks(&mut s, D, vec![(0, 0)], 10);
     let start = std::time::Instant::now();
     for _ in 0..50 {
         s.game_time += 1;
-        tick_chunks(&mut s, D, &near);
+        tick_chunks(&mut s, D, vec![(0, 0)], 10);
     }
     let each = start.elapsed() / 50;
     println!("400 chunks: {each:?} per tick");

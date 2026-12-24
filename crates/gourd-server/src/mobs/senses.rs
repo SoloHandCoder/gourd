@@ -96,12 +96,12 @@ impl Senses {
             return out;
         }
         out.trading = s.players.values().filter_map(|p| Some(p.trade.as_ref()?.merchant)).collect();
-        w.near[2].update(out.players().map(|p| chunk(p.pos)), reach);
+        w.near.update(out.players().map(|p| chunk(p.pos)), reach);
         out.crowd = Crowd::new(out.players().map(|p| p.pos));
         for e in w.entities.values() {
             let Kind::Mob(m) = &e.kind else { continue };
             let c = e.body.chunk();
-            if e.removed || !w.near[2].contains(c) || !w.chunks.contains_key(&c) {
+            if e.removed || !w.near.contains(c) || !w.chunks.contains_key(&c) {
                 continue;
             }
             out.active.insert(e.body.id);

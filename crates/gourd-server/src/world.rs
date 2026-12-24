@@ -24,12 +24,17 @@ pub struct World {
     /// Scheduled fluid ticks.
     pub fluid_ticks: crate::fluids::Schedule,
     pub updates: crate::blocks::Updates,
-    /// Chunks around players: where blocks tick, mobs appear and mobs move.
-    pub near: [crate::near::Near; 3],
+    /// Chunks around players where mobs move.
+    pub near: crate::near::Near,
+    /// Where they appear.
+    pub habitats: crate::near::Nearby<crate::mobs::Habitat>,
+    pub altered: crate::near::Altered,
     /// Who is writing on which sign.
     pub sign_editors: HashMap<BlockPos, EntityId>,
     /// Chunks that stay loaded, see `/forceload`.
     pub forced: std::collections::BTreeSet<ChunkPos>,
+    /// Chunks as they were sent a moment ago, for others who come near.
+    pub(crate) encoded: HashMap<ChunkPos, (u64, crate::net::Later)>,
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
     pub redstone: crate::redstone::Data,
@@ -60,8 +65,11 @@ impl World {
             fluid_ticks: Default::default(),
             updates: Default::default(),
             near: Default::default(),
+            habitats: Default::default(),
+            altered: Default::default(),
             sign_editors: HashMap::default(),
             forced: Default::default(),
+            encoded: HashMap::default(),
             pending: HashSet::default(),
             redstone: Default::default(),
             border: Default::default(),
@@ -77,6 +85,7 @@ impl World {
     }
     /// For changing blocks or block entities: the chunk will be saved.
     pub fn chunk_at_mut(&mut self, (x, _, z): BlockPos) -> Option<&mut Chunk> {
+        self.encoded.remove(&(x >> 4, z >> 4));
         let c = self.chunks.get_mut(&(x >> 4, z >> 4))?;
         c.dirty = true;
         Some(c)
@@ -96,6 +105,14 @@ impl World {
         }
         out
     }
+    /// Asks all entities something. They can change, but see only the blocks around them and not each other.
+    pub fn ask<T: Send>(&mut self, f: impl Fn(&World, EntityId, &mut Entity) -> Option<T> + Sync) -> Vec<T> {
+        let mut entities = std::mem::take(&mut self.entities);
+        let mut all: Vec<_> = entities.iter_mut().filter(|(_, e)| !e.removed).collect();
+        let out = crate::near::pieces(&mut all, 256, |all| all.iter_mut().filter_map(|(id, e)| f(self, **id, e)).collect());
+        self.entities = entities;
+        out
+    }
     /// Block state, air where nothing is loaded.
     pub fn get(&self, p: BlockPos) -> State {
         self.chunk_at(p).map_or(0, |c| c.get(p.0, p.1, p.2))
@@ -111,8 +128,13 @@ impl World {
         let Some(c) = self.chunks.get_mut(&(p.0 >> 4, p.2 >> 4)) else { return 0 };
         let old = c.set(p.0, p.1, p.2, state);
         if old != state {
+            self.encoded.remove(&(p.0 >> 4, p.2 >> 4));
             self.changed.insert(p);
+            self.altered.note((p.0 >> 4, p.2 >> 4));
             self.updates.count_random(p, self.dim, old, state);
+            if let Some(h) = self.habitats.known.get_mut(&(p.0 >> 4, p.2 >> 4)) {
+                h.changed(old, state);
+            }
             let (was, is) = (crate::portals::is_nether_portal(old), crate::portals::is_nether_portal(state));
             if was != is {
                 let list = self.portals.entry((p.0 >> 4, p.2 >> 4)).or_default();

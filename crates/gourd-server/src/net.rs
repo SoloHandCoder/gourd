@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -92,8 +92,11 @@ struct Queued {
     bytes: AtomicUsize,
     overflow: Notify,
 }
+/// A packet that is still being encoded on another thread, as the finished frame. Several clients can wait for the same.
+pub type Later = watch::Receiver<Option<Bytes>>;
 enum Out {
     Packet(Bytes),
+    Later(Later),
     Close,
 }
 impl Conn {
@@ -112,6 +115,10 @@ impl Conn {
             return;
         }
         let _ = self.tx.send(Out::Packet(b));
+    }
+    /// Sends something as soon as it is ready; what is sent afterwards waits for it.
+    pub fn send_later(&self, l: Later) {
+        let _ = self.tx.send(Out::Later(l));
     }
     /// Closes after everything already queued is sent.
     pub fn close(&self) {
@@ -465,7 +472,7 @@ async fn login(link: &mut Link, addr: SocketAddr, shared: &NetShared) -> Result<
         true => authenticate(link, addr, shared, name).await?,
         false => auth::offline_profile(&name),
     };
-    let threshold = usize::try_from(shared.config.compression_threshold).ok();
+    let threshold = shared.config.compression();
     if let Some(t) = threshold {
         link.write(Packet::new(login_s2c::SETUP_COMPRESSION).varint(t as i32)).await?;
     }
@@ -680,6 +687,7 @@ pub async fn play(link: Link, id: ConnId, addr: SocketAddr, shared: Arc<NetShare
     let budget = Budget { limit: shared.config.max_packets_per_second, used: 0, since: Instant::now() };
     let inbox = Inbox { conn: conn.clone(), shared: shared.clone(), budget };
     shared.events.send(NetEvent::Join { conn, profile, info })?;
+    let compressed = shared.config.compression().is_some();
     let r = match link.io {
         Io::Socket(link) => {
             let Socket { rd, wr, buf, compression, encryption } = *link;
@@ -689,7 +697,7 @@ pub async fn play(link: Link, id: ConnId, addr: SocketAddr, shared: Arc<NetShare
         }
         Io::Pipe(Pipe { rx: packets, out }) => {
             out.stream();
-            let writer = tokio::spawn(write_pipe(rx, queued.clone(), out));
+            let writer = tokio::spawn(write_pipe(rx, queued.clone(), out, compressed));
             run(read_pipe(inbox, packets), writer, &queued).await
         }
     };
@@ -739,13 +747,27 @@ async fn write_socket(
 ) {
     let mut out = vec![];
     let mut closing = false;
-    while let Some(first) = rx.recv().await {
+    let mut late = None;
+    while let Some(first) = match late.take() {
+        Some(l) => Some(l),
+        None => rx.recv().await,
+    } {
         let mut next = Some(first);
         while let Some(o) = next {
             match o {
                 Out::Packet(p) => {
                     frame::encode(&p, compression, &mut out);
                     queued.bytes.fetch_sub(p.len(), Ordering::Relaxed);
+                }
+                // send the rest before waiting
+                Out::Later(l) if !out.is_empty() && l.borrow().is_none() => {
+                    late = Some(Out::Later(l));
+                    break;
+                }
+                Out::Later(mut l) => {
+                    if let Ok(frame) = l.wait_for(Option::is_some).await {
+                        out.extend_from_slice(frame.as_ref().expect("just checked"));
+                    }
                 }
                 Out::Close => {
                     closing = true;
@@ -764,9 +786,18 @@ async fn write_socket(
     }
     let _ = wr.shutdown().await;
 }
-async fn write_pipe(mut rx: mpsc::UnboundedReceiver<Out>, queued: Arc<Queued>, mut out: Sink) {
-    while let Some(Out::Packet(p)) = rx.recv().await {
-        let len = p.len();
+async fn write_pipe(mut rx: mpsc::UnboundedReceiver<Out>, queued: Arc<Queued>, mut out: Sink, compressed: bool) {
+    loop {
+        let (p, len) = match rx.recv().await {
+            Some(Out::Packet(p)) => (p.clone(), p.len()),
+            Some(Out::Later(mut l)) => {
+                let Ok(frame) = l.wait_for(Option::is_some).await.map(|f| f.clone()) else { continue };
+                let mut frame = BytesMut::from(&frame.expect("just checked")[..]);
+                let Ok(Some(p)) = frame::decode(&mut frame, compressed) else { continue };
+                (p, 0)
+            }
+            _ => break,
+        };
         if tokio::time::timeout(IDLE_TIMEOUT, out.send(p)).await.is_err() {
             break;
         }

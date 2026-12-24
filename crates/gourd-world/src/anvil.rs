@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use flate2::Compression;
 use flate2::read::{GzDecoder, GzEncoder};
 use gourd_data::fast::HashMap;
-use gourd_data::{DATA_VERSION, State, state_count};
+use gourd_data::{DATA_VERSION, State};
 use gourd_protocol::{Nbt, compound};
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -576,24 +576,11 @@ fn read_cells(n: &Nbt, min_bits: u32, mut value: impl FnMut(&Nbt) -> u16) -> Res
     Ok(Cells::Dense(out))
 }
 fn write_cells(c: &Cells, min_bits: u32, value: impl Fn(u16) -> Nbt) -> Nbt {
-    let d = match c {
-        Cells::Uniform(v) => return compound! { "palette" => vec![value(*v)] },
-        Cells::Dense(d) => d,
-    };
-    const NONE: u16 = u16::MAX;
-    let mut index = vec![NONE; state_count()];
-    let mut palette = vec![];
-    let ids: Vec<u16> = d
-        .iter()
-        .map(|v| {
-            let slot = &mut index[*v as usize];
-            if *slot == NONE {
-                *slot = palette.len() as u16;
-                palette.push(value(*v));
-            }
-            *slot
-        })
-        .collect();
+    if let Cells::Uniform(v) = c {
+        return compound! { "palette" => vec![value(*v)] };
+    }
+    let mut ids = [0; 4096];
+    let palette: Vec<Nbt> = c.indexed(&mut ids).into_iter().map(value).collect();
     if palette.len() == 1 {
         return compound! { "palette" => palette };
     }

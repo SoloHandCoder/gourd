@@ -449,6 +449,8 @@ pub struct Entity {
     pub class: &'static str,
     /// Class hierarchy, most specific first.
     pub supers: Vec<&'static str>,
+    /// Has `Mob` among them.
+    pub mob: bool,
     pub width: f64,
     pub height: f64,
     pub eye: f64,
@@ -472,6 +474,7 @@ static ENTITIES: LazyLock<Vec<Entity>> = LazyLock::new(|| {
             name: leak(&e["name"]),
             class: leak(&e["class"]),
             supers: e["supers"].as_array().unwrap().iter().map(leak).collect(),
+            mob: e["supers"].as_array().unwrap().iter().any(|s| s == "Mob"),
             width: e["width"].as_f64().unwrap(),
             height: e["height"].as_f64().unwrap(),
             eye: e["eye"].as_f64().unwrap(),

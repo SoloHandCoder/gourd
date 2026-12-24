@@ -1,5 +1,5 @@
 //! Where the time of a tick goes. Set `GOURD_PROFILE=file` and every tick adds a line to that file:
-//! `tick wall cpu phase:wall:cpu...`, all in microseconds. `cpu` is what the game thread itself worked; other programs that
+//! `tick wall cpu chunks entities phase:wall:cpu...`, times in microseconds. `cpu` is what the game thread itself worked; other programs that
 //! want the processor make `wall` longer but not `cpu`. See docs/SPEED.md.
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -59,9 +59,10 @@ impl Profile {
             l.last = now;
         }
     }
-    pub(crate) fn end(&mut self, tick: u64) {
+    pub(crate) fn end(&mut self, tick: u64, worlds: &[crate::world::World]) {
         let Some(l) = &mut self.0 else { return };
-        let _ = write!(l.out, "{tick} {} {}", (l.last.0 - l.start.0).as_micros(), l.last.1.saturating_sub(l.start.1).as_micros());
+        let (chunks, entities) = worlds.iter().fold((0, 0), |n, w| (n.0 + w.chunks.len(), n.1 + w.entities.len()));
+        let _ = write!(l.out, "{tick} {} {} {chunks} {entities}", (l.last.0 - l.start.0).as_micros(), l.last.1.saturating_sub(l.start.1).as_micros());
         for (name, wall, cpu) in l.phases.drain(..).filter(|p| p.1.as_micros() > 0) {
             let _ = write!(l.out, " {name}:{}:{}", wall.as_micros(), cpu.as_micros());
         }

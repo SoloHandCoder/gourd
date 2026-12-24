@@ -143,6 +143,51 @@ static TRAITS: LazyLock<Vec<u8>> = LazyLock::new(|| {
         .collect()
 });
 
+/// Blocks that do something to those who touch them or notice it.
+static SPECIAL: LazyLock<Vec<bool>> = LazyLock::new(|| {
+    use crate::redstone::signal::{Kind, facts};
+    use gourd_data::block::*;
+    (0..gourd_data::state_count() as State)
+        .map(|s| {
+            let i = info(s);
+            i.fluid_kind() != 0
+                || TRAITS[s as usize] != 0
+                || block_in_tag(s, "fall_damage_resetting")
+                || matches!(i.block, FIRE | SOUL_FIRE | CAMPFIRE | SOUL_CAMPFIRE | CACTUS | MAGMA_BLOCK | NETHER_PORTAL | END_PORTAL | END_GATEWAY)
+                || matches!(facts(s).kind, Kind::Plate | Kind::Button | Kind::DetectorRail | Kind::Tripwire)
+        })
+        .collect()
+});
+/// What a body touches or stands on, a bit more than its box.
+fn reach(b: &Aabb) -> (BlockPos, BlockPos) {
+    let lo = [b.min[0] - 0.01, b.min[1] - 0.2, b.min[2] - 0.01].map(|c| c.floor() as i32);
+    let hi = b.max.map(|c| (c + 0.01).floor() as i32);
+    (lo.into(), hi.into())
+}
+/// Looks whether a body touches anything but air and ordinary blocks and remembers it if not. That is so for nearly all
+/// mobs, and everything that asks for special blocks around them can take it from there.
+pub fn look_around(w: &World, b: &mut Body) -> bool {
+    if is_plain(w, b) {
+        return true;
+    }
+    let area = body_box(b);
+    let (lo, hi) = reach(&area);
+    let plain = (lo.0..=hi.0).all(|x| {
+        (lo.2..=hi.2).all(|z| {
+            let Some(c) = w.chunk_at((x, 0, z)) else { return true };
+            (lo.1..=hi.1).all(|y| !SPECIAL[c.get(x, y, z) as usize])
+        })
+    });
+    b.plain = plain.then(|| (area, w.altered.now()));
+    plain
+}
+/// Is it known that there is nothing special around a body?
+pub fn is_plain(w: &World, b: &Body) -> bool {
+    let Some((area, then)) = &b.plain else { return false };
+    let (lo, hi) = reach(area);
+    *area == body_box(b) && w.altered.same(*then, lo, hi)
+}
+
 /// What surrounds a body.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Medium {
@@ -199,6 +244,9 @@ pub fn length(v: Vec3) -> f64 {
 }
 
 pub fn medium(w: &World, b: &Body) -> Medium {
+    if is_plain(w, b) {
+        return Medium::default();
+    }
     let a = body_box(b);
     let (lo, hi) = (a.min.map(|c| (c + 1e-3).floor() as i32), a.max.map(|c| (c - 1e-3).floor() as i32));
     let mut m = Medium::default();

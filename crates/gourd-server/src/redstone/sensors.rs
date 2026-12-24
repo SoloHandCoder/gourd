@@ -7,6 +7,7 @@ use crate::physics::{body_box, overlaps};
 use crate::player::GameMode;
 use crate::server::Server;
 use crate::world::World;
+use gourd_data::fast::HashSet;
 use gourd_data::{Aabb, State, block, block_of, entity, info, prop, prop_on, shape, sound, with};
 use gourd_world::{BlockPos, Dim};
 
@@ -39,9 +40,11 @@ fn is_wooden_button(st: State) -> bool {
 }
 
 pub fn tick(s: &mut Server, dim: Dim) {
-    let mut touched = vec![];
     let w = s.world(dim);
-    for b in bodies(s, dim) {
+    let idle_at = |b: &Body, touched: &mut Vec<BlockPos>| {
+        if crate::physics::is_plain(w, b) {
+            return;
+        }
         let area = body_box(b);
         let lo = area.min.map(|c| (c + 1e-5).floor() as i32);
         let hi = area.max.map(|c| (c - 1e-5).floor() as i32);
@@ -61,7 +64,15 @@ pub fn tick(s: &mut Server, dim: Dim) {
                 }
             }
         }
-    }
+    };
+    let mut all: Vec<&Body> = bodies(s, dim).collect();
+    let mut touched = crate::near::pieces(&mut all, 256, |all| {
+        let mut touched = vec![];
+        all.iter().for_each(|b| idle_at(b, &mut touched));
+        touched
+    });
+    let mut seen = HashSet::default();
+    touched.retain(|p| seen.insert(*p));
     for p in touched {
         let st = s.block(dim, p);
         match facts(st).kind {

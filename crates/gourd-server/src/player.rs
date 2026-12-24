@@ -105,6 +105,10 @@ pub fn disconnect_packet(t: &Text) -> Packet {
 }
 
 impl Player {
+    /// Has moved to another chunk or still waits for some.
+    pub(crate) fn wants_chunks(&self) -> bool {
+        !self.wanted.is_empty() || self.chunk_center != Some((self.body.dim, self.body.chunk(), self.view_distance))
+    }
     pub fn send(&self, p: Packet) {
         self.conn.send(p);
     }
