@@ -167,7 +167,7 @@ impl Server {
             }
             // a spectator clicked on somebody
             c2s::SPECTATOR_ACTION => {
-                let target = r.varint()? - 1;
+                let target = r.varint()?.wrapping_sub(1);
                 let (dim, eye) = (p.body.dim, p.body.pos);
                 let near = |b: &crate::entity::Body| b.dim == dim && crate::entity::distance(b.pos, eye) < 10.0;
                 if p.gamemode == GameMode::Spectator && target != id && self.body(target).is_some_and(near) {
