@@ -5,6 +5,7 @@ use super::{looks, mount, spawn_with, spawning, trade, vehicle};
 use crate::blocks::offset;
 use crate::entity::{Body, EntityId, Kind, Vec3};
 use crate::player::GameMode;
+use crate::progress::Facts;
 use crate::server::Server;
 use crate::survival;
 use gourd_data::{component, entity as e, id_of, in_tag, info, item, name_of, sound, state, strip_ns};
@@ -81,34 +82,35 @@ impl Click {
     }
 }
 
-/// Right click of a player on an entity.
-pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32) {
-    let Some(c) = Click::new(s, player, hand) else { return };
+/// Right click of a player on an entity. True if something came of it.
+pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32) -> bool {
+    let Some(c) = Click::new(s, player, hand) else { return false };
     let p = &s.players[&player];
     let (sneaking, dim) = (p.sneaking, p.body.dim);
-    let Some(entity) = s.entity(target).filter(|e| e.body.dim == dim && !e.removed && !e.body.passengers.contains(&player)) else { return };
+    let Some(entity) = s.entity(target).filter(|e| e.body.dim == dim && !e.removed && !e.body.passengers.contains(&player)) else { return false };
     if matches!(entity.kind, Kind::Vehicle(_)) {
-        if hand == 0 && !sneaking {
-            mount(s, player, target);
-        }
-        return;
+        return hand == 0 && !sneaking && mount(s, player, target);
     }
     if entity.mob().is_none_or(|m| !m.alive()) {
-        return;
+        return false;
     }
     // each of these returns true if it did something
     if use_egg_on(s, target, &c) || name(s, target, &c) || tool(s, target, &c) || pet(s, target, &c) || feed(s, target, &c) || gear(s, target, &c) {
-        return;
+        return true;
     }
-    let Some(entity) = s.entity_mut(target).filter(|_| hand == 0) else { return };
+    let Some(entity) = s.entity_mut(target).filter(|_| hand == 0) else { return false };
     let (kind, rideable) = (entity.body.kind, rideable(&entity.body));
-    let Some(m) = entity.mob_mut() else { return };
+    let Some(m) = entity.mob_mut() else { return false };
     if matches!(kind, e::VILLAGER | e::WANDERING_TRADER) {
-        trade::open(s, player, target);
+        if kind == e::VILLAGER {
+            crate::progress::count(s, player, "talked_to_villager", 1);
+        }
+        trade::open(s, player, target)
     } else if m.tame && m.owner == Some(c.uuid) && matches!(kind, e::WOLF | e::CAT | e::PARROT) {
         (m.sitting, m.target, m.changed) = (!m.sitting, None, true);
-    } else if !sneaking && !m.baby() && rideable {
-        mount(s, player, target);
+        true
+    } else {
+        !sneaking && !m.baby() && rideable && mount(s, player, target)
     }
 }
 fn rideable(b: &Body) -> bool {
@@ -179,6 +181,8 @@ fn tool(s: &mut Server, target: EntityId, c: &Click) -> bool {
         (item::WATER_BUCKET, _) if caught.is_some() => {
             entity.removed = true;
             s.sound(dim, pos, sound::ITEM_BUCKET_FILL_FISH, 6, 1.0, 1.0, None);
+            let full = ItemStack::new(caught.unwrap_or(0), 1);
+            crate::progress::trigger(s, c.player, "filled_bucket", Facts { item: Some(&full), ..Default::default() });
             c.consume(s, caught);
         }
         (item::FLINT_AND_STEEL | item::FIRE_CHARGE, e::CREEPER) => {
@@ -238,6 +242,7 @@ fn pet(s: &mut Server, target: EntityId, c: &Click) -> bool {
         (m.tame, m.owner, m.sitting, m.persistent, m.target, m.changed) = (true, Some(c.uuid), b.kind != e::NAUTILUS, true, None, true);
         looks::resize(b, m);
         m.health = m.max;
+        crate::progress::trigger(s, c.player, "tame_animal", Facts { entity: Some(target), ..Default::default() });
     }
     c.consume(s, None);
     event(s, target, if tamed { 7 } else { 6 });
@@ -259,7 +264,7 @@ fn feed(s: &mut Server, target: EntityId, c: &Click) -> bool {
     } else if horse && !m.tame && (hurt || m.temper < 100) {
         m.temper += 5;
     } else if m.age == 0 && m.love == 0 && romantic && (m.tame || !horse) {
-        (m.love, m.persistent) = (600, true);
+        (m.love, m.persistent, m.fed_by) = (600, true, Some(c.player));
         event(s, target, 18);
     } else if !horse || !hurt {
         return false;

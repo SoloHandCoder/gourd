@@ -25,7 +25,7 @@ use crate::terrain::{Base, Terrain};
 use gourd_data::{State, state};
 use gourd_protocol::Nbt;
 use gourd_world::chunk::{BlockEntity, Cells};
-use gourd_world::{BlockPos, ChunkPos, Spawn, SpawnArea};
+use gourd_world::{BlockPos, ChunkPos, Spawn, StructureArea};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -135,7 +135,9 @@ struct Kind {
     adapt: Adapt,
     plan: Option<Box<dyn Plan>>,
     /// Mobs that appear here instead of those of the biome, by category, and whether only inside of its pieces.
-    spawns: Vec<(String, bool, Arc<Vec<Spawn>>)>,
+    spawns: Arc<Vec<(String, bool, Vec<Spawn>)>>,
+    /// Name and tags.
+    names: Arc<Vec<String>>,
 }
 
 /// Structures sharing a grid.
@@ -239,13 +241,20 @@ pub fn biomes_of(j: &Value) -> Vec<u16> {
     }
 }
 
-fn spawns_of(j: &Value) -> Vec<(String, bool, Arc<Vec<Spawn>>)> {
+/// A structure's name and its tags.
+fn names_of(name: &str) -> Vec<String> {
+    let tags = WG["structure_tag"].as_object().into_iter().flatten();
+    let tags = tags.filter(|(_, v)| v.as_array().is_some_and(|v| v.iter().any(|n| n == name))).map(|(k, _)| format!("#{k}"));
+    [name.to_owned()].into_iter().chain(tags).collect()
+}
+
+fn spawns_of(j: &Value) -> Vec<(String, bool, Vec<Spawn>)> {
     let read = |v: &Value| {
         let n = |k: &str| v["count"].as_i64().or(v["count"][k].as_i64()).unwrap_or(1) as i32;
         let kind = gourd_data::id_of("entity_type", v["type"].as_str()?)?;
         Some(Spawn { kind, weight: v["weight"].as_u64().unwrap_or(1) as u32, min: n("min_inclusive"), max: n("max_inclusive") })
     };
-    let of = |v: &Value| Arc::new(v["spawns"].as_array().into_iter().flatten().filter_map(read).collect());
+    let of = |v: &Value| v["spawns"].as_array().into_iter().flatten().filter_map(read).collect();
     j.as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v["bounding_box"] == "piece", of(v))).collect()
 }
 
@@ -275,7 +284,6 @@ fn plan(j: &Value, t: &Terrain, pools: &Arc<Pools>) -> Option<Box<dyn Plan>> {
 /// A structure with all its pieces.
 pub struct Start {
     kind: Arc<Kind>,
-    pub chunk: ChunkPos,
     pub pieces: Vec<Piece>,
     pub bounds: Bounds,
 }
@@ -329,7 +337,19 @@ impl Structures {
             if plan.is_none() {
                 tracing::warn!("unknown structure {name}");
             }
-            kinds.insert(name, Arc::new(Kind { name: name.clone(), step, index, biomes, adapt, plan, spawns: spawns_of(&j["spawn_overrides"]) }));
+            kinds.insert(
+                name,
+                Arc::new(Kind {
+                    name: name.clone(),
+                    step,
+                    index,
+                    biomes,
+                    adapt,
+                    plan,
+                    spawns: Arc::new(spawns_of(&j["spawn_overrides"])),
+                    names: Arc::new(names_of(name)),
+                }),
+            );
         }
         let all: Vec<(&String, &Value)> = WG["structure_set"].as_object().into_iter().flatten().collect();
         let sets: Vec<SetOf> = all
@@ -432,27 +452,16 @@ impl Structures {
         out
     }
 
-    /// Where in a chunk structures have mobs of their own.
-    pub fn spawn_areas(&self, t: &Terrain, pos: ChunkPos) -> Vec<SpawnArea> {
+    /// What is known about the structures in a chunk afterwards.
+    pub fn areas(&self, t: &Terrain, pos: ChunkPos) -> Vec<StructureArea> {
         let chunk = column(pos, 0);
         let corners = |b: Bounds| [(b.min[0], b.min[1], b.min[2]), (b.max[0], b.max[1], b.max[2])];
-        let mut out = vec![];
-        for s in self.around(t, pos) {
-            let Some(s) = s.as_ref() else { continue };
-            let Some(whole) = s.pieces.iter().map(|p| p.bounds).reduce(|a, b| a.join(&b)).filter(|b| b.touches(&chunk)) else { continue };
-            for (category, by_piece, spawns) in &s.kind.spawns {
-                let pieces = s.pieces.iter().map(|p| p.bounds).filter(|b| b.touches(&chunk)).map(corners);
-                let boxes = if *by_piece { pieces.collect() } else { vec![corners(whole)] };
-                out.push(SpawnArea {
-                    structure: s.kind.name.clone(),
-                    category: category.clone(),
-                    boxes,
-                    whole: corners(whole),
-                    spawns: spawns.clone(),
-                });
-            }
-        }
-        out
+        let area = |s: &Start| {
+            let whole = s.pieces.iter().map(|p| p.bounds).reduce(|a, b| a.join(&b)).filter(|b| b.touches(&chunk))?;
+            let pieces = s.pieces.iter().map(|p| p.bounds).filter(|b| b.touches(&chunk)).map(corners).collect();
+            Some(StructureArea { names: s.kind.names.clone(), pieces, whole: corners(whole), spawns: s.kind.spawns.clone() })
+        };
+        self.around(t, pos).iter().filter_map(|s| area(s.as_ref().as_ref()?)).collect()
     }
 
     /// The structure of a set that starts in a chunk the set allows.
@@ -481,16 +490,24 @@ impl Structures {
             if let Some(pieces) = plan.lay_out(&Context::new(t, at, &kind.biomes), &mut own) {
                 let Some(bounds) = pieces.iter().map(|p| p.bounds.grow(p.part.reach())).reduce(|a, b| a.join(&b)) else { continue };
                 let bounds = if kind.adapt == Adapt::None { bounds } else { bounds.grow(BEARD) };
-                return Some(Start { kind: kind.clone(), chunk: at, pieces, bounds });
+                return Some(Start { kind: kind.clone(), pieces, bounds });
             }
         }
         None
     }
 
     /// The nearest structure whose name is wanted, searched for like the original game does.
-    pub fn locate(&self, t: &Terrain, wanted: &dyn Fn(&str) -> bool, from: BlockPos, radius: i32) -> Option<BlockPos> {
+    pub fn locate(
+        &self,
+        t: &Terrain,
+        wanted: &dyn Fn(&str) -> bool,
+        from: BlockPos,
+        radius: i32,
+        skip: &dyn Fn(BlockPos) -> bool,
+    ) -> Option<BlockPos> {
         let distance = |p: ChunkPos| ((p.0 * 16) as f64 - from.0 as f64).powi(2) + ((p.1 * 16) as f64 - from.2 as f64).powi(2);
-        let is_wanted = |set: usize, p: ChunkPos| self.start(t, set, p).as_ref().as_ref().is_some_and(|s| wanted(&s.kind.name));
+        let is_wanted =
+            |set: usize, p: ChunkPos| !skip((p.0 * 16, 0, p.1 * 16)) && self.start(t, set, p).as_ref().as_ref().is_some_and(|s| wanted(&s.kind.name));
         let mut best: Option<ChunkPos> = None;
         let closer = |p: ChunkPos, best: &Option<ChunkPos>| best.is_none_or(|b| distance(p) < distance(b));
         let sets = self.sets.iter().enumerate().filter(|(_, s)| s.options.iter().any(|o| o.0.as_ref().is_some_and(|k| wanted(&k.name))));

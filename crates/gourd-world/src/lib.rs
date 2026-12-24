@@ -4,7 +4,7 @@ pub mod chunk;
 pub mod light;
 mod region;
 pub use anvil::Anvil;
-pub use chunk::{BlockEntity, Chunk, Light, Section, Spawn, SpawnArea};
+pub use chunk::{BlockEntity, Chunk, Light, Section, Spawn, StructureArea};
 
 /// Chunk coordinates.
 pub type ChunkPos = (i32, i32);
@@ -53,9 +53,19 @@ pub trait Generator: Send + Sync {
         let _ = (dim, what, from, radius);
         None
     }
-    /// Structures in a chunk that have mobs of their own.
-    fn spawn_areas(&self, _dim: Dim, _pos: ChunkPos) -> Vec<SpawnArea> {
+    /// Like `locate`, but passes over results that `skip` holds for.
+    fn locate_except(&self, dim: Dim, what: &str, from: BlockPos, radius: i32, skip: &dyn Fn(BlockPos) -> bool) -> Option<BlockPos> {
+        self.locate(dim, what, from, radius).filter(|p| !skip(*p))
+    }
+    /// Structures that reach into a chunk.
+    fn structures(&self, _dim: Dim, _pos: ChunkPos) -> Vec<StructureArea> {
         vec![]
+    }
+    /// The biomes generation puts at `size` x `size` places from `corner` on, `step` blocks apart, by z, then x.
+    /// `None` if it can't tell without making the chunks.
+    fn biome_map(&self, dim: Dim, corner: BlockPos, step: i32, size: usize) -> Option<Vec<u16>> {
+        let _ = (dim, corner, step, size);
+        None
     }
 }
 
@@ -70,6 +80,14 @@ pub trait Storage: Send + Sync {
     }
     /// Replaces a compressed NBT file.
     fn write_file(&self, _path: &str, _data: gourd_protocol::Nbt) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// Reads a plain text file, by path inside the world folder.
+    fn read_text(&self, _path: &str) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
+    /// Replaces a plain text file.
+    fn write_text(&self, _path: &str, _text: String) -> anyhow::Result<()> {
         Ok(())
     }
     /// Waits until everything is safely on disk.

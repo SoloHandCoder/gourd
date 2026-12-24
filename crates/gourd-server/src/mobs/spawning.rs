@@ -257,8 +257,8 @@ fn pack(
             continue;
         }
         let biome = c.biome(x, y, z);
-        let area = c.spawn_areas.iter().find(|a| a.category == CATEGORIES[category].0 && a.has((x, y, z), c.get(x, y - 1, z)));
-        let list = area.map_or(&LISTS[biome as usize].lists[category], |a| &a.spawns);
+        let own = c.structures.iter().find_map(|a| a.spawns(CATEGORIES[category].0, (x, y, z), c.get(x, y - 1, z)));
+        let list = own.unwrap_or(&LISTS[biome as usize].lists[category]);
         let (e, left) = match entry {
             Some(e) => e,
             None => {

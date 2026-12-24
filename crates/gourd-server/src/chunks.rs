@@ -57,8 +57,8 @@ impl Server {
                 Chunk::new(dim, pos)
             });
             gourd_world::light::prepare(&mut c);
-            let areas = std::panic::AssertUnwindSafe(|| generator.spawn_areas(dim, pos));
-            c.spawn_areas = std::panic::catch_unwind(areas).unwrap_or_default();
+            let structures = std::panic::AssertUnwindSafe(|| generator.structures(dim, pos));
+            c.structures = std::panic::catch_unwind(structures).unwrap_or_default();
             let _ = tx.send(c);
         });
     }
@@ -292,6 +292,7 @@ impl Server {
     fn save_players(&mut self) {
         let ids: Vec<_> = self.players.keys().copied().collect();
         ids.into_iter().for_each(|id| self.save_player(id));
+        crate::maps::save(self);
     }
     /// Writes everything to disk and waits for it. Entities stay in the world.
     pub fn save_all(&mut self) {

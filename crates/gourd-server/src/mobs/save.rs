@@ -263,7 +263,7 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
             }
             b.age = n.i64("Age").unwrap_or(0).clamp(0, 6000) as u32;
             b.meta.set(md::ITEM_ENTITY_DATA_ITEM, |p| p.item(&item));
-            Kind::Item(ItemEntity { item, delay: n.i64("PickupDelay").unwrap_or(0).max(0) as u32 })
+            Kind::Item(ItemEntity { item, delay: n.i64("PickupDelay").unwrap_or(0).max(0) as u32, thrower: None })
         }
         e::EXPERIENCE_ORB => {
             let value = n.i64("Value").unwrap_or(1) as i32;

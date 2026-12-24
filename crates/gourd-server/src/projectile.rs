@@ -322,6 +322,11 @@ fn hit_entity(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, target
             if p.flame {
                 ignite(s, target, 100);
             }
+            let dead = |s: &Server, t: EntityId| crate::survival::health(s, t).is_none_or(|h| h <= 0.0);
+            if let Some(o) = p.owner.filter(|o| !trident && s.players.contains_key(o) && dead(s, target)) {
+                let victims: Vec<EntityId> = p.hit.iter().copied().filter(|t| dead(s, *t)).collect();
+                crate::progress::arrow_kills(s, o, &p.weapon, &victims);
+            }
             if p.knockback > 0.0 {
                 knockback(s, target, p.knockback * 0.6, vel[0], vel[2]);
             }
@@ -344,7 +349,10 @@ fn hit_entity(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, target
                 if enchant(&p.weapon, enchantment::CHANNELING) > 0 && s.weather.thundering() {
                     let at = s.body(target).map_or(pos, |b| b.pos);
                     if s.rains_on(dim, block_pos([at[0], at[1] + 1.0, at[2]])) {
-                        crate::weather::lightning(s, dim, at);
+                        let struck = crate::weather::lightning(s, dim, at);
+                        if let Some(o) = p.owner {
+                            crate::progress::struck(s, o, &struck);
+                        }
                     }
                 }
                 return true;
@@ -409,6 +417,12 @@ fn hit_block(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, at: Blo
     let (kind, vel) = (b.kind, b.vel);
     let out = crate::blocks::FACES[face];
     crate::redstone::projectile_hit(s, dim, at, face, point, id);
+    if let Some(o) = p.owner.filter(|_| gourd_data::block_of(s.block(dim, at)).name == "target") {
+        let power = gourd_data::prop(s.block(dim, at), "power").and_then(|p| p.parse().ok()).unwrap_or(0);
+        crate::progress::count(s, o, "target_hit", 1);
+        let f = crate::progress::Facts { entity: Some(id), pos: Some(at), number: power, ..Default::default() };
+        crate::progress::trigger(s, o, "target_hit", f);
+    }
     let Some(b) = s.body_mut(id) else { return false };
     if is_arrow(kind) {
         let len = distance(vel, [0.0; 3]).max(1e-9);
@@ -479,7 +493,7 @@ fn burst(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile, pos: Vec3) -> b
         entity::FIREBALL => crate::combat::explode(s, dim, pos, 1.0, true, Some(id)),
         entity::WITHER_SKULL => crate::combat::explode(s, dim, pos, 1.0, false, Some(id)),
         entity::WIND_CHARGE | entity::BREEZE_WIND_CHARGE => {
-            crate::combat::gust(s, dim, pos, if kind == entity::WIND_CHARGE { 1.2 } else { 3.0 }, p.owner);
+            crate::combat::gust(s, dim, pos, if kind == entity::WIND_CHARGE { 1.2 } else { 3.0 }, Some(id));
         }
         _ => {}
     }
@@ -536,6 +550,7 @@ fn collect(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile) -> bool {
             return false;
         }
         s.send_inventory(q);
+        crate::progress::award(s, q, crate::progress::Stat::new(crate::progress::Kind::PickedUp, p.item.id), 1);
     }
     s.broadcast_near(dim, pos, 64.0, Packet::new(s2c::TAKE_ITEM_ENTITY).varint(id).varint(q).varint(1), None);
     true
@@ -621,6 +636,7 @@ pub fn use_fishing_rod(s: &mut Server, id: EntityId, hand: i32) {
     {
         let wear = reel(s, id, hook);
         s.wear_equipment(id, hand as usize, wear);
+        crate::progress::used(s, id, item::FISHING_ROD);
         return play_near(s, id, sound::ENTITY_FISHING_BOBBER_RETRIEVE, 1.0);
     }
     let b = &s.players[&id].body;
@@ -636,6 +652,7 @@ pub fn use_fishing_rod(s: &mut Server, id: EntityId, hand: i32) {
     let rod = s.players[&id].inventory.slots[s.players[&id].inventory.hand_slot(hand)].clone();
     let hook = spawn(s, entity::FISHING_BOBBER, dim, pos, vel, Projectile { owner: Some(id), weapon: rod, ..Default::default() });
     s.players.get_mut(&id).unwrap().vitals.fishing = Some(hook);
+    crate::progress::used(s, id, item::FISHING_ROD);
     play_near(s, id, sound::ENTITY_FISHING_BOBBER_THROW, 0.5);
 }
 fn play_near(s: &Server, id: EntityId, sound: u16, volume: f32) {
@@ -657,11 +674,16 @@ fn reel(s: &mut Server, id: EntityId, hook: EntityId) -> i32 {
             b.vel = std::array::from_fn(|i| b.vel[i] + to[i] * 0.1);
             b.push = true;
         }
+        let item = s.entity(h).and_then(|e| if let Kind::Item(i) = &e.kind { Some(i.item.clone()) } else { None });
+        crate::progress::fished(s, id, &rod, Some(h), item.as_slice(), false);
         return if s.players.contains_key(&h) || crate::survival::is_living(s, h) { 5 } else { 3 };
     }
     if f.bite > 0 {
         let luck = effects::luck(&s.players[&id].body) + enchant(&rod, enchantment::LUCK_OF_THE_SEA) as f32;
-        for i in crate::loot::roll("gameplay/fishing", crate::loot::Context { tool: Some(&rod), luck, ..Default::default() }) {
+        let mut caught = crate::loot::roll("gameplay/fishing", crate::loot::Context { tool: Some(&rod), luck, ..Default::default() });
+        crate::maps::explore(s, dim, block_pos(from), &mut caught);
+        crate::progress::fished(s, id, &rod, None, &caught, true);
+        for i in caught {
             let lift = distance(to, [0.0; 3]).sqrt() * 0.08;
             s.drop_item(dim, from, [to[0] * 0.1, to[1] * 0.1 + lift, to[2] * 0.1], i, 10);
         }

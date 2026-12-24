@@ -38,8 +38,8 @@ mod tree;
 
 use data::WG;
 use decorate::{AROUND, Decorations};
-use density::Scratch;
-use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator, SpawnArea};
+use density::{Scratch, Vol};
+use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator, StructureArea};
 use region::Diff;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -184,6 +184,9 @@ impl Generator for NormalGenerator {
         self.dims[dim as usize].chunk(pos)
     }
     fn locate(&self, dim: Dim, what: &str, from: BlockPos, radius: i32) -> Option<BlockPos> {
+        self.locate_except(dim, what, from, radius, &|_| false)
+    }
+    fn locate_except(&self, dim: Dim, what: &str, from: BlockPos, radius: i32, skip: &dyn Fn(BlockPos) -> bool) -> Option<BlockPos> {
         let w = &self.dims[dim as usize];
         let what = gourd_data::strip_ns(what);
         let tag = what.strip_prefix('#').map(|t| &WG["structure_tag"][gourd_data::strip_ns(t)]);
@@ -191,11 +194,16 @@ impl Generator for NormalGenerator {
             Some(t) => t.as_array().is_some_and(|t| t.iter().any(|n| n == name)),
             None => name == what,
         };
-        w.structures().locate(&w.terrain, &wanted, from, radius)
+        w.structures().locate(&w.terrain, &wanted, from, radius, skip)
     }
-    fn spawn_areas(&self, dim: Dim, pos: ChunkPos) -> Vec<SpawnArea> {
+    fn structures(&self, dim: Dim, pos: ChunkPos) -> Vec<StructureArea> {
         let w = &self.dims[dim as usize];
-        w.structures().spawn_areas(&w.terrain, pos)
+        w.structures().areas(&w.terrain, pos)
+    }
+    fn biome_map(&self, dim: Dim, (x, y, z): BlockPos, step: i32, size: usize) -> Option<Vec<u16>> {
+        let v = Vol { size: [size, 1, size], min: [x, y & !3, z], step: [step; 3] };
+        let cells = self.dims[dim as usize].terrain.cells(&v, &mut Scratch::default());
+        Some((0..size * size).map(|i| cells[i % size * size + i / size]).collect())
     }
     fn spawn(&self) -> BlockPos {
         // inland and away from rivers, as near to the middle of the world as possible

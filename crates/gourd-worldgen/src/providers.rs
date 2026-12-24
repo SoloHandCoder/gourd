@@ -13,9 +13,6 @@ impl<T> Weighted<T> {
         let total = v.iter().map(|e| e.1).sum();
         (total > 0).then_some(Self(v, total))
     }
-    pub fn all(&self) -> impl Iterator<Item = &T> {
-        self.0.iter().map(|e| &e.0)
-    }
     pub fn pick(&self, r: &mut Rng) -> &T {
         let mut n = r.int(self.1);
         for (t, w) in &self.0 {

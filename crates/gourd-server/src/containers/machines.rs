@@ -130,17 +130,19 @@ fn smelt(s: &mut Server, dim: Dim, pos: BlockPos, r: &crafting::Cooking, mut inp
     used.set(&name, used.i64(&name).unwrap_or(0) as i32 + 1);
     be.nbt.set("RecipesUsed", used);
 }
-/// Experience for everything a furnace made since the last time.
-pub fn take_xp(s: &mut Server, dim: Dim, pos: BlockPos) -> i32 {
-    let Some(be) = block_entity(s, dim, pos) else { return 0 };
-    let Some(Nbt::Compound(used)) = be.nbt.get("RecipesUsed").cloned() else { return 0 };
+/// Experience for everything a furnace made since the last time, and the names of the recipes.
+pub fn take_xp(s: &mut Server, dim: Dim, pos: BlockPos) -> (i32, Vec<&'static str>) {
+    let Some(be) = block_entity(s, dim, pos) else { return (0, vec![]) };
+    let Some(Nbt::Compound(used)) = be.nbt.get("RecipesUsed").cloned() else { return (0, vec![]) };
     be.nbt.set("RecipesUsed", Nbt::Compound(vec![]));
-    let xp = |(name, n): &(String, Nbt)| {
-        let r = crafting::ALL.cooking.iter().find(|r| r.name == gourd_data::strip_ns(name));
-        let xp = r.map_or(0.0, |r| r.xp) * n.as_i64().unwrap_or(0) as f32;
-        xp as i32 + (rand::random::<f32>() < xp.fract()) as i32
-    };
-    used.iter().map(xp).sum()
+    let (mut points, mut names) = (0, vec![]);
+    for (name, n) in &used {
+        let Some(r) = crafting::ALL.cooking.iter().find(|r| r.name == gourd_data::strip_ns(name)) else { continue };
+        let xp = r.xp * n.as_i64().unwrap_or(0) as f32;
+        points += xp as i32 + (rand::random::<f32>() < xp.fract()) as i32;
+        names.push(r.name);
+    }
+    (points, names)
 }
 
 fn brew(s: &mut Server, dim: Dim, pos: BlockPos, state: State) {
