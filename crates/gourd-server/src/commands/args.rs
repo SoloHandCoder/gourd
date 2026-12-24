@@ -880,6 +880,7 @@ impl Arg {
             Arg::Inline(_, context) if !context.is_empty() => p.varint(gourd_data::id_of("context_key_set", context).unwrap_or(0) as i32),
             Arg::Entity { single, players } => p.u8(*single as u8 | (*players as u8) << 1),
             Arg::Vec3(center) => p.bool(*center),
+            Arg::Vec2 => p.bool(true),
             Arg::Named(_, r, _) => p.string(&format!("minecraft:worldgen/{r}")),
             Arg::Entry(r) | Arg::Entries(r) => p.string(&format!("minecraft:{r}")),
             _ => p,

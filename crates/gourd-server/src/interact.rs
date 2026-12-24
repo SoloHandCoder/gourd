@@ -92,7 +92,8 @@ impl Server {
         if info(state).is(flag::AIR) {
             return false;
         }
-        if crate::command_block::protected(state) && !crate::command_block::allowed(&self.players[&id]) {
+        let kept = crate::command_block::protected(state) && !crate::command_block::allowed(&self.players[&id]);
+        if kept || !self.world(dim).border.has(pos) {
             self.resend(id, pos);
             return false;
         }
@@ -124,7 +125,7 @@ impl Server {
         self.acknowledge(id, seq);
         let Some(p) = self.players.get(&id) else { return };
         let (dim, target) = (p.body.dim, offset(pos, face));
-        if !self.in_reach(id, pos) || p.gamemode == GameMode::Spectator {
+        if !self.in_reach(id, pos) || p.gamemode == GameMode::Spectator || !self.world(dim).border.has(pos) {
             self.resend(id, pos);
             return self.resend(id, target);
         }

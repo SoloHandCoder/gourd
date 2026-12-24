@@ -6,7 +6,7 @@ use crate::server::Server;
 use crate::survival::{Cause, hurt};
 use gourd_data::packet::play_s2c as s2c;
 use gourd_protocol::{Nbt, Packet, compound};
-use gourd_world::Dim;
+use gourd_world::{BlockPos, Dim};
 
 pub const MAX_SIZE: f64 = 5.999997e7f32 as f64;
 /// Furthest coordinate of centre and edges.
@@ -98,6 +98,10 @@ impl Border {
     pub fn contains(&self, x: f64, z: f64) -> bool {
         let [(x0, x1), (z0, z1)] = self.edges();
         x >= x0 && x < x1 && z >= z0 && z < z1
+    }
+    /// Whether the middle of a block is inside.
+    pub fn has(&self, pos: BlockPos) -> bool {
+        self.contains(pos.0 as f64 + 0.5, pos.2 as f64 + 0.5)
     }
     /// The nearest place inside.
     pub fn clamp(&self, p: Vec3) -> Vec3 {

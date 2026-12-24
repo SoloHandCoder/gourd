@@ -46,7 +46,7 @@ impl Tree {
                     }
                     "entity" => assert!(r.u8().unwrap() < 4),
                     "score_holder" => assert!(r.u8().unwrap() < 2),
-                    "vec3" => drop(r.bool().unwrap()),
+                    "vec2" | "vec3" => drop(r.bool().unwrap()),
                     "loot_table" | "loot_modifier" | "loot_predicate" | "slot_source" | "context_int_provider" | "context_float_provider" => {
                         assert!(r.varint().unwrap() < gourd_data::registry("context_key_set").len() as i32)
                     }
