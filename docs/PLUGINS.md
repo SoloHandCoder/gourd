@@ -282,7 +282,7 @@ player.message(format!("Someone wants to visit you. {yes}"));
 If players have a mod, it may know a text in their language. The second text is for everybody else; `%s` stands for the `arg`s:
 
 ```rust
-player.message(format!("&e{}", translated("mymod.invite", "%s invites you").arg(&other)));
+player.message(format!("&e{}", translated("mymod.invite", "%s invites you").arg("Alex")));
 ```
 
 **Show a scoreboard at the side**
