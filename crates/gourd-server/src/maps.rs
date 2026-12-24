@@ -395,7 +395,10 @@ impl Maps {
     }
     fn add(&mut self, storage: &dyn Storage, map: Map) -> i32 {
         let load = || read_data(storage, "maps/last_id").ok().flatten().and_then(|n| n.i64("map")).unwrap_or(-1) as i32;
-        let id = self.last.unwrap_or_else(load) + 1;
+        let taken = |id: &i32| !matches!(read_data(storage, &format!("maps/{id}")), Ok(None));
+        // the counter may be damaged or gone, and nobody's map is to be painted over
+        let first = |last: i32| (last + 1..).find(|id| !taken(id)).unwrap_or(0);
+        let id = first(self.last.unwrap_or_else(load));
         self.last = Some(id);
         // at once: after a crash, items must not point to the wrong map, or none
         let saved =
@@ -733,6 +736,21 @@ mod tests {
         let n = m.to_nbt();
         let back = Map::from_nbt(&n).unwrap();
         assert_eq!((back.to_nbt(), &back.marks, back.unsaved), (n, &m.marks, false));
+    }
+    #[test]
+    fn new_maps_replace_no_others() {
+        let dir = std::env::temp_dir().join(format!("gourd-maps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = gourd_world::Anvil::open(&dir).unwrap();
+        let (mut first, mut second) = (Maps::default(), Maps::default());
+        assert_eq!([0, 1].map(|x| first.add(&storage, map(x * 128, 0, 0))), [0, 1]);
+        storage.flush().unwrap();
+        std::fs::write(dir.join("data/minecraft/maps/last_id.dat"), "?").unwrap();
+        let _ = std::fs::remove_file(dir.join("data/minecraft/maps/last_id.dat_old"));
+        assert_eq!(second.add(&storage, map(999, 0, 0)), 2);
+        assert_eq!(second.get(&storage, 0).unwrap().x, 0);
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn only_changes_are_sent() {
