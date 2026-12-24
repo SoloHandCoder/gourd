@@ -1,9 +1,9 @@
-//! `data/worldgen.json`: official world generation data without namespaces.
+//! Official world generation data without namespaces.
 use gourd_data::State;
 use serde_json::Value;
 use std::sync::LazyLock;
 
-pub static WG: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../../../data/worldgen.json")).expect("worldgen.json"));
+pub static WG: LazyLock<Value> = LazyLock::new(|| serde_json::from_slice(&gourd_data::prepared("worldgen")).expect("worldgen"));
 
 /// A block state given as a name, as text with properties, or as an object.
 pub fn state_of(j: &Value) -> Option<State> {

@@ -51,29 +51,31 @@ pub(crate) fn state_matches(id: u16, pattern: &str) -> bool {
 pub fn names(kind: NameKind) -> Vec<String> {
     ask(Request::Names(kind))
 }
-/// All groups of blocks, items, mobs and so on: `tags(NameKind::Item)` has `"logs"`, `"swords"`, ...
-/// ```no_run
-/// # use gourd_plugin::*;
-/// # fn f() {
-/// for wood in tag_contents(NameKind::Block, "logs") {
-///     log!("{wood} is a log");
-/// }
-/// # }
-/// ```
-pub fn tags(kind: NameKind) -> Vec<String> {
-    ask(Request::Tags(kind))
-}
-/// The names in a group; empty if there is no such group. See [`tags`].
-#[track_caller]
-pub fn tag_contents(kind: NameKind, tag: &str) -> Vec<String> {
-    ask(Request::TagContents(kind, tag.into()))
-}
 /// Names of a game registry in the order of their numbers, as packets use them: `registry("item")`, `"block"`,
 /// `"entity_type"`, `"sound_event"`, ... Empty if there is no such registry.
 pub fn registry(name: &str) -> Vec<String> {
     crate::rt::io_as(&gourd_plugin_types::Io::Registry(name)).unwrap_or_default()
 }
+/// What is in a tag, in the order of the numbers: `tag("item", "planks")`. `registry("tag/item")` gives the names of all tags
+/// of items.
+/// ```no_run
+/// # use gourd_plugin::*;
+/// # fn f() {
+/// for wood in tag("block", "logs") {
+///     log!("{wood} is a log");
+/// }
+/// # }
+/// ```
+pub fn tag(registry: &str, name: &str) -> Vec<String> {
+    self::registry(&format!("tag/{registry}/{name}"))
+}
 /// Every state of every block, such as `oak_log[axis=y]`, in the order of the numbers that chunk packets use.
 pub fn block_states() -> Vec<String> {
     crate::rt::io_as(&gourd_plugin_types::Io::BlockStates).unwrap_or_default()
+}
+/// The English texts of the game by their key, for texts that a client would translate itself: `multiplayer.player.joined` is
+/// `%s joined the game`.
+pub fn english_texts() -> std::collections::HashMap<String, String> {
+    let all: Vec<(String, String)> = crate::rt::io_as(&gourd_plugin_types::Io::Texts).unwrap_or_default();
+    all.into_iter().collect()
 }

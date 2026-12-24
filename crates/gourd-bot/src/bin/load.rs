@@ -213,10 +213,14 @@ impl Gourd {
             o.view.min(8)
         );
         std::fs::write(dir.join("gourd.toml"), config)?;
+        // the same for all runs, and there before the time is taken
+        gourd_data::ready()?;
+        let data = std::path::absolute(gourd_data::shared_folder().context("no folder for Minecraft's own files")?)?;
         let start = Instant::now();
         let mut child = Command::new(std::fs::canonicalize(&o.server).with_context(|| format!("no server at {}", o.server.display()))?)
             .current_dir(&dir)
             .env("GOURD_PROFILE", "ticks.txt")
+            .env(gourd_data::FOLDER_VARIABLE, data)
             .env("RUST_LOG", "warn")
             .stdin(Stdio::piped())
             .stdout(std::fs::File::create(dir.join("log.txt"))?)

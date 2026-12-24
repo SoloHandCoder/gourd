@@ -1,10 +1,18 @@
 //! Static Minecraft data: blocks, states, items, entities, registries, tags.
 //!
-//! Everything comes from `data/*.json`, produced by `tools/extract`. Tables are parsed once on first use.
+//! Two sources: `tables/*.json` has what only the running official server knows, see `tools/extract`. Everything that is
+//! in Mojang's files is downloaded and prepared once on every computer, see [`setup`] and [`ready`]. Tables are parsed on
+//! first use.
+mod download;
 mod extra;
 mod generated;
+mod prepare;
+mod store;
+mod zip;
 pub use extra::*;
 pub use generated::*;
+pub use store::{EULA, FOLDER_VARIABLE, Step, cache_folder, prepared, ready, setup, shared_folder, tidy};
+pub use zip::unzip;
 
 /// Hash tables for keys that nobody can choose to make them slow: positions, ids, names from the data. Several times
 /// faster than the standard ones; use those for text from clients. The order is not random: don't pick "any" by it.
@@ -20,69 +28,84 @@ use std::sync::LazyLock;
 /// A block state id, as used on the wire.
 pub type State = u16;
 
+/// The text of a file in `tables/`.
+macro_rules! table {
+    ($file:literal) => {
+        include_str!(concat!("../tables/", $file))
+    };
+}
+pub(crate) use table;
+pub(crate) const STATIC_REGISTRIES: &str = table!("registries.json");
+
 macro_rules! json {
-    ($(#[$m:meta])* $name:ident, $file:literal) => {
+    ($(#[$m:meta])* $name:ident, table $file:literal) => {
         $(#[$m])*
-        pub static $name: LazyLock<Value> = LazyLock::new(|| {
-            serde_json::from_str(include_str!(concat!("../../../data/", $file))).expect($file)
-        });
+        pub static $name: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(table!($file)).expect($file));
+    };
+    ($(#[$m:meta])* $name:ident, $part:literal) => {
+        $(#[$m])*
+        pub static $name: LazyLock<Value> = LazyLock::new(|| store::json($part));
     };
 }
 json!(
     /// Every recipe, by id without namespace.
     RECIPES,
-    "recipes.json"
+    "recipes"
 );
 json!(
     /// Every advancement, by id without namespace (`story/root`).
     ADVANCEMENTS,
-    "advancements.json"
+    "advancements"
 );
 json!(
     /// Every loot table, by path (`blocks/stone`, `entities/zombie`, `chests/...`).
     LOOT_TABLES,
-    "loot_tables.json"
+    "loot_tables"
 );
 json!(
     /// Names of things only the server knows, by kind: `structure` (with `#tags`), `template_pool`, `feature`.
     NAMES,
-    "names.json"
+    "names"
 );
 json!(
     /// English texts by translation key, for what the server prints itself.
     LANG,
-    "lang.json"
+    "lang"
 );
 json!(
     /// Default components of every item, by item name.
     ITEM_COMPONENTS,
-    "items.json"
+    table "items.json"
 );
 json!(
     /// What dispensers do with items, by the name in the item's `dispense_behavior` component.
     DISPENSE_BEHAVIORS,
-    "dispense_behaviors.json"
+    "dispense_behaviors"
 );
-json!(DAMAGE_TYPES, "damage_types.json");
-json!(ENCHANTMENTS, "enchantments.json");
-json!(BIOMES, "biomes.json");
+json!(DAMAGE_TYPES, "damage_types");
+json!(ENCHANTMENTS, "enchantments");
+json!(BIOMES, "biomes");
 json!(
     /// Villager trades: profession -> levels -> [offers to pick, [trades]].
     TRADES,
-    "trades.json"
+    "trades"
 );
 json!(
     /// Animal variants: registry -> variant -> biome (tag) it spawns in, null for everywhere.
     VARIANTS,
-    "variants.json"
+    "variants"
 );
-json!(DIMENSION_TYPES, "dimension_types.json");
+json!(DIMENSION_TYPES, "dimension_types");
 json!(
     /// Details of jukebox songs, goat horn instruments, paintings and trial spawners, by registry and name.
     DEVICES,
-    "devices.json"
+    "devices"
 );
-json!(REGISTRIES_JSON, "registries.json");
+json!(
+    /// Which climate belongs to which biome: numbers from the code of the official server.
+    CLIMATE,
+    table "climate.json"
+);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Aabb {
@@ -191,7 +214,7 @@ fn leak(v: &Value) -> &'static str {
 }
 
 static TABLE: LazyLock<Blocks> = LazyLock::new(|| {
-    let root: Value = serde_json::from_str(include_str!("../../../data/blocks.json")).expect("blocks.json");
+    let root: Value = serde_json::from_str(table!("blocks.json")).expect("blocks.json");
     let mut t = Blocks { blocks: vec![], states: vec![], shapes: vec![], names: HashMap::default() };
     for s in root["shapes"].as_array().unwrap() {
         let n: Vec<f64> = s.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
@@ -282,7 +305,7 @@ pub fn block_by_name(name: &str) -> Option<&'static Block> {
 /// Colour id of a block on maps, 0 for blocks that don't show.
 pub fn map_color(state: State) -> u8 {
     static T: LazyLock<Vec<u8>> = LazyLock::new(|| {
-        let v: Vec<Value> = serde_json::from_str(include_str!("../../../data/map_colors.json")).expect("map_colors.json");
+        let v: Vec<Value> = serde_json::from_str(table!("map_colors.json")).expect("map_colors.json");
         let one = |v: &Value| v.as_u64().unwrap() as u8;
         let states = |(b, v): (&Block, &Value)| match v {
             Value::Array(a) => a.iter().map(one).collect(),
@@ -295,7 +318,7 @@ pub fn map_color(state: State) -> u8 {
 /// Which note block sound a block makes, such as `harp`.
 pub fn instrument(state: State) -> &'static str {
     static T: LazyLock<HashMap<u16, &'static str>> = LazyLock::new(|| {
-        let v: Value = serde_json::from_str(include_str!("../../../data/instruments.json")).expect("instruments.json");
+        let v: Value = serde_json::from_str(table!("instruments.json")).expect("instruments.json");
         let mut m = HashMap::default();
         for (instrument, names) in v.as_object().unwrap() {
             let instrument: &'static str = Box::leak(instrument.clone().into_boxed_str());
@@ -383,13 +406,14 @@ struct Registries {
 }
 static REGISTRIES: LazyLock<Registries> = LazyLock::new(|| {
     let mut r = Registries { all: HashMap::default(), synced: vec![] };
-    for kind in ["static", "dynamic"] {
-        for (k, v) in REGISTRIES_JSON[kind].as_object().unwrap() {
+    let fixed: Value = serde_json::from_str(STATIC_REGISTRIES).expect("registries.json");
+    for (all, synced) in [(fixed, false), (store::json("registries"), true)] {
+        for (k, v) in all.as_object().unwrap() {
             let key: &'static str = Box::leak(k.clone().into_boxed_str());
             let names: Vec<&'static str> = v.as_array().unwrap().iter().map(leak).collect();
             let ids = names.iter().enumerate().map(|(i, n)| (*n, i as u16)).collect();
             r.all.insert(key, Registry { names, ids });
-            if kind == "dynamic" {
+            if synced {
                 r.synced.push(key);
             }
         }
@@ -414,7 +438,7 @@ pub fn synced_registries() -> &'static [&'static str] {
 pub type Tags = HashMap<String, Vec<u16>>;
 /// registry -> tag -> ids
 pub static TAGS: LazyLock<HashMap<String, Tags>> = LazyLock::new(|| {
-    let v: Value = serde_json::from_str(include_str!("../../../data/tags.json")).expect("tags.json");
+    let v = store::json("tags");
     let ids = |v: &Value| v.as_array().unwrap().iter().map(|i| i.as_u64().unwrap() as u16).collect();
     let tags = |v: &Value| v.as_object().unwrap().iter().map(|(k, v)| (k.clone(), ids(v))).collect();
     v.as_object().unwrap().iter().map(|(k, v)| (k.clone(), tags(v))).collect()
@@ -464,7 +488,7 @@ pub struct Entity {
     pub attributes: HashMap<&'static str, f64>,
 }
 static ENTITIES: LazyLock<Vec<Entity>> = LazyLock::new(|| {
-    let v: Value = serde_json::from_str(include_str!("../../../data/entities.json")).expect("entities.json");
+    let v: Value = serde_json::from_str(table!("entities.json")).expect("entities.json");
     v.as_array()
         .unwrap()
         .iter()

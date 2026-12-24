@@ -116,8 +116,6 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
         | Request::ParseState(_)
         | Request::StateMatches(..)
         | Request::ItemMatches(..)
-        | Request::Tags(_)
-        | Request::TagContents(..)
         | Request::Now) => facts(r).unwrap_or_else(|| ok(())),
 
         Request::Broadcast(m) => {
@@ -175,6 +173,7 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             ok(())
         }
         Request::Tick => ok(s.tick),
+        Request::OnlineMode => ok(s.config.online_mode),
         Request::SpawnPoint => {
             let (x, y, z) = s.spawn;
             ok(Place { pos: types::BlockPos::new(x, y, z).into(), ..Default::default() })
@@ -720,8 +719,6 @@ pub fn facts(r: Request) -> Option<Answer> {
     Some(match r {
         Request::CheckName(kind, name) => names::id(kind, &name).and_then(|_| ok(())),
         Request::Names(kind) => ok(names::all(kind)),
-        Request::Tags(kind) => ok(names::all_tags(kind)),
-        Request::TagContents(kind, name) => names::tag_contents(kind, &name).and_then(ok),
         Request::StateName(state) => ok(gourd_data::strip_ns(&gourd_data::state_string(known(state))).to_owned()),
         Request::ParseState(t) => names::state(&t).and_then(ok),
         Request::StateMatches(state, pattern) => names::state_matches(known(state), &pattern).and_then(ok),

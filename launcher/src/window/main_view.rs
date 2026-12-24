@@ -1,9 +1,10 @@
-//! The launcher itself: start and stop, console, players, settings, plugins.
+//! The launcher itself: start and stop, console, players, settings, plugins, stats.
 use super::style::{card, choose, dim, filled, notice, palette, right_to_left, small, title};
 use crate::install::Folder;
 use crate::plain;
 use crate::server::{Kind, Server, State};
 use crate::settings::{DEFAULT_PORT, DIFFICULTIES, FILE, GAMEMODES, Settings};
+use crate::usage::Usage;
 use eframe::egui::{self, Align, ComboBox, DragValue, Id, Key, Layout, Modal, RichText, ScrollArea, TextEdit, Ui, vec2};
 use semver::Version;
 use std::collections::HashSet;
@@ -15,6 +16,7 @@ enum Tab {
     Console,
     Settings,
     Plugins,
+    Stats,
 }
 
 enum Dialog {
@@ -46,6 +48,7 @@ pub struct MainView {
     lan: Option<String>,
     copied: Option<(String, Instant)>,
     files: Files,
+    usage: Usage,
 }
 
 /// What is looked up on disk every few seconds.
@@ -78,6 +81,7 @@ impl MainView {
             lan: None,
             copied: None,
             files: Files::default(),
+            usage: Usage::default(),
         }
     }
 
@@ -105,6 +109,7 @@ impl MainView {
     pub fn poll(&mut self) {
         let was_active = self.server.is_active();
         self.server.poll();
+        self.usage.poll(self.server.process());
         if was_active && !self.server.is_active() {
             if matches!(self.dialog, Some(Dialog::Kill | Dialog::Close)) {
                 self.dialog = None;
@@ -128,7 +133,7 @@ impl MainView {
         if self.files.read.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
             self.read_files();
         }
-        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        ui.ctx().request_repaint_after(Duration::from_secs(if self.server.is_active() { 1 } else { 2 }));
         let mut update = false;
         egui::Panel::left("side").exact_size(312.0).resizable(false).show_separator_line(false).show(ui, |ui| {
             ui.add_space(6.0);
@@ -155,7 +160,7 @@ impl MainView {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                for (tab, name) in [(Tab::Console, "Console"), (Tab::Settings, "Settings"), (Tab::Plugins, "Plugins")] {
+                for (tab, name) in [(Tab::Console, "Console"), (Tab::Settings, "Settings"), (Tab::Plugins, "Plugins"), (Tab::Stats, "Stats")] {
                     let selected = self.tab == tab;
                     let text = RichText::new(name).size(16.0);
                     if ui.add(egui::Button::selectable(selected, text).min_size(vec2(92.0, 34.0))).clicked() && !selected {
@@ -174,6 +179,7 @@ impl MainView {
                     Tab::Console => self.console(ui),
                     Tab::Settings => self.settings(ui),
                     Tab::Plugins => self.plugins(ui),
+                    Tab::Stats => super::stats::show(ui, &self.server, &self.usage),
                 }
             });
         });

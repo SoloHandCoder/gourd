@@ -489,8 +489,8 @@ player.set_held_item(item("diamond_sword").enchant("sharpness", 5).unbreakable()
 ```
 
 `item("egg").max_stack()` and `item("diamond_sword").max_durability()` tell the limits of an item, `block.loot(tool)` what a block
-would drop. The groups of the game are there too: `tags(NameKind::Item)` lists them and `tag_contents(NameKind::Item, "swords")`
-gives the names inside, for example to pick a random one.
+would drop. The groups of the game are there too: `registry("tag/item")` lists those of items and
+`tag("item", "swords")` gives the names inside, for example to pick a random one.
 
 ### Menus
 
@@ -963,7 +963,7 @@ start_worker(talk, 24454)?;
 
 The port opens on the same address as the server (`address` in `gourd.toml`). `worker.listen_udp_at("192.168.1.5:24454".parse()?)`
 chooses another address of the computer. Port 0 takes any free one, `udp.address()?` tells
-which; the owner then has to allow `"udp:0"`.
+which; the owner then has to allow `"udp:0"`. A connection knows both ends: `c.address()` and `c.local_address()`.
 
 A UDP socket can only send to addresses that sent it something in the last minutes. If packets come faster than the worker
 reads them, some are lost, like on the internet, but the game doesn't get slower (`udp.waiting()` tells how many are waiting). TCP gives you pieces of any size, not the
@@ -1037,6 +1037,9 @@ start_worker(play, ())?;
 - You must answer `keep_alive`, `player_position` (with `accept_teleportation`) and `chunk_batch_finished` (with
   `chunk_batch_received`), or no more chunks come and the player is thrown out.
 - Bans, the whitelist and the player limit count for them too; they get a `disconnect` packet then.
+- `online_mode()` tells whether the server checks accounts. If it does, your plugin must check its players just as strictly.
+- Texts in packets often are only a key like `multiplayer.player.joined`, which clients translate. `english_texts()` has them all.
+- `tag("item", "planks")` lists what is in a tag, and `registry("tag/item")` the names of all tags of items.
 - `packet_id` looks up a number by name, so that your plugin survives a new version. Do it once, not for every packet.
 
 ### Clients of other versions

@@ -6,7 +6,7 @@ use gourd_plugin_types::{HttpRequest, Permit};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -36,7 +36,7 @@ pub struct Socket {
 enum Kind {
     Udp { socket: std::net::UdpSocket, peers: Arc<Mutex<Peers>>, waiting: Counts },
     Listener,
-    Tcp { out: mpsc::UnboundedSender<Vec<u8>>, waiting: Arc<AtomicUsize> },
+    Tcp { out: mpsc::UnboundedSender<Vec<u8>>, waiting: Arc<AtomicUsize>, here: Arc<OnceLock<SocketAddr>> },
 }
 
 /// Addresses that sent something lately. A UDP socket may only answer: permission to listen isn't permission to send
@@ -214,7 +214,8 @@ impl Shared {
         let id = self.new_id();
         let (out, rx) = mpsc::unbounded_channel();
         let waiting = Arc::new(AtomicUsize::new(0));
-        let (mailbox, opened, left) = (mailbox.clone(), opened(id), waiting.clone());
+        let here = Arc::new(OnceLock::new());
+        let (mailbox, opened, left, here2) = (mailbox.clone(), opened(id), waiting.clone(), here.clone());
         // starts when the socket is in the list, so that the worker can use it at once
         let (start, started) = tokio::sync::oneshot::channel::<()>();
         let shared = Arc::downgrade(self);
@@ -223,6 +224,7 @@ impl Shared {
             let r = async {
                 let s = connect.await?;
                 let _ = s.set_nodelay(true);
+                let _ = s.local_addr().map(|a| here2.set(canonical(a)));
                 mailbox.push(opened);
                 run_tcp(id, s, &mailbox, rx, left).await.map_err(|e| e.to_string())
             };
@@ -232,13 +234,13 @@ impl Shared {
             }
             mailbox.push(Event::TcpClosed { socket: id, reason });
         });
-        let r = self.add_socket(id, Socket { owner, local, kind: Kind::Tcp { out, waiting }, task });
+        let r = self.add_socket(id, Socket { owner, local, kind: Kind::Tcp { out, waiting, here }, task });
         let _ = start.send(());
         r
     }
     pub fn tcp_send(&self, id: u32, data: &[u8]) -> Result<(), String> {
         let all = self.sockets.read().unwrap();
-        let Some(Socket { kind: Kind::Tcp { out, waiting }, .. }) = all.get(&id) else { return Err("this connection is closed".into()) };
+        let Some(Socket { kind: Kind::Tcp { out, waiting, .. }, .. }) = all.get(&id) else { return Err("this connection is closed".into()) };
         if waiting.fetch_add(data.len(), Ordering::Relaxed) + data.len() > TCP_OUT {
             waiting.fetch_sub(data.len(), Ordering::Relaxed);
             return Err("the other side is too slow".into());
@@ -247,6 +249,12 @@ impl Shared {
     }
     pub fn local_address(&self, id: u32) -> Result<SocketAddr, String> {
         self.sockets.read().unwrap().get(&id).map(|s| canonical(s.local)).ok_or("this socket is closed".into())
+    }
+    pub fn tcp_here(&self, id: u32) -> Result<SocketAddr, String> {
+        match self.sockets.read().unwrap().get(&id) {
+            Some(Socket { kind: Kind::Tcp { here, .. }, .. }) => here.get().copied().ok_or("this isn't connected yet".into()),
+            _ => Err("this connection is closed".into()),
+        }
     }
     pub fn close_socket(&self, id: u32) {
         let socket = self.sockets.write().unwrap().remove(&id);

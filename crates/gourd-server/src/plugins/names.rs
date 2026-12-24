@@ -34,20 +34,8 @@ pub fn state(text: &str) -> Result<State, String> {
     })
 }
 
-fn tags(registry: &str) -> Result<&'static gourd_data::Tags, String> {
-    gourd_data::TAGS.get(registry).ok_or_else(|| "there are no groups of these".to_owned())
-}
-pub fn all_tags(kind: NameKind) -> Vec<&'static str> {
-    let mut all: Vec<&str> = tags(table(kind).0).map_or(vec![], |t| t.keys().map(|k| k.as_str()).collect());
-    all.sort_unstable();
-    all
-}
-pub fn tag_contents(kind: NameKind, name: &str) -> Result<Vec<&'static str>, String> {
-    let (reg, _) = table(kind);
-    Ok(tag(reg, name)?.iter().map(|id| registry(reg)[*id as usize]).collect())
-}
 fn tag(registry: &str, name: &str) -> Result<&'static [u16], String> {
-    let tags = tags(registry)?;
+    let tags = gourd_data::TAGS.get(registry).ok_or("there are no groups of these")?;
     let key = strip_ns(name.trim_start_matches('#'));
     tags.get(key).map(|v| &v[..]).ok_or_else(|| unknown("group", name, tags.keys().map(|k| k.as_str())))
 }

@@ -112,6 +112,11 @@ pub fn stop_this_timer() {
 pub fn server_tick() -> u64 {
     ask(Request::Tick)
 }
+/// Does the server let in only players with a real account (`online_mode` in `gourd.toml`)? A plugin that lets in players of its
+/// own must be as strict then. Only outside of workers.
+pub fn online_mode() -> bool {
+    ask(Request::OnlineMode)
+}
 /// Seconds since 1970, for things that must survive a restart (daily rewards, bans).
 pub fn unix_time() -> u64 {
     ask::<u64>(Request::Now) / 1000

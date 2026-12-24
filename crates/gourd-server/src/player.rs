@@ -391,6 +391,9 @@ impl Server {
         p.wanted.clear();
         p.batches_in_flight = 0;
         p.send(p.spawn_info(Packet::new(s2c::RESPAWN), flat).u8(keep));
+        // the player that the client makes anew has no rights
+        self.send_level(id);
+        let Some(p) = self.players.get_mut(&id) else { return };
         p.send(Packet::new(s2c::CHANGE_DIFFICULTY).varint(difficulty).bool(false));
         p.send_abilities();
         p.send(Packet::new(s2c::SET_HELD_SLOT).varint(p.inventory.selected as i32));

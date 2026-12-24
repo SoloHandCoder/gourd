@@ -338,7 +338,7 @@ fn everything_alive_survives_a_minute() {
     let kinds: Vec<u16> = (0..gourd_data::entity_types().len() as u16).filter(|k| Mob::new(*k).is_some()).collect();
     assert!(kinds.len() > 85, "{}", kinds.len());
     // clients disconnect when a kind gets a field it doesn't have
-    let types: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../data/entities.json")).unwrap();
+    let types: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../gourd-data/tables/entities.json")).unwrap();
     let check = |b: &gourd_server::entity::Body| {
         let known = types[b.kind as usize]["metadata"].as_array().unwrap();
         for (i, s) in b.meta.fields() {

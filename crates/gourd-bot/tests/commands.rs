@@ -245,6 +245,60 @@ fn permissions_tree_and_suggestions() {
     assert!(Tree::read(&t).get("gamemode").is_none());
 }
 
+/// What operators choose in menus instead of typing it, and that the client stays aware of its rights.
+#[test]
+fn menus_of_operators() {
+    let s = with_operator_alice();
+    let mut a = Bot::join(s.addr, "Alice").unwrap();
+    let mut b = Bot::join(s.addr, "Bob").unwrap();
+    a.wait_message("Bob").unwrap();
+    let mode = |m: i32| Packet::new(play_c2s::CHANGE_GAME_MODE).varint(m);
+    let changed = |b: &mut Bot, m: i32| {
+        let wanted = [&[3][..], &(m as f32).to_be_bytes()].concat();
+        b.wait_for(|id, d| (id == s2c::GAME_EVENT && *d == wanted).then_some(())).unwrap();
+    };
+    // Bob may not, and gets no answer
+    b.log.clear();
+    b.send(mode(3));
+    b.send(Packet::new(play_c2s::CHANGE_DIFFICULTY).varint(0));
+    b.send(Packet::new(play_c2s::CLIENT_COMMAND).varint(2));
+    b.idle(300).unwrap();
+    assert!(!b.log.iter().any(|(id, d)| *id == s2c::GAME_RULE_VALUES || *id == s2c::GAME_EVENT && d[0] == 3));
+
+    a.send(mode(3));
+    changed(&mut a, 3);
+    // spectators go to others and look through their eyes
+    let bob = gourd_server::auth::offline_profile("Bob").uuid;
+    a.send(Packet::new(play_c2s::TELEPORT_TO_ENTITY).uuid(bob));
+    a.wait(s2c::PLAYER_POSITION).unwrap();
+    a.send(Packet::new(play_c2s::SPECTATOR_ACTION).varint(b.entity_id + 1));
+    let d = a.wait(s2c::SET_CAMERA).unwrap();
+    assert_eq!(Reader::new(&d).varint().unwrap(), b.entity_id);
+    a.send(mode(1));
+    changed(&mut a, 1);
+    a.send(mode(77));
+
+    a.send(Packet::new(play_c2s::CHANGE_DIFFICULTY).varint(3));
+    assert_eq!(b.wait(s2c::CHANGE_DIFFICULTY).unwrap()[0], 3);
+    let rule = gourd_data::id_of("game_rule", "keep_inventory").unwrap() as i32;
+    a.send(Packet::new(play_c2s::SET_GAME_RULE).varint(1).varint(rule).string("true"));
+    a.wait_message("keep_inventory").unwrap();
+    a.send(Packet::new(play_c2s::CLIENT_COMMAND).varint(2));
+    let d = a.wait(s2c::GAME_RULE_VALUES).unwrap();
+    let mut r = Reader::new(&d);
+    let all: Vec<_> = (0..r.varint().unwrap()).map(|_| [0; 2].map(|_| r.string(100).unwrap().to_owned())).collect();
+    assert!(all.contains(&["minecraft:keep_inventory".into(), "true".into()]) && r.data.is_empty());
+
+    // a client that made its player anew is told again what it may do
+    let level = |b: &mut Bot| b.wait_for(|id, d| (id == s2c::ENTITY_EVENT && d[4] >= 24).then(|| d[4])).unwrap();
+    a.log.clear();
+    a.command("execute in the_nether run tp @s 0 100 0");
+    a.wait(s2c::RESPAWN).unwrap();
+    assert_eq!(level(&mut a), 28);
+    a.command("op Alice");
+    a.wait_message("Nothing changed").unwrap();
+}
+
 #[test]
 fn execute_goes_on_in_the_tree() {
     let s = TestServer::start(|_| {});

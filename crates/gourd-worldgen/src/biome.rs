@@ -1,5 +1,4 @@
 //! Which biome is where.
-use crate::data::WG;
 use crate::noise::Simplex;
 use crate::rng::Rng;
 use gourd_data::BIOMES;
@@ -35,7 +34,7 @@ fn distance((lo, hi): (i64, i64), v: i64) -> i64 {
 
 impl Climate {
     pub fn new(dim: &str) -> Self {
-        let j = &WG["biome_parameters"][dim];
+        let j = &gourd_data::CLIMATE[dim];
         let float = |v: &Value| quantize(v.as_f64().unwrap() as f32);
         let spans: Vec<(i64, i64)> = j["spans"].as_array().unwrap().iter().map(|s| (float(&s[0]), float(&s[1]))).collect();
         let biomes: Vec<u16> = j["biomes"].as_array().unwrap().iter().map(|b| biome_id(b.as_str().unwrap())).collect();

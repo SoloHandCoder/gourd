@@ -733,6 +733,8 @@ pub enum Request {
     SetDeathDrops(DeathDrops),
     /// `Vec<(String, i32, i32)>`: potion effects with their levels (0 is the first) and the ticks left (-1 is for ever).
     Effects(EntityRef),
+    /// `bool`: `online_mode` in `gourd.toml`.
+    OnlineMode,
 
     // containers and signs
     /// `Option<Vec<ItemData>>`: every slot, both halves of a double chest together. `None` if there is no container.
@@ -778,10 +780,6 @@ pub enum Request {
     DeathItems,
     SetDeathItems(Vec<ItemData>),
 
-    /// `Vec<String>`: names of all groups of a kind.
-    Tags(NameKind),
-    /// `Vec<String>`: what is in a group.
-    TagContents(NameKind, String),
     /// `Vec<ItemData>`: what a block would drop, with a tool or an empty hand.
     LootOf(Dim, BlockPos, ItemData),
     /// `(i32, i32)`: how many fit in a slot, and how much use it lasts; 0 if it never wears out.

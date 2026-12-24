@@ -95,9 +95,9 @@ fn main(server: &mut Setup) {
         }
     });
     server.command("p facts", |ctx| {
-        same!(tags(NameKind::Item).contains(&"swords".to_owned()), true);
-        same!(tag_contents(NameKind::Block, "#minecraft:logs").contains(&"oak_log".to_owned()), true);
-        same!(tag_contents(NameKind::Item, "nonsense").len(), 0);
+        same!(registry("tag/item").contains(&"swords".to_owned()), true);
+        same!(tag("block", "logs").contains(&"oak_log".to_owned()), true);
+        same!(tag("item", "nonsense").len(), 0);
         same!((item("egg").max_stack(), item("diamond_sword").max_stack()), (16, 1));
         same!((item("diamond_sword").max_durability(), item("stick").max_durability(), Item::empty().max_durability()), (1561, 0, 0));
         let w = overworld();
