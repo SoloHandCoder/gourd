@@ -206,7 +206,7 @@ impl Gourd {
         let world_type = if world == "flat" { "flat" } else { "normal" };
         let config = format!(
             "address = \"{addr}\"\nonline_mode = false\nworld_type = \"{world_type}\"\nworld_dir = \"{world_dir}\"\nplugin_dir = \"{}\"\nseed = \"{}\"\n\
-             gamemode = \"creative\"\nview_distance = {}\nsimulation_distance = {}\nspawn_mobs = {mobs}\nmax_players = 1000\n",
+             gamemode = \"creative\"\nallow_flight = true\nview_distance = {}\nsimulation_distance = {}\nspawn_mobs = {mobs}\nmax_players = 1000\n",
             o.plugins,
             o.seed,
             o.view,
