@@ -16,7 +16,7 @@ A small program that installs the Gourd server, keeps it up to date and runs it.
 
    A `.tar.gz` file has to be unpacked first: double-click it, and put the `gourd-launcher` in it into your folder.
 3. Start the launcher. The first time, your system warns you, see below.
-4. It tells you what it will install and where. Click **Yes** or press **Y**. **No** quits and leaves nothing behind.
+4. It tells you what it will install and where, and that Minecraft's own files are downloaded from Mojang, whose [EULA](https://aka.ms/MinecraftEULA) applies to them. Click **Yes** or press **Y**. **No** quits and leaves nothing behind.
 5. Click **Yes** again to run the server. When it says `Done! Online in ... ms`, join in Minecraft with the address `localhost`.
 
 ### "Unknown developer" warnings
@@ -32,6 +32,8 @@ Windows and macOS warn about every program whose author hasn't paid for a certif
 **At every start** it looks for a newer version. If there is one, it shows both version numbers and asks. With **No** you keep yours. Without internet it says so, and you can run what is installed.
 
 **An update** replaces the server and the launcher. Worlds, settings, plugins and player data are not touched. The old server is kept until the new one is downloaded, checked and in place, and it is put back if something fails. The new launcher is used from its next start on. There are no updates while the server runs. Making a copy of the `world` folder before an update is still a good idea.
+
+**Minecraft's own files** (recipes, texts, buildings and so on) belong to Mojang and are not part of Gourd. The installation downloads the official server from Mojang (64 MB), and the new server takes out what it needs and keeps it in the folder `minecraft-data` (0.6 MB). An update does this again only if the new version needs other files. If the folder is deleted or damaged, the server repairs it at its next start. If the download fails, nothing is installed or updated, and the message says how to put the file there by hand.
 
 **Stop** saves the world first. Closing the window while the server runs asks, then does the same. If stopping takes unusually long, you can end the server by force, which loses everything since the last save.
 
@@ -73,6 +75,7 @@ A release has these files. The launcher depends on their names:
 The launcher is a separate workspace in `launcher/`, so the server builds without it. It shares no code with the server and relies on this:
 
 - `gourd --version` prints `gourd <version> for Minecraft <version>`
+- `gourd setup` gets Minecraft's own files if they are missing, without touching those of other versions in `minecraft-data`. It prints its progress in lines like `40 %`. If it fails, it says why in one line that starts with `Error: Minecraft's own files`
 - `gourd init` writes `gourd.toml` if it is missing, and fails if the file can't be read
 - the console lines `Done! Online in <n> ms`, `Stopping`, `<name> joined from <address>`, `<name> left`, and the answer to `list`
 - with `GOURD_LAUNCHER` set, the server stops when its input ends, so it doesn't outlive a launcher that crashed
@@ -80,6 +83,7 @@ The launcher is a separate workspace in `launcher/`, so the server builds withou
 ```bash
 cd launcher
 cargo test
+# the server in this test downloads Minecraft's own files, unless GOURD_DATA_DIR names a folder that has them
 GOURD_TEST_SERVER=../target/debug/gourd cargo test --test real_server -- --ignored
 ```
 

@@ -17,6 +17,23 @@ fn main() {
                 std::fs::write("gourd.toml", "max_players = 20\n").unwrap();
             }
         }
+        // like the real one: keeps a file for every version, and prints its progress
+        Some("setup") => {
+            let file = concat!("minecraft-data/", env!("FAKE_VERSION"), ".bin");
+            std::fs::create_dir_all("minecraft-data").unwrap();
+            std::fs::write("minecraft-data/lock", "").unwrap();
+            if env!("FAKE_NAME") == "offline" {
+                eprintln!("Error: Minecraft's own files are missing and can't be downloaded");
+                std::process::exit(1);
+            }
+            if !std::path::Path::new(file).exists() {
+                println!("Downloading\n50 %\n100 %\nPreparing");
+                std::fs::write(file, "data").unwrap();
+            }
+            if env!("FAKE_NAME") == "slow" {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        }
         _ => println!("fake server {} running", env!("FAKE_VERSION")),
     }
 }

@@ -4,7 +4,7 @@ mod style;
 
 use crate::install::{Folder, Installed, Next, Step, install_server, update_launcher};
 use crate::plain;
-use crate::release::{Release, Source, megabytes, server_asset};
+use crate::release::{EULA, Release, Source, megabytes, server_asset};
 use crate::server::Server;
 use eframe::egui::{self, Align, Layout, ProgressBar, RichText, ScrollArea, Spinner, Ui, ViewportCommand, vec2};
 use main_view::MainView;
@@ -312,6 +312,12 @@ fn ask(ui: &mut Ui, folder: &Folder, question: &Next) -> Option<bool> {
             {
                 ui.label(format!("   •  {line}"));
             }
+            ui.label("   •  Minecraft's own files, straight from Mojang (64 MB to download)");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                dim(ui, "Mojang's EULA applies to them:");
+                ui.hyperlink(EULA);
+            });
             ui.add_space(6.0);
             dim(ui, "Everything goes into this folder:");
             ui.add(egui::Label::new(RichText::new(folder.path.display().to_string()).monospace()).wrap());
@@ -371,6 +377,7 @@ fn progress(ui: &mut Ui, job: &Job) {
     let steps = [
         (Step::Download, "Download the server"),
         (Step::Verify, "Check the download"),
+        (Step::Files, "Download Minecraft's own files from Mojang"),
         (Step::Place, "Put the server in place"),
         (Step::Settings, "Get the plugins folder and the settings ready"),
         (Step::Launcher, "Update the launcher"),
@@ -401,10 +408,10 @@ fn progress(ui: &mut Ui, job: &Job) {
         });
     }
     ui.add_space(10.0);
-    if matches!(job.step, Step::Download | Step::Launcher) {
+    if matches!(job.step, Step::Download | Step::Files | Step::Launcher) {
         ui.add(ProgressBar::new(job.part).fill(p.go).show_percentage());
         ui.add_space(10.0);
-        if job.step == Step::Download && ui.button("Cancel").clicked() {
+        if job.step != Step::Launcher && ui.button("Cancel").clicked() {
             job.cancel.store(true, Ordering::Relaxed);
         }
     }

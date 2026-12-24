@@ -160,6 +160,7 @@ fn warm() {
 impl Server {
     /// Binds the port and prepares the world.
     pub fn start(mut config: Config) -> anyhow::Result<Server> {
+        gourd_data::ready()?;
         let level = crate::level::open(&mut config)?;
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let bind = |address: &str| runtime.block_on(tokio::net::TcpListener::bind(address));

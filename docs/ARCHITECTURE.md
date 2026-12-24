@@ -2,12 +2,30 @@
 
 | Crate | What it does |
 |---|---|
-| `gourd-data` | Blocks, states, items, entities, registries, tags. Typed constants in `generated.rs`, tables parsed from `data/*.json` |
+| `gourd-data` | Blocks, states, items, entities, registries, tags. Typed constants in `generated.rs`, tables in `tables/`, and the rest from Mojang's files, see below |
 | `gourd-protocol` | Packet reader/builder, NBT, text, framing, item stacks |
 | `gourd-world` | Chunks, `Generator` and `Storage` traits |
 | `gourd-server` | The game, binary `gourd` |
 | `gourd-plugin` | What plugins are written with; compiled to wasm. `gourd-plugin-macros` has its macros, `gourd-plugin-types` the messages between plugin and server |
 | `gourd-bot` | Headless client and `TestServer` for integration tests |
+
+## Minecraft's data
+
+`gourd-data` has two sources:
+
+- **Mojang's files** are never committed or released. `download.rs` gets the official server jar (its SHA-1 is pinned), `prepare.rs` makes from it what the server needs, `store.rs` keeps the result in one packed file of about 0.6 MB. The jar only passes through memory. The name of the file changes with `prepare.rs`, so after any change to it everybody prepares again.
+- **`tables/`** and `generated.rs` hold what is in no file of the jar and shows only when Mojang's code runs. `tools/extract/extract.sh 26.4.1 <work folder>` regenerates them. It needs Java and Python, which nobody else does.
+
+| Table | What it has | Where it comes from |
+|---|---|---|
+| `blocks.json` | ids, properties, shapes, light, hardness of all block states | `Extract.java` asks every block |
+| `block_extra.json`, `map_colors.json` | sound set, fire odds, door sounds, block entity; colours on maps | `ExtractBlocks.java` |
+| `entities.json`, `instruments.json` | sizes, tracking, attributes, metadata fields; note block sounds | `Extract.java` |
+| `items.json` | default components | report of Mojang's data generator |
+| `registries.json` | names of the built-in registries in the order of their ids | report of the data generator |
+| `climate.json` | which climate belongs to which biome | report of the data generator |
+
+The program `gourd` keeps the prepared file in `minecraft-data/` next to `gourd.toml`. Everything else, such as tests, the load tool and plugin projects that start a server, shares one in the cache folder of the user (`~/.cache/gourd/minecraft`, `~/Library/Caches/gourd/minecraft` or `%LOCALAPPDATA%\gourd\minecraft`), and downloads it once. `GOURD_DATA_DIR` names another folder for both. A lock makes programs that start at the same time wait for each other. `Server::start` fails with a message if the files can't be had; code that uses the tables without a server can call `gourd_data::ready()` first, otherwise the program ends with that message.
 
 ## Threads
 

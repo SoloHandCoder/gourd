@@ -13,6 +13,8 @@ pub const REPOSITORY: &str = "SoloHandCoder/gourd";
 pub const BASE_VARIABLE: &str = "GOURD_RELEASES_URL";
 pub const CHECKSUMS: &str = "SHA256SUMS";
 const MAX_DOWNLOAD: u64 = 300 << 20;
+/// Applies to what the server downloads from Mojang.
+pub const EULA: &str = "https://aka.ms/MinecraftEULA";
 /// Release notes longer than this are only linked.
 const SHORT_NOTES: usize = 1200;
 

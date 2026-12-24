@@ -20,7 +20,8 @@ rand = "0.9"
 rayon = "1"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# exact numbers: the world generator has to calculate with the same as the official one
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "io-util", "sync", "time", "macros", "io-std", "signal"] }
 toml = "0.9"
 tracing = "0.1"

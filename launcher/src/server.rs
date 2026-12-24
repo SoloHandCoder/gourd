@@ -289,6 +289,8 @@ fn explain(error: &str, code: Option<i32>, port: u16) -> String {
         format!("The address in {FILE} doesn't belong to this computer. Use 0.0.0.0:{port} if you aren't sure.")
     } else if error.contains("invalid port value") || error.contains("invalid socket address") || error.contains("lookup address") {
         format!("The address in {FILE} can't be used. It looks like this: 0.0.0.0:25565")
+    } else if error.starts_with("Minecraft's own files") {
+        error.into()
     } else if error.contains("the world is open in another") {
         "The world is already open in another server or game. Close that one first.".into()
     } else if error.contains("TOML parse error") {

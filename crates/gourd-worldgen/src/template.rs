@@ -11,7 +11,6 @@ use gourd_protocol::{ItemStack, Nbt};
 use gourd_world::BlockPos;
 use gourd_world::chunk::BlockEntity;
 use serde_json::Value;
-use std::io::Read;
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// Where structures are built.
@@ -274,9 +273,7 @@ struct Library {
 }
 
 static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
-    let mut b = vec![];
-    flate2::read::GzDecoder::new(&include_bytes!("../../../data/structures.nbt.gz")[..]).read_to_end(&mut b).expect("structures.nbt.gz");
-    let root = Nbt::read_file(&b).expect("structures.nbt.gz");
+    let root = Nbt::read_file(&gourd_data::prepared("structures")).expect("structures");
     let states = root.get("states").map_or(&[][..], |s| s.as_list());
     let states = states.iter().map(|s| s.as_str().and_then(gourd_data::parse_state).unwrap_or(state::AIR)).collect();
     let raw = match root {

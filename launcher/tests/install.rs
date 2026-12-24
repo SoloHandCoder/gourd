@@ -1,13 +1,13 @@
 //! Installing and updating from a release server on this computer.
 mod common;
 use common::{Releases, fake, folder, listing};
-use gourd_launcher::install::{Folder, Installed, Next, install_server, update_launcher};
+use gourd_launcher::install::{Folder, Installed, Next, Step, install_server, update_launcher};
 use gourd_launcher::release::{Release, Source, launcher_asset, server_asset};
 use semver::Version;
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn install(folder: &Folder, source: &Source, release: &Release) -> Result<(), String> {
     install_server(folder, source, release, &AtomicBool::new(false), &|_, _| {}).map_err(|e| gourd_launcher::plain(&e))
@@ -36,7 +36,9 @@ fn fresh_install() {
     assert!(other_files.is_empty());
     install(&folder, &releases.source(), &release).unwrap();
     assert_eq!(folder.installed(), Installed::Yes(v("0.1.0")));
-    let mut expected = [folder.server(), folder.launcher.clone(), folder.path.join("gourd.toml"), folder.path.join("plugins")];
+    let data = folder.path.join("minecraft-data");
+    let mut expected = vec![folder.server(), folder.launcher.clone(), folder.path.join("gourd.toml"), folder.path.join("plugins")];
+    expected.extend([data.join("0.1.0.bin"), data.join("lock"), data]);
     expected.sort();
     assert_eq!(listing(&folder.path).into_iter().map(|(p, _)| p).collect::<Vec<_>>(), expected);
     // the same version again: nothing to do but to run it
@@ -62,6 +64,8 @@ fn installs_and_runs_in_the_terminal() {
     let (_dir, folder) = folder();
     let said = terminal(&folder, &releases.url, "y\nY\n");
     assert!(said.contains("Gourd 0.1.0 is installed") && said.contains("fake server 0.1.0 running"), "{said}");
+    assert!(said.contains("downloaded from Mojang. Mojang's EULA applies to them: https://aka.ms/MinecraftEULA"), "{said}");
+    assert!(said.contains("own files from Mojang ... 50 %") && said.contains("own files from Mojang ... done"), "{said}");
 }
 
 #[cfg(target_os = "linux")]
@@ -130,7 +134,8 @@ fn an_update_keeps_everything_of_the_user() {
     for (name, text) in own {
         assert_eq!(fs::read_to_string(folder.path.join(name)).unwrap(), text);
     }
-    assert_eq!(listing(&folder.path).len(), 8, "{:?}", listing(&folder.path));
+    // the data of the old server is left to the new one, which deletes it when it runs
+    assert_eq!(listing(&folder.path).len(), 12, "{:?}", listing(&folder.path));
 }
 
 #[test]
@@ -141,10 +146,13 @@ fn a_failed_update_puts_everything_back() {
     let source = releases.source();
     install(&folder, &source, &source.latest().unwrap()).unwrap();
     let before = listing(&folder.path);
-    // `picky` fails before it is put in place, `broken` after that, the third has another version than announced
-    for (server, says) in
-        [(fake("picky", "0.2.0"), "can't read your settings"), (fake("broken", "0.2.0"), "broken"), (fake("server", "0.1.5"), "different version")]
-    {
+    // `picky` fails before it is put in place, `offline` neither gets Mojang's files, `broken` fails after that, the last has another version than announced
+    for (server, says) in [
+        (fake("picky", "0.2.0"), "can't read your settings"),
+        (fake("offline", "0.2.0"), "can't be downloaded"),
+        (fake("broken", "0.2.0"), "broken"),
+        (fake("server", "0.1.5"), "different version"),
+    ] {
         releases.publish("0.2.0", &server, b"");
         let e = install(&folder, &source, &source.latest().unwrap()).unwrap_err();
         assert!(e.contains(says), "{e}");
@@ -209,10 +217,26 @@ fn a_server_that_starts_during_the_download_is_left_alone() {
 #[test]
 fn a_failed_first_install_leaves_nothing() {
     let releases = Releases::new();
-    releases.publish("0.1.0", &fake("broken", "0.1.0"), b"");
+    for (name, says) in [("broken", "broken"), ("offline", "can't be downloaded")] {
+        releases.publish("0.1.0", &fake(name, "0.1.0"), b"");
+        let (_dir, folder) = folder();
+        let before = listing(&folder.path);
+        let e = install(&folder, &releases.source(), &releases.source().latest().unwrap()).unwrap_err();
+        assert!(e.contains(says), "{e}");
+        assert_eq!(listing(&folder.path), before);
+    }
+}
+
+#[test]
+fn the_download_from_mojang_can_be_cancelled() {
+    let releases = Releases::new();
+    releases.publish("0.1.0", &fake("slow", "0.1.0"), b"");
     let (_dir, folder) = folder();
     let before = listing(&folder.path);
-    install(&folder, &releases.source(), &releases.source().latest().unwrap()).unwrap_err();
+    let cancel = AtomicBool::new(false);
+    let report = |step, part| cancel.store(step == Step::Files && part > 0.4, Ordering::Relaxed);
+    let e = install_server(&folder, &releases.source(), &releases.source().latest().unwrap(), &cancel, &report).unwrap_err();
+    assert!(e.to_string().contains("cancelled"), "{e}");
     assert_eq!(listing(&folder.path), before);
 }
 

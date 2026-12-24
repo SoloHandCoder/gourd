@@ -16,6 +16,8 @@ const LAUNCHER: &str = if cfg!(windows) { "gourd-launcher.exe" } else { "gourd-l
 const BACKUP: &str = if cfg!(windows) { "gourd-old.exe" } else { "gourd-old" };
 /// Downloads go here and it is deleted afterwards. It is next to the server so that files can be moved in one step.
 const WORK: &str = "gourd-download";
+/// The server keeps what it makes of Mojang's files here.
+const DATA: &str = "minecraft-data";
 const MAX_UNPACKED: u64 = 600 << 20;
 
 /// The folder that everything is installed into.
@@ -51,6 +53,8 @@ pub enum Next {
 pub enum Step {
     Download,
     Verify,
+    /// Minecraft's own files, which the server downloads from Mojang and prepares.
+    Files,
     Place,
     Settings,
     Launcher,
@@ -116,7 +120,7 @@ impl Folder {
     /// Files that have nothing to do with Gourd.
     fn other_files(&self) -> Vec<String> {
         let ours = |name: &str| {
-            let known = [SERVER, BACKUP, WORK, settings::FILE, "plugins", "world", "ops.json", "whitelist.json", "desktop.ini", "Thumbs.db"];
+            let known = [SERVER, BACKUP, WORK, DATA, settings::FILE, "plugins", "world", "ops.json", "whitelist.json", "desktop.ini", "Thumbs.db"];
             known.contains(&name) || name.starts_with('.') || name.starts_with("gourd-launcher") || name.starts_with("banned-")
         };
         let names = fs::read_dir(&self.path).into_iter().flatten().flatten();
@@ -237,14 +241,41 @@ pub fn install_server(folder: &Folder, source: &Source, release: &Release, cance
             .map_err(|e| anyhow!("Version {} can't read your settings in {}:\n{e}", release.version, settings::FILE))?;
     }
     report(Step::Verify, 1.0);
+    // before anything is replaced: the files of the old server stay next to the new ones, so it still works if this fails
+    let data = folder.path.join(DATA);
+    let names = || fs::read_dir(&data).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let before = names();
+    let clean = || {
+        names().iter().filter(|f| !before.contains(f)).for_each(|f| drop(fs::remove_file(f)));
+        if before.is_empty() {
+            let _ = fs::remove_dir(&data);
+        }
+    };
+    let line = |l: &str| {
+        if let Some(percent) = l.strip_suffix(" %").and_then(|p| p.parse::<f32>().ok()) {
+            report(Step::Files, percent.min(99.0) / 100.0);
+        }
+    };
+    report(Step::Files, 0.0);
+    process::follow(&new, &folder.path, &["setup"], cancel, &line).inspect_err(|_| clean())?;
+    report(Step::Files, 1.0);
+    let done = put_in_place(folder, &new, report);
+    if done.is_err() {
+        clean();
+    }
+    done
+}
 
+/// Replaces the server with one that has been tried out.
+fn put_in_place(folder: &Folder, new: &Path, report: Report) -> Result<()> {
+    let settings = folder.path.join(settings::FILE);
     let had_settings = settings.exists();
     let plugins = folder.path.join(Settings::load(&folder.path)?.plugin_dir);
     let had_plugins = plugins.exists();
     let (server, backup) = (folder.server(), folder.backup());
     // the download took a while, and another launcher may have started the server
     ensure!(!folder.is_running(), "The server was started in the meantime. Stop it first.");
-    let swap = Swap::new(&server, &backup, &new).context("The server can't be put in place.")?;
+    let swap = Swap::new(&server, &backup, new).context("The server can't be put in place.")?;
     report(Step::Place, 1.0);
     let finish = || {
         fs::create_dir_all(&plugins).context("The plugins folder can't be created.")?;
