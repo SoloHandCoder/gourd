@@ -32,9 +32,9 @@ Put the world folder next to the server and write its name after `world_dir` in 
 
 ## What is missing
 
-- Raids, patrols, donkey chests, and windows for chest and hopper minecarts and chest boats
-- Villagers claiming their job blocks, breeding, and changing prices by demand and reputation
-- 17 game rules (for example `raids` and `universal_anger`) and the commands `debug`, `jfr`, `perf`, `publish`, `unpublish` and `test`
+- Villagers don't sleep, harvest or ring bells, and don't call iron golems by gossip; raiders don't break doors or celebrate
+- The sulfur cube's special movement for each kind of block
+- The game rule `max_minecart_speed` (experimental in vanilla), and the commands `debug`, `jfr`, `perf`, `publish`, `unpublish` and `test`
 - Java plugins and mods (Bukkit, Paper, Fabric) don't run here
 
 100 players near their homes ran at full speed on 4 cores; players spread far apart cost more. [docs/SPEED.md](docs/SPEED.md) has the numbers and the tool to measure your own machine.
