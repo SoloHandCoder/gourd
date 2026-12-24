@@ -123,6 +123,17 @@ impl Timing {
     }
 }
 
+/// Makes tables that would otherwise hold up the tick in which the first player joins.
+fn warm() {
+    use std::sync::LazyLock as L;
+    L::force(&crate::net::REGISTRY_PACKETS);
+    L::force(&crate::progress::TREE);
+    L::force(&crate::crafting::JOIN_PACKET);
+    L::force(&crate::crafting::SHOWN_AS);
+    L::force(&crate::mobs::table::DEFS);
+    L::force(&crate::physics::SPECIAL);
+}
+
 impl Server {
     /// Binds the port and prepares the world.
     pub fn start(mut config: Config) -> anyhow::Result<Server> {
@@ -215,6 +226,7 @@ impl Server {
             server._runtime.spawn(crate::rcon::listen(listener, net.clone()));
         }
         server._runtime.spawn(crate::net::listen(listener, net));
+        std::thread::spawn(warm);
         tracing::info!("Gourd for Minecraft {} listening on {addr}", gourd_data::VERSION);
         Ok(server)
     }

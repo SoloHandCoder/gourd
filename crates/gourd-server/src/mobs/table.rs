@@ -554,7 +554,7 @@ fn define(t: &Entity) -> Def {
     d
 }
 
-static DEFS: LazyLock<Vec<Option<Def>>> =
+pub(crate) static DEFS: LazyLock<Vec<Option<Def>>> =
     LazyLock::new(|| entity_types().iter().map(|t| (t.supers.contains(&"LivingEntity") && t.name != "player").then(|| define(t))).collect());
 
 /// `None` for things that are not alive.

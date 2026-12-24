@@ -647,7 +647,7 @@ impl ClientInfo {
 }
 
 /// Registry contents and tags, identical for every client.
-static REGISTRY_PACKETS: LazyLock<Vec<Packet>> = LazyLock::new(|| {
+pub(crate) static REGISTRY_PACKETS: LazyLock<Vec<Packet>> = LazyLock::new(|| {
     let mut out: Vec<Packet> = gourd_data::synced_registries()
         .iter()
         .map(|r| {

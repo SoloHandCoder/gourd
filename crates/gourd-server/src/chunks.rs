@@ -322,6 +322,11 @@ impl Server {
                 w.encoded.remove(&pos);
                 w.stored_entities.remove(&pos);
             }
+            // chunks without portals are only remembered to spare the disk
+            if w.portals.len() > 100_000 {
+                let crate::world::World { portals, chunks, .. } = w;
+                portals.retain(|c, list| !list.is_empty() || chunks.contains_key(c));
+            }
         }
     }
     /// Takes the entities out of the world and puts them into their chunk.

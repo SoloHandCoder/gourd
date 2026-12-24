@@ -202,7 +202,7 @@ impl Gourd {
     fn start(o: &Options, dir: PathBuf, world: &str, mobs: bool) -> Result<(Self, Duration)> {
         std::fs::create_dir_all(&dir)?;
         let addr = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-        let world_dir = if world == "flat" || world == "normal" && !o.disk { "" } else { "world" };
+        let world_dir = if world != "kept" && !o.disk { "" } else { "world" };
         let world_type = if world == "flat" { "flat" } else { "normal" };
         let config = format!(
             "address = \"{addr}\"\nonline_mode = false\nworld_type = \"{world_type}\"\nworld_dir = \"{world_dir}\"\nplugin_dir = \"{}\"\nseed = \"{}\"\n\
@@ -671,7 +671,7 @@ fn main() -> Result<()> {
     );
     for n in names {
         if n == "roam" {
-            roam(&o, 8)?;
+            roam(&o, 24)?;
             continue;
         }
         let s = all.iter().find(|s| s.name == n).with_context(|| format!("no scenario {n}"))?;

@@ -144,7 +144,7 @@ static TRAITS: LazyLock<Vec<u8>> = LazyLock::new(|| {
 });
 
 /// Blocks that do something to those who touch them or notice it.
-static SPECIAL: LazyLock<Vec<bool>> = LazyLock::new(|| {
+pub(crate) static SPECIAL: LazyLock<Vec<bool>> = LazyLock::new(|| {
     use crate::redstone::signal::{Kind, facts};
     use gourd_data::block::*;
     (0..gourd_data::state_count() as State)
