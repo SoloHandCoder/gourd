@@ -39,6 +39,8 @@ Windows and macOS warn about every program whose author hasn't paid for a certif
 
 **Settings** are written to `gourd.toml`. Your comments and all other settings in there stay. The server reads them when it starts, so the launcher offers a restart.
 
+**Stats** shows how much of your computer the server uses: processor (CPU) and memory (RAM), now and over the last five minutes, and how long it has been online. 100 % is the whole processor with all its cores, like in the Windows task manager. Point at a graph to see the value at that time.
+
 **Friends** in the same network use the second address in the launcher. For friends elsewhere, your router has to forward port 25565 (TCP) to your computer; they join with your public address.
 
 ### Without a window

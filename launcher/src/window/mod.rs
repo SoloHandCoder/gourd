@@ -1,5 +1,6 @@
 //! The launcher as a window.
 mod main_view;
+mod stats;
 mod style;
 
 use crate::install::{Folder, Installed, Next, Step, install_server, update_launcher};

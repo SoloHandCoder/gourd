@@ -78,6 +78,11 @@ impl Server {
         self.child.is_some()
     }
 
+    /// The number of the running process.
+    pub fn process(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     fn set(&mut self, state: State) {
         self.state = state;
         self.since = Instant::now();
