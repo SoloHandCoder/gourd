@@ -1,6 +1,6 @@
 //! What mobs do to others, carried out after all of them decided.
 use super::table::{Shot, Target, def};
-use super::{Look, drop_xp, fangs, looks, spawn_mob, spawn_with, village};
+use super::{Look, drop_xp, fangs, looks, raid, spawn_mob, spawn_with, village};
 use crate::contain::Culprit;
 use crate::entity::{EntityId, Kind, Vec3, distance};
 use crate::physics;
@@ -493,6 +493,8 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
         }
         worn.push(item);
     }
+    let killer = cause.attacker.and_then(|a| s.players.get(&a)).map(|p| p.profile.uuid);
+    raid::died(s, id, killer);
     super::dismount(s, id);
     for p in s.body(id).map_or(vec![], |b| b.passengers.clone()) {
         super::dismount(s, p);
@@ -536,6 +538,7 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
     if baby && !small {
         return;
     }
+    let captain = s.body(id).is_some_and(raid::is_captain);
     let tool = cause.attacker.and_then(|a| s.body(a)).map(|a| a.equipment[0].clone());
     let killer = cause.attacker.and_then(|a| s.body(a)).map(|a| a.kind);
     let ctx = crate::loot::Context {
@@ -546,6 +549,7 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
         killer,
         size,
         baby,
+        captain,
         ..Default::default()
     };
     let mut loot = if s.rules.mob_drops { crate::loot::roll(gourd_data::entity_type(kind).loot, ctx) } else { vec![] };

@@ -60,6 +60,8 @@ pub struct Context<'a> {
     pub killer: Option<u16>,
     pub size: i32,
     pub baby: bool,
+    /// It led a patrol or a wave of a raid.
+    pub captain: bool,
     /// Data of the broken block.
     pub data: Option<&'a gourd_world::BlockEntity>,
     /// Where it happens, if data packs may ask about that.
@@ -320,6 +322,7 @@ fn entity_matches(p: &Value, this: bool, ctx: &Context) -> bool {
             let e = &v["mainhand"]["predicates"]["minecraft:enchantments"];
             ctx.tool.is_some_and(|t| e.as_array().into_iter().flatten().all(|e| has_enchantment(t, e)))
         }
+        "type_specific/raider" => this && v["is_captain"].as_bool().is_none_or(|w| w == ctx.captain),
         "type_specific/cube_mob" => {
             let n = |k: &str, d| v["size"][k].as_i64().unwrap_or(d);
             (n("min", 0)..=n("max", 255)).contains(&(ctx.size as i64))

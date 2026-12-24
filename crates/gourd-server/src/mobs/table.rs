@@ -39,6 +39,8 @@ pub enum Goal {
     Work(f64),
     /// And don't stray too far from their village; at night they stay close to their bed.
     Home(f64),
+    /// Pillagers march across the land.
+    Patrol(f64),
     Tempt(f64),
     FollowParent(f64),
     /// Pets: speed, distance to start and to stop.
@@ -465,7 +467,7 @@ fn define(t: &Entity) -> Def {
             d.goals = vec![Shoot { shot: Shot::Potion, speed: 1.0, every: 60, range: 10.0 }, Wander(1.0, 120)];
         }
         "pillager" => {
-            d.goals = vec![Shoot { shot: Shot::Crossbow, speed: 1.0, every: 45, range: 12.0 }, Wander(0.6, 120)];
+            d.goals = vec![Shoot { shot: Shot::Crossbow, speed: 1.0, every: 45, range: 12.0 }, Patrol(0.6), Wander(0.6, 120)];
             d.targets = vec![Revenge(true), Players, Any(ZOMBIE_PREY)];
         }
         "illusioner" => {
@@ -473,7 +475,7 @@ fn define(t: &Entity) -> Def {
             d.targets = vec![Revenge(true), Players, Any(ZOMBIE_PREY)];
         }
         "vindicator" => {
-            d.goals = vec![Melee(1.0), Wander(0.6, 120)];
+            d.goals = vec![Melee(1.0), Patrol(0.6), Wander(0.6, 120)];
             d.targets = vec![Revenge(true), Players, Any(ZOMBIE_PREY)];
         }
         "ravager" => {

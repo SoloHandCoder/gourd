@@ -1,5 +1,5 @@
 //! Life of villagers besides selling: work stations, beds, restocking, opinions about players, food and children.
-use super::ai::center;
+use super::ai::center as floor;
 use super::path::{Space, View};
 use super::{acts, trade};
 use crate::entity::{Body, EntityId, Kind, Vec3, distance};
@@ -222,7 +222,7 @@ pub fn beside(v: &View, from: Vec3, (x, y, z): BlockPos) -> Option<BlockPos> {
         let free = |p| matches!(v.space(p), Space::Open | Space::Low);
         free(*p) && free((p.0, p.1 + 1, p.2)) && matches!(v.space((p.0, p.1 - 1, p.2)), Space::Solid | Space::Low)
     };
-    sides.filter(stands).min_by(|a, b| distance(center(*a), from).total_cmp(&distance(center(*b), from)))
+    sides.filter(stands).min_by(|a, b| distance(floor(*a), from).total_cmp(&distance(floor(*b), from)))
 }
 
 /// Everything around that no villager has claimed, nearest first.
@@ -238,7 +238,7 @@ fn vacant(s: &Server, dim: Dim, at: BlockPos, fits: impl Fn(gourd_data::State) -
     if !found.is_empty() {
         let taken: Vec<BlockPos> = villagers(s, dim).filter_map(|(_, v)| claim(&v.life)).collect();
         found.retain(|p| !taken.contains(p));
-        let far = |p: &BlockPos| distance(center(*p), center(at));
+        let far = |p: &BlockPos| distance(floor(*p), floor(at));
         found.sort_by(|a, b| far(a).total_cmp(&far(b)));
     }
     found
@@ -548,4 +548,25 @@ impl trade::Villager {
         self.restocked = now;
         self.life.restocks += 1;
     }
+}
+
+/// Work stations and beds that somebody uses.
+fn places(s: &Server, dim: Dim) -> impl Iterator<Item = BlockPos> {
+    villagers(s, dim).flat_map(|(_, v)| [v.life.job.filter(|_| v.life.settled), v.life.bed]).flatten()
+}
+/// Is this at most so many chunk sections away from a village?
+pub fn near(s: &Server, dim: Dim, (x, y, z): BlockPos, sections: i32) -> bool {
+    let off = |a: i32, b: i32| ((a >> 4) - (b >> 4)).abs();
+    places(s, dim).any(|p| off(p.0, x).max(off(p.1, y)).max(off(p.2, z)) <= sections)
+}
+/// Middle of what villagers use within 64 blocks.
+pub fn center(s: &Server, dim: Dim, at: BlockPos) -> Option<BlockPos> {
+    let all: Vec<BlockPos> = places(s, dim).filter(|p| distance(middle(*p), middle(at)) <= 64.0).collect();
+    let n = all.len() as i64;
+    let mean = |f: fn(&BlockPos) -> i32| (all.iter().map(|p| f(p) as i64).sum::<i64>()).div_euclid(n) as i32;
+    (n > 0).then(|| (mean(|p| p.0), mean(|p| p.1), mean(|p| p.2)))
+}
+/// Where villagers are.
+pub fn people(s: &Server, dim: Dim, at: Vec3, r: f64) -> Vec<Vec3> {
+    villagers(s, dim).map(|(b, _)| b.pos).filter(|p| distance(*p, at) < r).collect()
 }

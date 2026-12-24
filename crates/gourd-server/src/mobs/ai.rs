@@ -119,6 +119,8 @@ impl Brain<'_> {
             || self.m.name.is_some()
             || self.m.tame
             || self.b.vehicle.is_some()
+            || super::raid::in_raid(self.b)
+            || self.b.kind == e::WANDERING_TRADER
             || !self.b.passengers.is_empty()
         {
             return false;
@@ -396,6 +398,9 @@ impl Brain<'_> {
                 let far = distance(center(h), pos);
                 far > if self.s.night { 3.0 } else { 16.0 } || running && far > 6.0
             }),
+            Goal::Patrol(_) => {
+                target.is_none() && self.b.nbt.i64("Patrolling") == Some(1) && (self.captain().is_some() || super::raid::is_captain(self.b))
+            }
             Goal::Tempt(_) => self.m.ai.panic == 0 && self.tempter().is_some(),
             Goal::FollowParent(_) => self.m.age < 0 && self.parent().is_some_and(|d| d > if running { 3.0 } else { 5.0 }),
             Goal::FollowOwner(_, start, stop) => {
@@ -417,6 +422,10 @@ impl Brain<'_> {
             Goal::Swim(_) => wet,
             Goal::Flutter(_) | Goal::Drift | Goal::Hop | Goal::Swoop => true,
         }
+    }
+    /// Where the leader of the patrol is.
+    fn captain(&self) -> Option<Vec3> {
+        self.s.nearest(self.b.pos, 32.0, |s| s.captain && s.id != self.b.id).map(|s| s.pos)
     }
     fn home(&self) -> Option<BlockPos> {
         let life = &self.m.villager.as_ref()?.life;
@@ -556,6 +565,32 @@ impl Brain<'_> {
                 let Some(h) = self.home() else { return };
                 let spot = super::village::beside(&View::new(self.w), pos, h).unwrap_or(h);
                 self.walk_to(center(spot), speed);
+            }
+            Goal::Patrol(speed) => {
+                if let Some(to) = self.captain().filter(|_| !super::raid::is_captain(self.b)) {
+                    if distance(to, pos) > 5.0 {
+                        self.walk_to(to, speed);
+                    }
+                    return;
+                }
+                let to = match self.b.nbt.get("patrol_target") {
+                    Some(gourd_protocol::Nbt::IntArray(p)) if p.len() == 3 => [p[0] as f64, pos[1], p[2] as f64],
+                    _ => pos,
+                };
+                if distance(to, pos) < 10.0 {
+                    let next = [0, 1, 2].map(|i| pos[i] as i32 + if i == 1 { 0 } else { random_range(-500..500) });
+                    self.b.nbt.set("patrol_target", gourd_protocol::Nbt::IntArray(next.to_vec()));
+                } else if self.idle_nav() {
+                    // a piece of the way
+                    let d = distance(to, pos);
+                    let next = [0, 2].map(|i| (pos[i] + (to[i] - pos[i]) * 10.0 / d).floor() as i32);
+                    let y = self.w.chunk_at((next[0], 0, next[1])).map(|c| c.surface(next[0], next[1]));
+                    self.set_course(y.map(|y| (next[0], y, next[1])));
+                    if self.idle_nav() && t % 200 == 199 {
+                        self.go_random(8, 4, None);
+                    }
+                }
+                self.follow_path(speed);
             }
             Goal::Tempt(speed) => {
                 let Some((id, to)) = self.tempter().map(|p| (p.id, p.pos)) else { return };

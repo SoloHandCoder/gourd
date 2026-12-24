@@ -10,6 +10,7 @@ mod interact;
 mod looks;
 mod motion;
 pub mod path;
+pub mod raid;
 pub(crate) mod save;
 mod senses;
 mod spawning;
@@ -231,6 +232,7 @@ pub fn tick(s: &mut Server) {
     s.profile.mark("mob acts");
     vehicle::tick(s);
     village::tick(s);
+    raid::tick(s);
     fangs::tick(s);
     s.profile.mark("vehicles");
     spawning::tick(s);

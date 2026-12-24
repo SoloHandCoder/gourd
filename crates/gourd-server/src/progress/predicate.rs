@@ -348,6 +348,10 @@ fn entity(v: &Value, who: Who, at: &Scene) -> bool {
         }),
         "type_specific/lightning" => entries(v).all(|(k, v)| k == "blocks_set_on_fire" && within(v, at.f.number as f64)),
         "type_specific/fishing_hook" => entries(v).all(|(k, v)| k == "in_open_water" && v.as_bool() == Some(at.f.number != 0)),
+        "type_specific/raider" => {
+            let bit = |k: &str, has: bool| v[k].as_bool().is_none_or(|w| w == has);
+            bit("has_raid", crate::mobs::raid::in_raid(b)) && bit("is_captain", crate::mobs::raid::is_captain(b))
+        }
         "type_specific/cube_mob" => mob.is_some_and(|m| within(&v["size"], m.look.size as f64)),
         "type_specific/sheep" => mob.is_some_and(|m| v["sheared"].as_bool().is_none_or(|w| w == m.look.sheared)),
         "type_specific/player" => player.is_some_and(|p| {

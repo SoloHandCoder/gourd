@@ -66,6 +66,7 @@ pub struct Server {
     /// Drawn maps, see `maps.rs`.
     pub maps: crate::maps::Maps,
     pub plugins: crate::plugins::Plugins,
+    pub raids: crate::mobs::raid::Raids,
     pub sequences: crate::sequences::Sequences,
     pub portals: crate::portals::Portals,
     pub net: Arc<NetShared>,
@@ -218,6 +219,7 @@ impl Server {
             rules,
             scoreboard: Default::default(),
             bossbars: Default::default(),
+            raids: Default::default(),
             functions: Default::default(),
             block_output: Default::default(),
             parsed: Default::default(),

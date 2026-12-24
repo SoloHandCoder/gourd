@@ -215,6 +215,7 @@ impl Server {
         let read = |r: Result<Option<Nbt>>| r.inspect_err(|e| tracing::error!("could not read saved data: {e:#}")).ok().flatten();
         self.scoreboard = crate::scoreboard::Scoreboard::load(read(read_data(&*storage, "scoreboard")));
         self.bossbars = crate::bossbar::BossBars::load(read(read_data(&*storage, "custom_boss_events")));
+        self.raids = crate::mobs::raid::Raids::load(&*storage);
         self.sequences = crate::sequences::Sequences::load(read(read_data(&*storage, "random_sequences")));
         if let Some(own) = read(read_data(&*storage, "world_clocks")).as_ref().and_then(|c| c.get("minecraft:overworld")) {
             let c = &mut self.clock;
@@ -237,6 +238,7 @@ impl Server {
         write_data(storage, "scoreboard", self.scoreboard.save())?;
         write_data(storage, "custom_boss_events", self.bossbars.save())?;
         write_data(storage, "scheduled_events", self.functions.save_events())?;
+        self.raids.save(storage, self.tick)?;
         write_data(storage, "random_sequences", self.sequences.save())?;
         self.storages.save()?;
         for w in &self.worlds {

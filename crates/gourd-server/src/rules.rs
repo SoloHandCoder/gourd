@@ -80,6 +80,7 @@ rules! {
     players_sleeping_percentage: i32 = 100,
     projectiles_can_break_blocks: bool = true,
     pvp: bool = true,
+    raids: bool = true,
     /// Random ticks per chunk section and tick.
     random_tick_speed: i32 = 3,
     respawn_radius: i32 = 10,
@@ -90,7 +91,9 @@ rules! {
     show_death_messages: bool = true,
     spawn_mobs: bool = true,
     spawn_monsters: bool = true,
+    spawn_patrols: bool = true,
     spawn_phantoms: bool = true,
+    spawn_wandering_traders: bool = true,
     spawn_wardens: bool = true,
     spawner_blocks_work: bool = true,
     spread_vines: bool = true,

@@ -32,6 +32,8 @@ pub struct Snap {
     /// Wears a carved pumpkin.
     pub masked: bool,
     pub riding: bool,
+    /// Leads a patrol.
+    pub captain: bool,
 }
 impl Snap {
     pub fn of(b: &Body) -> Self {
@@ -52,6 +54,7 @@ impl Snap {
             held: [b.equipment[0].id, b.equipment[1].id],
             masked: false,
             riding: b.vehicle.is_some(),
+            captain: !b.equipment[5].is_empty() && super::raid::is_captain(b),
         }
     }
     pub fn eyes(&self) -> Vec3 {
