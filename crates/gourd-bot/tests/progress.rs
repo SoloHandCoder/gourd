@@ -1,11 +1,14 @@
 //! Advancements, statistics and maps. The tests tick the server themselves and see what a client gets.
 use gourd_bot::{Bot, TestServer};
 use gourd_data::packet::{play_c2s as c2s, play_s2c as s2c};
-use gourd_data::{block, component, item};
+use gourd_data::{block, component, damage_type, entity as e, item};
 use gourd_protocol::{ItemStack, Nbt, Packet, Reader};
-use gourd_server::{Config, Server};
+use gourd_server::mobs;
 use gourd_server::progress::{Kind, Stat, TREE};
+use gourd_server::survival::{self, Cause};
+use gourd_server::{Config, Server};
 use gourd_world::Dim;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -76,6 +79,9 @@ impl Rig {
     }
     fn stat(&self, kind: Kind, value: u16) -> i32 {
         self.s.players[&self.bot.entity_id].progress.stats.get(Stat::new(kind, value))
+    }
+    fn count(&self, name: &str) -> i32 {
+        self.s.players[&self.bot.entity_id].progress.stats.get(Stat::custom(name))
     }
     fn done(&self, name: &str) -> bool {
         self.s.players[&self.bot.entity_id].progress.is_done(TREE.find(name).unwrap())
@@ -187,7 +193,9 @@ fn the_command() {
     assert!(run("advancement grant Ann only story/iron_tools").0.contains("already have it"));
     assert!(run("advancement grant Ann until story/iron_tools").0.starts_with("Granted 5 advancements to Ann"));
     assert!(run("advancement revoke Ann from story/upgrade_tools").0.starts_with("Revoked "));
-    assert!(run("advancement grant Ann only minecraft:adventure/adventuring_time minecraft:desert").0.starts_with("Granted criterion 'minecraft:desert'"));
+    assert!(
+        run("advancement grant Ann only minecraft:adventure/adventuring_time minecraft:desert").0.starts_with("Granted criterion 'minecraft:desert'")
+    );
     assert!(run("advancement grant Ann only story/root nonsense").0.contains("does not contain the criterion 'nonsense'"));
     assert!(run("advancement grant Ann only story/nonsense").0.contains("Unknown advancement"));
     assert!(run("give @a[advancements={story/mine_stone=true,adventure/adventuring_time={minecraft:desert=true}}] stone").0.starts_with("Gave 1"));
@@ -207,6 +215,7 @@ fn statistics() {
     r.s.set_block(W, (x, y, z), gourd_data::state::SAND);
     r.settle();
     r.bot.dig(0, (x, y, z), 1);
+    r.settle();
     (0..40).for_each(|_| r.s.tick());
     r.bot.dig(3, (x, y, z), 1);
     (0..20).for_each(|_| r.s.tick());
@@ -215,10 +224,8 @@ fn statistics() {
     // drop it: thrown out once, counted by the item and as an event
     r.bot.dig(5, (0, 0, 0), 0);
     r.settle();
-    let custom = |n: &str| Stat::custom(n);
-    let get = |r: &Rig, s| r.s.players[&r.bot.entity_id].progress.stats.get(s);
-    assert_eq!((r.stat(Kind::Dropped, item::DIAMOND_SHOVEL), get(&r, custom("drop"))), (1, 1));
-    assert!(get(&r, custom("play_time")) > 60);
+    assert_eq!((r.stat(Kind::Dropped, item::DIAMOND_SHOVEL), r.count("drop")), (1, 1));
+    assert!(r.count("play_time") > 60);
     r.settle();
     r.bot.send(Packet::new(c2s::CLIENT_COMMAND).varint(1));
     let got = r.settle();
@@ -323,9 +330,82 @@ fn banners_on_maps() {
     r.settle();
     let marks = |r: &mut Rig| {
         r.bot.click_block((1, -60, 1), 1);
+        let mut got = r.settle();
+        // markers are sent every few ticks only
         (0..6).for_each(|_| r.s.tick());
-        let got = r.settle();
+        got.extend(r.settle());
         got.iter().filter(|p| p.0 == s2c::MAP_ITEM_DATA).filter_map(|p| map_packet(&p.1).3).next_back()
     };
     assert_eq!((marks(&mut r), marks(&mut r)), (Some(2), Some(1)));
+}
+
+#[test]
+fn deeds_among_mobs() {
+    let mut r = Rig::survival();
+    let me = r.bot.entity_id;
+    let at = r.s.players[&me].body.pos;
+    let spawn = |r: &mut Rig, kind: u16, x: f64| {
+        mobs::spawn_with(&mut r.s, W, [at[0] + x, at[1], at[2]], kind, |_, m| (m.age, m.small, m.persistent) = (0, false, true)).unwrap()
+    };
+    let zombie = spawn(&mut r, e::ZOMBIE, 2.0);
+    survival::hurt(&mut r.s, zombie, 1000.0, Cause::by(damage_type::PLAYER_ATTACK, me));
+    assert!(r.done("adventure/kill_a_mob") && r.done("adventure/root") && !r.done("adventure/kill_all_mobs"));
+    assert_eq!((r.stat(Kind::Killed, e::ZOMBIE), r.count("mob_kills"), r.count("damage_dealt")), (1, 1, 200));
+
+    let cows = [spawn(&mut r, e::COW, 1.0), spawn(&mut r, e::COW, 1.5)];
+    r.hold(ItemStack::new(item::WHEAT, 2));
+    cows.iter().for_each(|c| r.s.interact_entity(me, *c, 0));
+    for _ in 0..400 {
+        if !r.done("husbandry/breed_an_animal") {
+            r.s.tick();
+        }
+    }
+    assert!(r.done("husbandry/breed_an_animal") && !r.done("husbandry/bred_all_animals"));
+    assert_eq!(r.count("animals_bred"), 1);
+
+    let wolf = spawn(&mut r, e::WOLF, 1.0);
+    for _ in 0..200 {
+        r.hold(ItemStack::new(item::BONE, 1));
+        r.s.interact_entity(me, wolf, 0);
+        if r.done("husbandry/tame_an_animal") {
+            break;
+        }
+    }
+    assert!(r.done("husbandry/tame_an_animal"));
+
+    // dying resets some clocks, and says by whom
+    let zombie = spawn(&mut r, e::ZOMBIE, 2.0);
+    survival::hurt(&mut r.s, me, 1000.0, Cause::by(damage_type::MOB_ATTACK, zombie));
+    assert_eq!((r.stat(Kind::KilledBy, e::ZOMBIE), r.count("deaths"), r.count("time_since_death")), (1, 1, 0));
+}
+
+/// Maps of real land: water, hills and explorer maps to structures.
+#[test]
+fn a_map_of_real_land() {
+    let mut c = TestServer::config();
+    c.gamemode = "survival".into();
+    c.world_type = "normal".into();
+    c.seed = "1".into();
+    let mut r = Rig::new(c);
+    r.hold(ItemStack::new(item::MAP, 1));
+    r.settle();
+    r.bot.use_item();
+    r.settle();
+    let kinds = |r: &Rig| r.s.maps.picture(0).unwrap().iter().map(|c| c / 4).collect::<HashSet<u8>>();
+    // the land is still being made
+    for _ in 0..500 {
+        if kinds(&r).len() > 3 {
+            break;
+        }
+        r.settle();
+    }
+    let kinds = kinds(&r);
+    let map = r.s.maps.picture(0).unwrap();
+    assert!(kinds.len() > 3, "{kinds:?}");
+    let shades: HashSet<u8> = map.iter().filter(|c| **c / 4 == 1).map(|c| c % 4).collect();
+    assert!(shades.len() > 1, "hills have light and shadow: {shades:?}");
+    let mut paper = ItemStack::new(item::FILLED_MAP, 1);
+    gourd_server::maps::explorer_map(&mut r.s, &mut paper, W, (1000, 0, 1000), 2, "minecraft:mansion");
+    assert_eq!(paper.varint_component(component::MAP_ID), Some(1));
+    assert!(r.s.maps.picture(1).unwrap().iter().any(|c| *c != 0), "coasts are sketched");
 }

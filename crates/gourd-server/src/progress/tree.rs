@@ -242,7 +242,6 @@ impl Advancement {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

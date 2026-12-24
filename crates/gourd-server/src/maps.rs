@@ -29,7 +29,7 @@ const SCALE: i32 = 1;
 const PLAN: &str = "gourd:exploration_map";
 
 /// All maps in use, by id.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Maps {
     /// `None` for ids without a map.
     list: HashMap<i32, Option<Map>>,
@@ -88,13 +88,15 @@ struct Viewer {
     wait: u32,
     /// Picks the columns to draw next.
     step: i32,
+    /// The column to go on with where time ran out.
+    rest: Option<i32>,
     /// Forgotten after this tick.
     until: u64,
     carries: bool,
 }
 impl Viewer {
     fn new() -> Self {
-        Self { changed: Some([0, 0, 127, 127]), marks_changed: true, wait: 0, step: 0, until: 0, carries: false }
+        Self { changed: Some([0, 0, 127, 127]), marks_changed: true, wait: 0, step: 0, rest: None, until: 0, carries: false }
     }
 }
 
@@ -249,7 +251,9 @@ impl Map {
     }
     /// Markers that come with the item, such as the target of an explorer map.
     fn mark_targets(&mut self, item: &ItemStack, time: u64) {
-        let Some(Nbt::Compound(list)) = item.component(component::MAP_DECORATIONS).and_then(|_| item.data(component::MAP_DECORATIONS)) else { return };
+        let Some(Nbt::Compound(list)) = item.component(component::MAP_DECORATIONS).and_then(|_| item.data(component::MAP_DECORATIONS)) else {
+            return;
+        };
         for (key, d) in list {
             if self.marks.iter().all(|m| m.0 != key) {
                 let n = |k| d.f64(k).unwrap_or(0.0);
@@ -293,13 +297,15 @@ impl Map {
         true
     }
     /// Draws some of the land around a player: every sixteenth column, and further to the east as long as something changes.
-    fn draw(&mut self, w: &crate::world::World, x: f64, z: f64, step: i32, until: Instant) {
+    /// Returns the column to go on with if there was no time for all.
+    fn draw(&mut self, w: &crate::world::World, x: f64, z: f64, step: i32, rest: Option<i32>, until: Instant) -> Option<i32> {
         let s = 1 << self.scale;
         let middle = |v: f64, m: i32| (v - m as f64).floor() as i32 / s + 64;
         let (px, py) = (middle(x, self.x), middle(z, self.z));
         let radius = 128 / s / if self.dim == Dim::Nether { 2 } else { 1 };
-        let mut changed = false;
-        for x in (px - radius + 1).max(0)..(px + radius).min(SIZE) {
+        let mut changed = rest.is_some();
+        let first = (px - radius + 1).max(0);
+        for x in rest.unwrap_or(first).max(first)..(px + radius).min(SIZE) {
             if x & 15 != step & 15 && !changed {
                 continue;
             }
@@ -316,9 +322,10 @@ impl Map {
                 before = land.height;
             }
             if Instant::now() > until {
-                return;
+                return Some(x + 1);
             }
         }
+        None
     }
     /// Forgets banners that are gone from the loaded world.
     fn check_banners(&mut self, w: &crate::world::World) {
@@ -367,6 +374,10 @@ fn banner_at(w: &crate::world::World, pos: BlockPos) -> Option<Banner> {
 }
 
 impl Maps {
+    /// The pixels of a map that is in use, by row: colours of the map palette times four, plus the brightness.
+    pub fn picture(&self, id: i32) -> Option<&[u8]> {
+        self.list.get(&id)?.as_ref().map(|m| &m.colors[..])
+    }
     /// The map with this id, from disk if need be.
     fn get(&mut self, storage: &dyn Storage, id: i32) -> Option<&mut Map> {
         let load = || match read_data(storage, &format!("maps/{id}")) {
@@ -452,12 +463,14 @@ pub fn tick(s: &mut Server) {
         }
         let Some(b) = s.players.get(&id).map(|p| &p.body) else { continue };
         let Some(m) = s.maps.get(&*s.storage, map).filter(|m| !m.locked && m.dim == b.dim) else { continue };
-        let step = m.viewers.get_mut(&id).map_or(0, |v| {
-            v.step += 1;
-            v.step
-        });
+        let Some(v) = m.viewers.get_mut(&id) else { continue };
+        v.step += v.rest.is_none() as i32;
+        let (step, rest) = (v.step, v.rest);
         let w = &s.worlds[b.dim as usize];
-        m.draw(w, b.pos[0], b.pos[2], step, until);
+        let rest = m.draw(w, b.pos[0], b.pos[2], step, rest, until);
+        if let Some(v) = m.viewers.get_mut(&id) {
+            v.rest = rest;
+        }
         if step % 16 == 0 {
             m.check_banners(w);
         }

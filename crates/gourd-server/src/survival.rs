@@ -254,7 +254,7 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
         amount *= 5.0;
     }
     if amount > 0.0 && crate::using::block_with_shield(s, target, amount, cause) {
-        crate::progress::hurt(s, target, cause, crate::progress::Harm { dealt: amount, taken: 0.0, absorbed: 0.0, blocked: true });
+        crate::progress::hurt(s, target, cause, crate::progress::Harm { lost: 0.0, dealt: amount, taken: 0.0, absorbed: 0.0, blocked: true });
         return false;
     }
     if cause.is("damages_helmet") && !s.body(target).unwrap().equipment[5].is_empty() {
@@ -301,7 +301,8 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     if let Some(a) = cause.attacker.filter(|_| cause.kind != damage_type::THORNS && cause.direct == cause.attacker) {
         thorns(s, target, a);
     }
-    crate::progress::hurt(s, target, cause, crate::progress::Harm { dealt: full, taken: amount, absorbed, blocked: false });
+    let harm = crate::progress::Harm { lost: old - left.max(0.0), dealt: full, taken: amount, absorbed, blocked: false };
+    crate::progress::hurt(s, target, cause, harm);
     if dead {
         die(s, target, cause);
     } else if !s.players.contains_key(&target) {

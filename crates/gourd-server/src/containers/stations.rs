@@ -62,7 +62,11 @@ pub enum Fx {
     /// A furnace result was taken: pay out its experience.
     Smelted(ItemStack),
     /// Something was crafted, cut or smithed.
-    Made { recipe: Option<&'static str>, item: ItemStack, from: Vec<ItemStack> },
+    Made {
+        recipe: Option<&'static str>,
+        item: ItemStack,
+        from: Vec<ItemStack>,
+    },
     /// Enchanted for this many levels.
     Enchanted(ItemStack, i32),
     /// A potion (`potion` id) was taken from a brewing stand.

@@ -103,7 +103,8 @@ impl Progress {
         let mut added: Vec<usize> = visible.difference(&self.visible).copied().collect();
         added.sort_by_key(|a| (TREE.above(*a).count(), *a));
         let removed: Vec<usize> = self.visible.difference(&visible).copied().collect();
-        let news: BTreeSet<usize> = std::mem::take(&mut self.changed).into_iter().filter(|a| visible.contains(a)).chain(added.iter().copied()).collect();
+        let news: BTreeSet<usize> =
+            std::mem::take(&mut self.changed).into_iter().filter(|a| visible.contains(a)).chain(added.iter().copied()).collect();
         self.visible = visible;
         let quiet = std::mem::take(&mut self.quiet);
         if !first && added.is_empty() && removed.is_empty() && news.is_empty() {
@@ -113,9 +114,8 @@ impl Progress {
         let p = Packet::new(s2c::UPDATE_ADVANCEMENTS).bool(first).list(added.into_iter(), |p, a| TREE.all[a].write(p));
         let p = p.list(removed.into_iter(), |p, a| p.string(&full(a))).list(news.into_iter(), |p, a| {
             let times = self.done.get(&a);
-            p.string(&full(a)).list(TREE.all[a].criteria.iter().enumerate(), |p, (i, c)| {
-                p.string(c.name).option(times.and_then(|t| t[i]), |p, t| p.i64(t * 1000))
-            })
+            p.string(&full(a))
+                .list(TREE.all[a].criteria.iter().enumerate(), |p, (i, c)| p.string(c.name).option(times.and_then(|t| t[i]), |p, t| p.i64(t * 1000)))
         });
         Some(p.bool(!quiet))
     }
@@ -184,7 +184,9 @@ impl tree::Advancement {
         let Some(d) = &self.display else { return format!("minecraft:{}", self.id).into() };
         let color = if d.frame == "challenge" { "dark_purple" } else { "green" };
         let hover = json!({ "text": "", "color": color, "extra": [d.title.0, "\n", d.description.0] });
-        Text(json!({ "translate": "chat.square_brackets", "with": [d.title.0], "color": color, "hover_event": { "action": "show_text", "value": hover } }))
+        Text(
+            json!({ "translate": "chat.square_brackets", "with": [d.title.0], "color": color, "hover_event": { "action": "show_text", "value": hover } }),
+        )
     }
 }
 

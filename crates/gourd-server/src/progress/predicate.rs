@@ -175,12 +175,7 @@ fn condition(c: &Value, at: &Scene) -> bool {
         }),
         "location_check" => at.pos.is_some_and(|p| {
             let off = |k: &str| c[k].as_i64().unwrap_or(0) as f64 + 0.5;
-            location(
-                &c["predicate"],
-                at.player.dim,
-                [p.0 as f64 + off("offsetX"), p.1 as f64 + off("offsetY"), p.2 as f64 + off("offsetZ")],
-                at,
-            )
+            location(&c["predicate"], at.player.dim, [p.0 as f64 + off("offsetX"), p.1 as f64 + off("offsetY"), p.2 as f64 + off("offsetZ")], at)
         }),
         _ => false,
     }
@@ -230,7 +225,8 @@ pub fn item(i: &ItemStack, want: &Value) -> bool {
 
 fn damage(v: &Value, cause: Cause, at: &Scene) -> bool {
     let who = |v: &Value, id: Option<EntityId>| v.is_null() || id.is_some_and(|id| entity(v, Who::Id(id), at));
-    let tags = v["tags"].as_array().into_iter().flatten().all(|t| cause.is(t["id"].as_str().unwrap_or("")) == t["expected"].as_bool().unwrap_or(true));
+    let tags =
+        v["tags"].as_array().into_iter().flatten().all(|t| cause.is(t["id"].as_str().unwrap_or("")) == t["expected"].as_bool().unwrap_or(true));
     let direct = v["is_direct"].as_bool().is_none_or(|d| d == (cause.direct == cause.attacker));
     tags && direct && who(&v["direct_entity"], cause.direct) && who(&v["source_entity"], cause.attacker)
 }
@@ -420,7 +416,9 @@ mod tests {
     #[test]
     fn blocks() {
         let s = gourd_data::with(state::RESPAWN_ANCHOR, "charges", "4");
-        assert!(properties(&json!({"charges": 4}), s) && properties(&json!({"charges": {"min": "2"}}), s) && !properties(&json!({"charges": "1"}), s));
+        assert!(
+            properties(&json!({"charges": 4}), s) && properties(&json!({"charges": {"min": "2"}}), s) && !properties(&json!({"charges": "1"}), s)
+        );
         let fire = gourd_data::with(state::CAMPFIRE, "lit", "true");
         let at = |y| move |p: BlockPos| if p.1 == y { fire } else { 0 };
         assert!(smokey(at(-5), (0, 0, 0)) && !smokey(at(-6), (0, 0, 0)));

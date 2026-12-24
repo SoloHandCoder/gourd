@@ -306,6 +306,8 @@ pub fn used_recipe(s: &mut Server, id: EntityId, name: &str, from: &[ItemStack])
 
 /// Numbers of one hit.
 pub struct Harm {
+    /// Health the target had less afterwards.
+    pub lost: f32,
     pub dealt: f32,
     pub taken: f32,
     /// Part of `taken` that only cost absorption.
@@ -325,7 +327,9 @@ pub fn hurt(s: &mut Server, target: EntityId, cause: Cause, h: Harm) {
         trigger(s, target, "entity_hurt_player", Facts { blow, entity: cause.attacker, ..Default::default() });
     }
     if let Some(a) = cause.attacker.filter(|a| *a != target && s.players.contains_key(a)) {
-        count(s, a, "damage_dealt", tenths(h.taken - h.absorbed));
+        if cause.direct == Some(a) {
+            count(s, a, "damage_dealt", tenths(h.lost));
+        }
         count(s, a, "damage_dealt_absorbed", tenths(h.absorbed));
         trigger(s, a, "player_hurt_entity", Facts { blow, entity: Some(target), ..Default::default() });
     }
