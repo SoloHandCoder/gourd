@@ -151,8 +151,16 @@ impl Config {
             return;
         }
         let path = self.file();
-        let result = std::fs::read_to_string(&path).map_err(Into::into).and_then(|t| Ok(replace(&path, &set_key(&t, key, &value.into())?)?));
-        if let Err::<(), anyhow::Error>(e) = result {
+        let change = || -> anyhow::Result<()> {
+            let old = std::fs::read_to_string(&path)?;
+            let new = set_key(&old, key, &value.into())?;
+            // commands can ask for the same a thousand times in a row, and saving takes a moment
+            if new != old {
+                replace(&path, &new)?;
+            }
+            Ok(())
+        };
+        if let Err(e) = change() {
             tracing::warn!("could not save {key} to {}: {e}", path.display());
         }
     }
