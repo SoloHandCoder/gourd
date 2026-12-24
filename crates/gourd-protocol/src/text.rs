@@ -87,6 +87,19 @@ impl Text {
     pub fn to_nbt(&self) -> Nbt {
         Nbt::from_json(&self.0)
     }
+    /// From saved data; the text is taken as it is.
+    pub fn from_nbt(n: &Nbt) -> Self {
+        match n.to_json() {
+            Value::Object(o) => Text(o.into()),
+            Value::String(s) => Text::plain(s),
+            Value::Array(_) => {
+                let mut parts = n.as_list().iter().map(Text::from_nbt);
+                let first = parts.next().unwrap_or("".into());
+                parts.fold(first, Text::append)
+            }
+            v => Text::plain(v.to_string()),
+        }
+    }
     pub fn to_json(&self) -> String {
         self.0.to_string()
     }

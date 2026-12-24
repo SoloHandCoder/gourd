@@ -209,6 +209,9 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     let unstoppable = cause.is("bypasses_invulnerability");
     let b = s.body(target).expect("living entities have a body");
     let is_fire = cause.is("is_fire");
+    if b.portal.leaving() && !unstoppable {
+        return false;
+    }
     if is_fire && (b.ty().fire_immune || effects::has(b, effect::FIRE_RESISTANCE))
         || cause.is("is_fall") && in_tag("entity_type", "fall_damage_immune", b.kind)
     {
@@ -248,6 +251,8 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     if health(s, target).is_none() {
         return false;
     }
+    let Some(shielded) = crate::bosses::shield(s, target, amount, cause) else { return false };
+    amount = shielded;
     crate::sleep::wake(s, target);
     let b = s.body(target).expect("still alive");
     if cause.is("is_freezing") && in_tag("entity_type", "freeze_hurts_extra_types", b.kind) {
@@ -286,7 +291,7 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
         p.body.meta.set(metadata::PLAYER_DATA_PLAYER_ABSORPTION_ID, |k| k.f32(absorption));
         exhaust(s, target, DAMAGE_TYPES[name_of("damage_type", cause.kind)]["exhaustion"].as_f64().unwrap_or(0.0) as f32);
     }
-    let left = old - (amount - absorbed);
+    let left = crate::bosses::last_stand(s, target, old, old - (amount - absorbed), cause);
     set_health(s, target, left);
     if fresh {
         show_damage(s, target, cause);
@@ -1021,13 +1026,23 @@ pub fn player_command(s: &mut Server, id: EntityId, action: i32) {
     }
 }
 
+/// Where a player comes back to life, and whether their own spawn point is unusable.
+pub fn respawn_point(s: &mut Server, id: EntityId) -> (Dim, Vec3, bool) {
+    let own = s.players.get(&id).and_then(|p| p.vitals.respawn);
+    if let Some(r) = own
+        && let Some(at) = crate::sleep::respawn_place(s, r)
+    {
+        return (r.dim, at, false);
+    }
+    let (x, y, z) = s.spawn;
+    (Dim::Overworld, [x as f64 + 0.5, y as f64, z as f64 + 0.5], own.is_some())
+}
+
 /// The respawn button.
 pub fn respawn(s: &mut Server, id: EntityId) {
     let Some(p) = s.players.get(&id).filter(|p| p.dead) else { return };
     let point = p.vitals.respawn;
-    let at = point.and_then(|r| Some((r.dim, crate::sleep::respawn_place(s, r)?)));
-    let (x, y, z) = s.spawn;
-    let (dim, pos) = at.unwrap_or((Dim::Overworld, [x as f64 + 0.5, y as f64, z as f64 + 0.5]));
+    let (dim, pos, missing) = respawn_point(s, id);
     let mut e = Event::Respawn { player: id, place: None };
     s.fire(&mut e);
     let (dim, pos, yaw, pitch) = match e {
@@ -1035,8 +1050,9 @@ pub fn respawn(s: &mut Server, id: EntityId) {
         _ => (dim, pos, 0.0, 0.0),
     };
     let Some(p) = s.players.get_mut(&id).filter(|p| p.dead) else { return };
-    p.vitals = Vitals { respawn: at.and(point), ..Default::default() };
+    p.vitals = Vitals { respawn: point.filter(|_| !missing), ..Default::default() };
     p.dead = false;
+    p.body.portal.stay();
     p.sprinting = false;
     p.sneaking = false;
     p.body.living = Default::default();
@@ -1049,7 +1065,7 @@ pub fn respawn(s: &mut Server, id: EntityId) {
     p.body.pos = pos;
     let health = max_health(&p.body);
     p.body.living.hurt_time = 0;
-    if point.is_some() && at.is_none() {
+    if missing {
         p.send(Packet::new(s2c::GAME_EVENT).u8(0).f32(0.0));
     }
     set_health(s, id, health);

@@ -94,6 +94,8 @@ fn read(p: &mut Player, n: &Nbt) {
     }
     p.flying = n.get("abilities").and_then(|a| a.i64("flying")) == Some(1) && matches!(p.gamemode, GameMode::Creative | GameMode::Spectator);
     p.flying |= p.gamemode == GameMode::Spectator;
+    p.seen_credits = n.i64("seenCredits") == Some(1);
+    p.body.portal.cooldown = n.i64("PortalCooldown").unwrap_or(0).max(0) as i32;
     p.inventory = read_inventory(n);
     read_slots(n.get("EnderItems"), &mut p.ender_chest);
     p.enchant_seed = n.i64("XpSeed").map_or(p.enchant_seed, |s| s as i32);
@@ -123,6 +125,8 @@ fn write(p: &Player, n: &mut Nbt) {
             "mayBuild" => !spectator && p.gamemode != GameMode::Adventure, "flySpeed" => 0.05f32, "walkSpeed" => 0.1f32
         },
     );
+    n.set("seenCredits", p.seen_credits);
+    n.set("PortalCooldown", p.body.portal.cooldown);
     write_inventory(&p.inventory, n);
     n.set("EnderItems", write_slots(&p.ender_chest));
     n.set("XpSeed", p.enchant_seed);

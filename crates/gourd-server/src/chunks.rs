@@ -80,6 +80,7 @@ impl Server {
         let flows = std::mem::take(&mut c.flows);
         let w = self.world_mut(dim);
         w.pending.remove(&pos);
+        w.portals.insert(pos, crate::portals::scan(&c));
         w.chunks.insert(pos, c);
         let relit = gourd_world::light::join(&mut w.chunks, pos);
         w.relit.extend(relit);
@@ -96,6 +97,7 @@ impl Server {
             crate::fluids::schedule(self, dim, p);
         }
         crate::containers::chunk_loaded(self, dim, pos);
+        crate::portals::chunk_loaded(self, dim, pos);
     }
 
     pub fn tick_chunks(&mut self) {
@@ -214,10 +216,15 @@ impl Server {
         for i in 0..self.worlds.len() {
             let dim = self.worlds[i].dim;
             let spawn = (self.spawn.0 >> 4, self.spawn.2 >> 4);
+            let held = &self.worlds[i].held;
             let gone: HashSet<ChunkPos> = self.worlds[i]
                 .chunks
                 .keys()
-                .filter(|c| !views.iter().any(|v| v.0 == dim && in_view(v.1, **c, v.2)) && !(dim == Dim::Overworld && in_view(spawn, **c, 1)))
+                .filter(|c| {
+                    !views.iter().any(|v| v.0 == dim && in_view(v.1, **c, v.2))
+                        && !(dim == Dim::Overworld && in_view(spawn, **c, 1))
+                        && !held.contains_key(c)
+                })
                 .copied()
                 .collect();
             if gone.is_empty() {
