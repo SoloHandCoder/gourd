@@ -32,6 +32,7 @@ pub mod level;
 pub mod light;
 pub mod loot;
 pub mod maps;
+pub mod memory;
 pub mod mining;
 pub mod mobs;
 pub mod near;

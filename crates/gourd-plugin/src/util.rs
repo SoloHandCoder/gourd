@@ -117,6 +117,16 @@ pub fn server_tick() -> u64 {
 pub fn online_mode() -> bool {
     ask(Request::OnlineMode)
 }
+/// How well the server keeps up, and how much memory it uses. Only outside of workers.
+///
+/// ```no_run
+/// # use gourd_plugin::*;
+/// let p = performance();
+/// broadcast(format!("{:.1} TPS, {:.1} ms per tick, {} MB", p.tps, p.mspt, p.memory >> 20));
+/// ```
+pub fn performance() -> crate::Performance {
+    ask(Request::Performance)
+}
 /// Seconds since 1970, for things that must survive a restart (daily rewards, bans).
 pub fn unix_time() -> u64 {
     ask::<u64>(Request::Now) / 1000

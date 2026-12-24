@@ -174,6 +174,10 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
         }
         Request::Tick => ok(s.tick),
         Request::OnlineMode => ok(s.config.online_mode),
+        Request::Performance => {
+            let (memory, free_memory, total_memory) = crate::memory::now();
+            ok(types::Performance { tps: s.timing.tps(), mspt: s.timing.mean_ms(), memory, free_memory, total_memory })
+        }
         Request::SpawnPoint => {
             let (x, y, z) = s.spawn;
             ok(Place { pos: types::BlockPos::new(x, y, z).into(), ..Default::default() })

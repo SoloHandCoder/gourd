@@ -67,7 +67,7 @@ fn files_commands_events() {
         std::os::unix::fs::symlink(secret.join("secret.txt"), f.0.join("host/link.txt")).unwrap();
     }
     let mut a = Bot::join(s.addr, "Alice").unwrap();
-    for what in ["files", "crypto", "registry", "refused", "clock", "offline"] {
+    for what in ["files", "crypto", "registry", "refused", "clock", "performance", "offline"] {
         ask(&mut a, &format!("h {what}"), &format!("{what} ok"));
     }
     #[cfg(unix)]

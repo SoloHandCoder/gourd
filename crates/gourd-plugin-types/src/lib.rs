@@ -790,6 +790,23 @@ pub enum Request {
     OwnerOf(EntityRef),
     /// `Option<EntityRef>`: whom a mob attacks.
     TargetOf(EntityRef),
+    /// [`Performance`]
+    Performance,
+}
+
+/// How well the server keeps up, and what it needs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Performance {
+    /// Ticks per second in the last 10 seconds; 20 is good.
+    pub tps: f64,
+    /// Milliseconds of work in a tick, on average. Above 50 the server can't keep up.
+    pub mspt: f64,
+    /// Bytes of memory (RAM) that the server uses, with all plugins.
+    pub memory: u64,
+    /// Bytes of memory of the computer that are free.
+    pub free_memory: u64,
+    /// Bytes of memory that the computer has.
+    pub total_memory: u64,
 }
 
 /// Something in the world that holds items.

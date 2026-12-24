@@ -118,6 +118,10 @@ fn main(server: &mut Setup) -> Result {
             "clock" => check!(clock() > Duration::ZERO),
             "online" => check!(online_mode()),
             "offline" => check!(!online_mode()),
+            "performance" => {
+                let p = performance();
+                check!((1.0..=20.0).contains(&p.tps) && p.mspt > 0.0 && p.memory > 1 << 20 && p.memory < p.total_memory && p.free_memory < p.total_memory)
+            }
             _ => return Err("what?".into()),
         }
         ctx.reply(format!("{what} ok"));

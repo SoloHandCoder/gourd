@@ -83,7 +83,7 @@ pub use crypto::{aes_ctr, aes_gcm_decrypt, aes_gcm_encrypt, random_bytes};
 pub use entity::{Destination, Entity, Location};
 pub use events::*;
 pub use files::{append_file, delete_file, file_exists, list_files, read_bytes, read_file, write_file};
-pub use gourd_plugin_types::{BlockPos, FileInfo, GameMode, NameKind, Permit, Pos, Slot, VirtualPlayer};
+pub use gourd_plugin_types::{BlockPos, FileInfo, GameMode, NameKind, Performance, Permit, Pos, Slot, VirtualPlayer};
 pub use item::{Item, find_item, item};
 pub use menu::{Click, Menu, menu};
 pub use names::{block_states, english_texts, names, registry, tag};

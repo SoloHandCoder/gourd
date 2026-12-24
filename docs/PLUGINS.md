@@ -678,6 +678,15 @@ server.command("feed", |ctx| {
 });
 ```
 
+**How is the server doing?**
+
+```rust
+let p = performance();
+broadcast(format!("{:.1} TPS, {:.1} ms per tick, {} MB of memory", p.tps, p.mspt, p.memory >> 20));
+```
+
+20 TPS is good. Above 50 ms per tick the server can't keep up.
+
 ### Remember things
 
 **While the server runs.** Several handlers can use the same `shared` value:

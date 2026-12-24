@@ -130,13 +130,13 @@ impl Timing {
             self.0.pop_front();
         }
     }
-    /// Ticks per second over the last 10 seconds, at most 20.
     /// How long the last ticks took, fastest first.
     pub fn sorted(&self) -> Vec<Duration> {
         let mut all: Vec<Duration> = self.0.iter().map(|t| t.1).collect();
         all.sort();
         all
     }
+    /// Ticks per second over the last 10 seconds, at most 20.
     pub fn tps(&self) -> f64 {
         let (Some(a), Some(b)) = (self.0.front(), self.0.back()) else { return 20.0 };
         let span = (b.0 - a.0).as_secs_f64();
