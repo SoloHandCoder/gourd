@@ -62,9 +62,11 @@ fn engine() -> &'static Engine {
     })
 }
 
-/// Turns wasm into machine code. Slow, but instances are quick to make afterwards.
-pub fn compile(wasm: &[u8]) -> Result<Module> {
-    let module = Module::new(engine(), wasm).map_err(|e| anyhow!("not a working .wasm file: {e}"))?;
+/// Turns wasm into machine code. Slow the first time, but instances are quick to make afterwards. With `keep`, so is the
+/// next start of the server.
+pub fn compile(wasm: &[u8], keep: bool) -> Result<Module> {
+    let new = || Module::new(engine(), wasm).map_err(|e| anyhow!("not a working .wasm file: {e}"));
+    let module = if keep { super::compiled::cached(engine(), wasm, new)? } else { new()? };
     if let Some(i) = module.imports().find(|i| i.module() != "gourd" || !["request", "io"].contains(&i.name())) {
         if i.module() == "gourd" {
             bail!("it was built for a newer version of Gourd (it needs `{}`). Update the server", i.name());
