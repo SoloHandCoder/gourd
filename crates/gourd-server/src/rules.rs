@@ -70,6 +70,9 @@ rules! {
     mob_drops: bool = true,
     mob_griefing: bool = true,
     natural_health_regeneration: bool = true,
+    /// Ticks in a nether portal before players travel, in creative mode and otherwise.
+    players_nether_portal_creative_delay: i32 = 0,
+    players_nether_portal_default_delay: i32 = 80,
     /// Share of players that must sleep to skip the night.
     players_sleeping_percentage: i32 = 100,
     projectiles_can_break_blocks: bool = true,

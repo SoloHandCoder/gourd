@@ -171,6 +171,12 @@ impl Server {
         }
         Ok(())
     }
+    /// Reads how the fight against the dragon stands.
+    pub(crate) fn load_fight(&mut self) {
+        let saved = read_dim_data(&*self.storage, Dim::End, "ender_dragon_fight");
+        let saved = saved.inspect_err(|e| tracing::error!("could not read the dragon fight: {e:#}")).ok().flatten();
+        self.bosses.fight = crate::bosses::Fight::load(saved, self.seed);
+    }
     pub fn save_level(&mut self) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let (x, y, z) = self.spawn;
@@ -210,7 +216,8 @@ impl Server {
             own.set("partial_tick", self.clock.part);
             c.set("minecraft:overworld", own);
             write_data(&*self.storage, "world_clocks", c)?;
-            write_data(&*self.storage, "weather", self.weather.to_nbt())
+            write_data(&*self.storage, "weather", self.weather.to_nbt())?;
+            write_dim_data(&*self.storage, Dim::End, "ender_dragon_fight", self.bosses.fight.save())
         };
         if let Err(e) = self.storage.write_file("level.dat", file).and_then(|_| clocks()).and_then(|_| self.save_state()) {
             tracing::error!("could not save level.dat: {e:#}");

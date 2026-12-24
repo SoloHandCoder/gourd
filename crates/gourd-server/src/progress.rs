@@ -13,7 +13,7 @@ pub use predicate::{Blow, Facts};
 pub use stats::{Kind, Stat};
 pub use watch::{
     Harm, arrow_kills, blasted, bolt, changed_dim, clicked, fished, harvested, hurt, killed, landed, made, mounted, moved, placed, reset, struck,
-    used_on, used_recipe,
+    summoned, used_on, used_recipe,
 };
 
 use crate::entity::EntityId;

@@ -31,6 +31,10 @@ pub struct World {
     pub pending: HashSet<ChunkPos>,
     pub redstone: crate::redstone::Data,
     pub border: crate::border::Border,
+    /// Nether portal blocks by chunk, also of chunks that were unloaded since. Missing chunks were never looked at.
+    pub portals: HashMap<ChunkPos, Vec<BlockPos>>,
+    /// Chunks to keep loaded until a tick, see `Server::hold_chunks`.
+    pub held: HashMap<ChunkPos, u64>,
     /// Saved entities of types that don't exist in this version, kept for the next save.
     pub unknown_entities: HashMap<ChunkPos, Vec<gourd_protocol::Nbt>>,
     /// Chunks whose last save contained entities.
@@ -56,6 +60,8 @@ impl World {
             pending: HashSet::new(),
             redstone: Default::default(),
             border: Default::default(),
+            portals: HashMap::new(),
+            held: HashMap::new(),
             unknown_entities: HashMap::new(),
             stored_entities: Default::default(),
         }
@@ -101,6 +107,11 @@ impl World {
         if old != state {
             self.changed.insert(p);
             self.updates.count_random(p, self.dim, old, state);
+            let (was, is) = (crate::portals::is_nether_portal(old), crate::portals::is_nether_portal(state));
+            if was != is {
+                let list = self.portals.entry((p.0 >> 4, p.2 >> 4)).or_default();
+                if is { list.push(p) } else { list.retain(|q| *q != p) }
+            }
         }
         old
     }

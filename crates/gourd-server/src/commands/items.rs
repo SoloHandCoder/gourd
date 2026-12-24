@@ -402,7 +402,7 @@ fn recipe(c: &mut Ctx, give: bool) -> Outcome {
 
 /// Puts rolled items where the command wants them.
 fn drop_all(c: &mut Ctx, mut items: Vec<ItemStack>, table: Option<&str>) -> Outcome {
-    let (mut used, dim, here) = (vec![], c.origin().dim, block_pos(c.origin().pos));
+    let (mut used, dim, here) = (vec![], c.origin().dim, crate::entity::block_pos(c.origin().pos));
     crate::maps::explore(c.s, dim, here, &mut items);
     if c.has("players") {
         let players = c.targets("players")?;

@@ -88,7 +88,7 @@ pub fn add(s: &mut Server, target: EntityId, e: Effect) -> bool {
         return false;
     }
     let Some(b) = s.body_mut(target) else { return false };
-    if immune(b, e.id) {
+    if immune(b, e.id) || crate::bosses::is_boss(b.kind) {
         return false;
     }
     let longer = |a: i32, b: i32| a == -1 || b != -1 && a > b;

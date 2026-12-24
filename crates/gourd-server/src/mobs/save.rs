@@ -60,7 +60,7 @@ fn save(e: &Entity) -> Option<Nbt> {
     let b = &e.body;
     let lasting = match &e.kind {
         Kind::Mob(m) => m.dying == 0,
-        Kind::Item(_) | Kind::Xp { .. } | Kind::Vehicle(_) => true,
+        Kind::Item(_) | Kind::Xp { .. } | Kind::Vehicle(_) | Kind::Crystal(_) => true,
         _ => b.nbt.get("id").is_some(),
     };
     (!e.removed && lasting).then(|| describe(e))
@@ -77,6 +77,7 @@ pub fn describe(e: &Entity) -> Nbt {
     n.set("OnGround", b.on_ground);
     n.set("fall_distance", b.fall_distance);
     n.set("UUID", from_uuid(b.uuid));
+    n.set("PortalCooldown", b.portal.cooldown);
     match &e.kind {
         Kind::Item(i) => {
             n.set("Item", i.item.to_nbt());
@@ -90,6 +91,7 @@ pub fn describe(e: &Entity) -> Nbt {
         }
         Kind::Mob(m) => save_mob(b, m, &mut n),
         Kind::Tnt { fuse, .. } => n.set("fuse", *fuse as i16),
+        Kind::Crystal(c) => c.save(&mut n),
         _ => {}
     }
     n
@@ -357,6 +359,9 @@ fn save_mob(b: &Body, m: &Mob, n: &mut Nbt) {
         }
         _ => {}
     }
+    if let Some(b) = &m.boss {
+        b.save(n);
+    }
     if let Some(v) = &m.villager {
         let data = compound! {
             "type" => format!("minecraft:{}", name_of("villager_type", v.home)),
@@ -428,6 +433,9 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
         v.offers = o.as_list().iter().filter_map(Offer::from_nbt).collect();
     }
     looks::resize(b, m);
+    if let Some(b) = &mut m.boss {
+        b.load(n);
+    }
     m.health = n.f64("Health").map_or(m.max, |h| (h as f32).min(m.max));
 }
 
@@ -448,6 +456,7 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
     }
     b.on_ground = flag(n, "OnGround");
     b.fall_distance = n.f64("fall_distance").unwrap_or(0.0);
+    b.portal.cooldown = n.i64("PortalCooldown").unwrap_or(0).clamp(0, 300) as i32;
     // copies of an entity (summoned from the same data) must not share its identity
     let taken = |id: &Uuid| s.worlds.iter().any(|w| w.entities.values().any(|e| e.body.uuid == *id && !e.removed));
     if let Some(id) = n.get("UUID").and_then(uuid).filter(|id| !taken(id)) {
@@ -469,6 +478,7 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
             b.meta.set(md::EXPERIENCE_ORB_DATA_VALUE, |p| p.varint(value));
             Kind::Xp { value, count: n.i64("Count").unwrap_or(1).max(1) as i32 }
         }
+        e::END_CRYSTAL => Kind::Crystal(crate::bosses::crystal::Crystal::load(&mut b, n)),
         k if vehicle::is_vehicle(k) => Kind::Vehicle(Vehicle::default()),
         k => match Mob::new(k) {
             Some(mut m) => {

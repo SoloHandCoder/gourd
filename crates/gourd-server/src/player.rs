@@ -71,6 +71,10 @@ pub struct Player {
     pub progress: crate::progress::Progress,
     /// On the death screen.
     pub dead: bool,
+    /// Watching the end credits, out of the world meanwhile.
+    pub credits: bool,
+    /// Has left the End through its portal before.
+    pub seen_credits: bool,
     /// Block being mined: position, start tick.
     pub digging: Option<(gourd_world::BlockPos, u64)>,
     /// Latency in milliseconds.
@@ -109,7 +113,10 @@ impl Player {
         self.gamemode == GameMode::Creative
     }
     pub fn can_be_hurt(&self) -> bool {
-        matches!(self.gamemode, GameMode::Survival | GameMode::Adventure) && !self.dead
+        matches!(self.gamemode, GameMode::Survival | GameMode::Adventure) && !self.dead && !self.credits
+    }
+    pub fn invulnerable(&self) -> bool {
+        matches!(self.gamemode, GameMode::Creative | GameMode::Spectator)
     }
     pub fn may_fly(&self) -> bool {
         self.fly_allowed || matches!(self.gamemode, GameMode::Creative | GameMode::Spectator)
@@ -131,7 +138,7 @@ impl Player {
             .varint(0) // no previous game mode
             .bool(flat)
             .bool(false) // no last death position
-            .varint(0) // portal cooldown
+            .varint(self.body.portal.cooldown)
             .varint(if d == Dim::Overworld { 63 } else { 32 })
     }
 }
@@ -177,6 +184,8 @@ impl Server {
             viewer: Default::default(),
             progress: Default::default(),
             dead: false,
+            credits: false,
+            seen_credits: false,
             digging: None,
             ping: 0,
             saved: gourd_protocol::Nbt::Compound(vec![]),
@@ -326,9 +335,16 @@ impl Server {
     /// Moves a player to a (possibly different) dimension.
     pub fn change_dim(&mut self, id: EntityId, dim: Dim, pos: Vec3) {
         let Some(p) = self.players.get_mut(&id) else { return };
+        p.body.portal.stay();
         let (from, left) = (p.body.dim, p.body.pos);
         if from != dim {
+            crate::containers::close(self, id);
+            crate::using::stop(self, id);
+            crate::sleep::wake(self, id);
+            let Some(p) = self.players.get_mut(&id) else { return };
+            p.digging = None;
             p.body.dim = dim;
+            p.body.fall_distance = 0.0;
             self.respawn_packet(id, 3);
         }
         let b = &self.players[&id].body;
@@ -341,14 +357,16 @@ impl Server {
 
     /// Makes the client rebuild its world. `keep`: 1 keeps attributes, 2 keeps metadata.
     pub fn respawn_packet(&mut self, id: EntityId, keep: u8) {
-        let flat = self.config.world_type == "flat";
+        let (flat, difficulty) = (self.config.world_type == "flat", self.difficulty());
         let Some(p) = self.players.get_mut(&id) else { return };
         p.chunks.clear();
         p.chunk_center = None;
         p.wanted.clear();
         p.batches_in_flight = 0;
         p.send(p.spawn_info(Packet::new(s2c::RESPAWN), flat).u8(keep));
+        p.send(Packet::new(s2c::CHANGE_DIFFICULTY).varint(difficulty).bool(false));
         p.send_abilities();
+        p.send(Packet::new(s2c::SET_HELD_SLOT).varint(p.inventory.selected as i32));
         // the client forgot every entity
         for q in self.players.values_mut() {
             q.body.seen_by.remove(&id);

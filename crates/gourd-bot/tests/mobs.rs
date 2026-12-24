@@ -333,7 +333,12 @@ fn everything_alive_survives_a_minute() {
         for id in &ids {
             if let Some(b) = t.s.body(*id) {
                 check(b);
-                assert!(b.pos.iter().all(|c| c.is_finite()) && b.pos[1] > FLOOR - 0.01 || b.kind == e::VEX, "{} at {:?}", b.ty().name, b.pos);
+                assert!(
+                    b.pos.iter().all(|c| c.is_finite()) && b.pos[1] > FLOOR - 0.01 || [e::VEX, e::ENDER_DRAGON].contains(&b.kind),
+                    "{} at {:?}",
+                    b.ty().name,
+                    b.pos
+                );
                 assert!(distance(b.pos, [0.0, -60.0, 0.0]) < 200.0, "{} ran to {:?}", b.ty().name, b.pos);
             }
         }

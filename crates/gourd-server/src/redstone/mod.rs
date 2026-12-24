@@ -611,7 +611,7 @@ fn rail_power(w: &World, p: BlockPos, st: State, forward: bool, depth: u8) -> bo
 // ---- block events, notes, sounds ----
 
 /// Queues an action clients act out themselves: pistons, notes, bells.
-fn block_event(s: &mut Server, dim: Dim, p: BlockPos, a: u8, b: u8) {
+pub(crate) fn block_event(s: &mut Server, dim: Dim, p: BlockPos, a: u8, b: u8) {
     let w = s.world_mut(dim);
     let e = BlockEvent { pos: p, block: info(w.get(p)).block, a, b };
     if !w.redstone.events.contains(&e) {

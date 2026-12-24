@@ -43,7 +43,7 @@ fn wear(s: &mut Server, id: EntityId, hand: i32) {
     }
 }
 /// Turns one held item into another: an empty bucket into a full one...
-fn exchange(s: &mut Server, id: EntityId, hand: i32, to: ItemStack) {
+pub fn exchange(s: &mut Server, id: EntityId, hand: i32, to: ItemStack) {
     if creative(s, id) {
         let has = s.players.get(&id).is_some_and(|p| p.inventory.slots.iter().any(|i| i.stacks_with(&to)));
         if !has && to.id != item::BUCKET && to.id != item::GLASS_BOTTLE {
@@ -684,9 +684,11 @@ fn end_portal(s: &mut Server, dim: Dim, p: BlockPos) {
         });
         if complete {
             for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
+                s.destroy_block(dim, (cx + x, p.1, cz + z), true);
                 s.set_block(dim, (cx + x, p.1, cz + z), state::END_PORTAL);
             }
-            return s.level_event(dim, (cx, p.1, cz), 1038, 0, None);
+            s.prepare_end();
+            return s.global_event(dim, (cx, p.1, cz), 1038);
         }
     }
 }
@@ -725,6 +727,9 @@ pub fn item_in_air(s: &mut Server, id: EntityId, hand: i32) -> bool {
             fill_bucket(s, id, hand, dim, p)
         }
         item::GLASS_BOTTLE => {
+            if crate::bosses::breath::bottle(s, id, hand) {
+                return true;
+            }
             let Some((dim, p, _)) = target(s, id, true) else { return false };
             if info(s.block(dim, p)).fluid_kind() != 1 {
                 return false;
