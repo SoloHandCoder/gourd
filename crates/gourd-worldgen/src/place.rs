@@ -37,7 +37,7 @@ pub enum What<'a> {
 #[derive(Debug, PartialEq)]
 pub enum Refusal {
     Unknown,
-    Unloaded,
+    Unloaded(Vec<ChunkPos>),
     /// It can't stand there.
     Failed,
 }
@@ -123,15 +123,16 @@ struct Draft<'t, 'a> {
 
 impl Draft<'_, '_> {
     fn load(&mut self, b: Bounds) -> Result<(), Refusal> {
+        let mut missing = vec![];
         for x in b.min[0] >> 4..=b.max[0] >> 4 {
             for z in b.min[2] >> 4..=b.max[2] >> 4 {
                 self.base((x, z));
                 if self.chunks[&(x, z)].1.is_none() {
-                    return Err(Refusal::Unloaded);
+                    missing.push((x, z));
                 }
             }
         }
-        Ok(())
+        if missing.is_empty() { Ok(()) } else { Err(Refusal::Unloaded(missing)) }
     }
     fn base(&mut self, pos: ChunkPos) -> Arc<Base> {
         let (t, chunk) = (self.t, self.chunk);
@@ -322,7 +323,7 @@ mod tests {
         let no = |what, at| build(what, at, Dim::Overworld).err();
         assert_eq!(no(What::Feature("nothing"), (0, GROUND, 0)), Some(Refusal::Unknown));
         assert_eq!(no(What::Feature("oak"), (0, 318, 0)), Some(Refusal::Failed));
-        assert_eq!(no(What::Feature("oak"), (330, GROUND, 0)), Some(Refusal::Unloaded));
+        assert!(matches!(no(What::Feature("oak"), (330, GROUND, 0)), Some(Refusal::Unloaded(_))));
     }
 
     #[test]

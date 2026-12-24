@@ -211,7 +211,12 @@ fn put(c: &mut Ctx, pos: &str, what: &dyn for<'a> Fn(&'a Ctx) -> What<'a>) -> Ou
     let (dim, at) = (c.origin().dim, if c.has(pos) { c.loaded_pos(pos)? } else { crate::entity::block_pos(c.origin().pos) });
     let ground = (c.s.config.world_type == "flat" && dim == Dim::Overworld).then(|| c.s.generator.spawn().1);
     let random = c.int("seed").filter(|s| *s != 0).map_or_else(rand::random, i64::from);
-    let w = c.s.world(dim);
+    let build = |c: &Ctx| {
+        let w = c.s.world(dim);
+        let setting = Setting { seed: c.s.seed, dim, ground, chunk: &|p| w.chunks.get(&p) };
+        gourd_worldgen::place::place(&setting, &what(c), at, random)
+    };
+    let mut built = build(c);
     let what = what(c);
     let (kind, name) = match &what {
         What::Feature(n) => ("feature", full(n)),
@@ -219,9 +224,16 @@ fn put(c: &mut Ctx, pos: &str, what: &dyn for<'a> Fn(&'a Ctx) -> What<'a>) -> Ou
         What::Template { name, .. } => ("template", full(name)),
         What::Jigsaw { .. } => ("jigsaw", String::new()),
     };
-    let setting = Setting { seed: c.s.seed, dim, ground, chunk: &|p| w.chunks.get(&p) };
-    let built = gourd_worldgen::place::place(&setting, &what, at, random).map_err(|e| match (e, kind) {
-        (Refusal::Unloaded, _) => tr!("argument.pos.unloaded"),
+    // nobody can tell how far a jigsaw gets
+    if kind == "jigsaw"
+        && let Err(Refusal::Unloaded(missing)) = &built
+    {
+        missing.iter().for_each(|p| c.s.request_chunk(dim, *p));
+        missing.iter().for_each(|p| c.s.load_chunk_now(dim, *p));
+        built = build(c);
+    }
+    let built = built.map_err(|e| match (e, kind) {
+        (Refusal::Unloaded(_), _) => tr!("argument.pos.unloaded"),
         (Refusal::Unknown, "template") => tr!("commands.place.template.invalid", name.clone()),
         _ => tr!(&format!("commands.place.{kind}.failed")),
     })?;
