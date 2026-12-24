@@ -39,17 +39,16 @@ impl Server {
         }
     }
     pub fn save_player(&mut self, id: EntityId) {
-        let spawn = self.spawn;
+        let dead = self.players.get(&id).is_some_and(|p| p.dead);
+        let back = dead.then(|| crate::survival::respawn_point(self, id));
         let Some(p) = self.players.get_mut(&id) else { return };
         let mut n = std::mem::replace(&mut p.saved, Nbt::Compound(vec![]));
         write(p, &mut n);
-        if p.dead {
+        if let Some((dim, pos, _)) = back {
             // comes back as if the respawn button had been pressed
-            n.set("Pos", [spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5].map(Nbt::from).to_vec());
-            n.set("Dimension", "minecraft:overworld");
-            let mut fresh = Vitals::default();
-            fresh.respawn = p.vitals.respawn;
-            write_vitals(&fresh, &mut n);
+            n.set("Pos", pos.map(Nbt::from).to_vec());
+            n.set("Dimension", format!("minecraft:{}", dim.name()));
+            write_vitals(&p.vitals.reborn(), &mut n);
         }
         p.saved = n.clone();
         if let Err(e) = self.storage.write_file(&path(p.profile.uuid), n) {

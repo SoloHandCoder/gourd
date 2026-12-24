@@ -160,6 +160,15 @@ pub fn enchant_bonus(item: &ItemStack, slot: usize, key: &str, hit: Hit) -> f64 
     }
     sum
 }
+/// Does something worn protect from this kind of damage altogether? Frost Walker does from hot ground.
+pub fn immune(b: &Body, damage_type: u16) -> bool {
+    let hit = Hit { damage_type: Some(damage_type), ..Default::default() };
+    b.equipment.iter().enumerate().any(|(slot, item)| {
+        let working = enchantments(item).into_iter().filter_map(|(e, _)| ENCHANTMENTS.get(e as usize));
+        let working = working.filter(|e| e.slots.iter().any(|s| slot_matches(s, slot)));
+        working.flat_map(|e| e.effects["minecraft:damage_immunity"].as_array().into_iter().flatten()).any(|p| requirements(&p["requirements"], hit))
+    })
+}
 fn requirements(r: &Value, hit: Hit) -> bool {
     if r.is_null() {
         return true;
@@ -276,10 +285,11 @@ pub fn wear(item: &mut ItemStack, amount: i32) -> bool {
     }
     let level = enchant(item, enchantment::UNBREAKING) as f64;
     let ignore = if in_tag("item", "enchantable/armor", item.id) { 2.0 * level / (5.0 + 5.0 * level) } else { level / (level + 1.0) };
-    let used = (0..amount).filter(|_| level == 0.0 || rand::random::<f64>() >= ignore).count() as i32;
-    let damage = item.damage() + used;
-    if damage < max {
-        item.set_damage(damage);
+    // no need to count further than it lasts: the amount can be anything
+    let left = max.saturating_sub(item.damage()).max(0);
+    let used = (0..amount).filter(|_| level == 0.0 || rand::random::<f64>() >= ignore).take(left as usize).count() as i32;
+    if used < left {
+        item.set_damage(item.damage() + used);
         return false;
     }
     item.take(1);

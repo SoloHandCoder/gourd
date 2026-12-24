@@ -137,12 +137,10 @@ impl Server {
     pub fn evaporates(&self, dim: Dim) -> bool {
         dim == Dim::Nether
     }
-    /// How much the time of day darkens the sky, 0-11.
+    /// How much the time of day and the weather darken the sky, 0-11.
     pub fn sky_darken(&self) -> u8 {
-        let angle = (self.day_time as f64 / 24000.0 - 0.25).rem_euclid(1.0);
-        let smooth = angle + ((1.0 - ((angle * std::f64::consts::PI).cos() + 1.0) / 2.0) - angle) / 3.0;
-        let light = ((smooth * std::f64::consts::TAU).cos() * 2.0 + 0.5).clamp(0.0, 1.0);
-        ((1.0 - light) * 11.0) as u8
+        let light = 15.0 - crate::mobs::sky_darkness(self.day_time) as f32;
+        (15.0 - self.weather.dim(light)) as u8
     }
     /// Light including the time of day, 0-15.
     pub fn light_at(&self, dim: Dim, p: BlockPos) -> u8 {

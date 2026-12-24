@@ -5,18 +5,21 @@ use crate::entity::{EntityId, Kind, Vec3, distance};
 use crate::physics;
 use crate::progress::Facts;
 use crate::server::Server;
+use crate::stats;
 use crate::survival::{self, Cause, hurt};
-use gourd_data::{damage_type, effect, entity as e, item, packet::play_s2c as s2c, sound, state};
+use gourd_data::{attribute, damage_type, effect, entity as e, item, packet::play_s2c as s2c, sound, state};
 use gourd_protocol::{ItemStack, Packet};
 use gourd_world::BlockPos;
 use rand::random_range;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     /// Melee hit.
     Hit(EntityId),
     /// The environment hurts the mob itself.
     Hurt(u16, f32),
+    /// Too many press against it: these.
+    Crush(Vec<EntityId>),
     /// Catches fire for some ticks.
     Burn(i32),
     Shoot(Shot, EntityId),
@@ -44,7 +47,9 @@ pub enum Act {
 
 pub fn run(s: &mut Server, acts: Vec<(EntityId, Act)>) {
     for (id, a) in acts {
-        if s.body(id).is_some() {
+        // earlier acts of the same tick may have killed or removed it
+        let still_there = s.entity(id).is_none_or(|e| !e.removed && e.mob().is_none_or(super::Mob::alive));
+        if still_there || matches!(a, Act::Vanish | Act::Event(_) | Act::Sound(..)) {
             act(s, id, a);
         }
     }
@@ -56,6 +61,13 @@ fn act(s: &mut Server, id: EntityId, a: Act) {
     match a {
         Act::Hit(t) => hit(s, id, t),
         Act::Hurt(kind, amount) => drop(hurt(s, id, amount, Cause::new(kind))),
+        Act::Crush(mut crowd) => {
+            // others of the crowd may have been crushed in this tick, which makes room
+            crowd.retain(|c| s.entity(*c).is_none_or(|e| !e.removed && e.mob().is_none_or(super::Mob::alive)));
+            if crowd.len() >= s.rules.max_entity_cramming.max(1) as usize {
+                hurt(s, id, 6.0, Cause::new(gourd_data::damage_type::CRAMMING));
+            }
+        }
         Act::Burn(ticks) => survival::ignite(s, id, ticks),
         Act::Shoot(shot, t) => shoot(s, id, shot, t),
         Act::Explode(power) => {
@@ -155,8 +167,16 @@ fn hit(s: &mut Server, id: EntityId, target: EntityId) {
     if b.dim != t.dim {
         return;
     }
-    let (kind, damage) = (b.kind, b.attribute("attack_damage") as f32);
+    let (kind, weapon, yaw) = (b.kind, b.equipment[0].clone(), (b.yaw as f64).to_radians());
     let kind_of = if kind == e::BEE { damage_type::STING } else { damage_type::MOB_ATTACK };
+    let with = stats::Hit { damage_type: Some(kind_of), target: Some(t.kind), direct: Some(kind) };
+    let bonus = |key| stats::enchant_bonus(&weapon, 0, key, with);
+    let mut damage = (stats::attribute(b, attribute::ATTACK_DAMAGE) + bonus("damage")) as f32;
+    if kind == e::IRON_GOLEM && damage >= 1.0 {
+        damage = damage / 2.0 + random_range(0..damage as i32) as f32;
+    }
+    let push = stats::attribute(b, attribute::ATTACK_KNOCKBACK) + bonus("knockback");
+    let (burning, difficulty) = (b.living.fire > 0, s.difficulty());
     s.send_watchers(id, Packet::new(s2c::SWING_ANIMATION).varint(id).varint(0).varint(1).varint(6), false);
     if matches!(kind, e::IRON_GOLEM | e::RAVAGER | e::HOGLIN | e::ZOGLIN | e::WARDEN) {
         event(s, id, 4);
@@ -169,17 +189,36 @@ fn hit(s: &mut Server, id: EntityId, target: EntityId) {
         let (owner, dim, pos) = (p.profile.uuid, p.body.dim, p.body.pos);
         set_pets(s, dim, pos, owner, id);
     }
+    if push > 0.0 && !matches!(kind, e::IRON_GOLEM | e::HOGLIN | e::ZOGLIN) {
+        survival::knockback(s, target, push * 0.5, -yaw.sin(), yaw.cos());
+    }
     if matches!(kind, e::IRON_GOLEM | e::HOGLIN | e::ZOGLIN)
         && let Some(t) = s.body_mut(target)
     {
-        t.vel[1] += 0.4;
+        t.vel[1] += 0.4 * (1.0 - stats::attribute(t, attribute::KNOCKBACK_RESISTANCE)).max(0.0);
         t.push = true;
+    }
+    crate::combat::burden(s, target, &weapon);
+    let zombie = gourd_data::entity_type(kind).supers.contains(&"Zombie");
+    if zombie && weapon.is_empty() && burning && random_range(0.0..1.0) < difficulty as f32 * 0.3 {
+        survival::ignite(s, target, 40 * difficulty);
     }
     if matches!(kind, e::SLIME | e::MAGMA_CUBE) {
         cry(s, id, sound::ENTITY_SLIME_ATTACK, 1.0);
     }
     if let Some((effect, level, ticks)) = def(kind).and_then(|d| d.hit_effect) {
-        survival::add_effect(s, target, effect, level, ticks);
+        // peaceful, easy, normal, hard
+        let by_difficulty = |seconds: [i32; 4]| seconds[difficulty.clamp(0, 3) as usize] * 20;
+        let ticks = match kind {
+            e::CAVE_SPIDER => by_difficulty([0, 0, 7, 15]),
+            e::BEE => by_difficulty([0, 0, 10, 18]),
+            e::HUSK if !weapon.is_empty() => 0,
+            e::HUSK => ticks * difficulty,
+            _ => ticks,
+        };
+        if ticks > 0 {
+            survival::add_effect(s, target, effect, level, ticks);
+        }
     }
     if kind == e::BEE
         && let Some(e) = s.entity_mut(id)
@@ -199,10 +238,12 @@ fn shoot(s: &mut Server, id: EntityId, shot: Shot, target: EntityId) {
     let half = t.ty().height * t.scale * 0.5;
     let to = [t.pos[0], t.pos[1] + half, t.pos[2]];
     let flat = (to[0] - from[0]).hypot(to[2] - from[2]);
+    // arrows of the same archer differ, and are a bit better on higher difficulties
+    let arrow = 2.0 + s.difficulty() as f32 * 0.11 + 0.57425 * (random_range(0.0..1.0) - random_range(0.0..1.0f32));
     // projectile, speed, how much to aim above, spread, damage, sound
     let (kind, speed, rise, spread, damage, sound) = match shot {
-        Shot::Bow => (e::ARROW, 1.6, 0.2, 0.06, 2.0, sound::ENTITY_SKELETON_SHOOT),
-        Shot::Crossbow => (e::ARROW, 1.6, 0.2, 0.06, 2.0, sound::ITEM_CROSSBOW_SHOOT),
+        Shot::Bow => (e::ARROW, 1.6, 0.2, 0.06, arrow, sound::ENTITY_SKELETON_SHOOT),
+        Shot::Crossbow => (e::ARROW, 1.6, 0.2, 0.06, arrow, sound::ITEM_CROSSBOW_SHOOT),
         Shot::Trident => (e::TRIDENT, 1.6, 0.2, 0.06, 8.0, sound::ENTITY_DROWNED_SHOOT),
         Shot::Potion => (e::SPLASH_POTION, 0.75, 0.2, 0.06, 0.0, sound::ENTITY_WITCH_THROW),
         Shot::Fireballs => (e::SMALL_FIREBALL, 1.0, 0.0, 0.05, 5.0, sound::ENTITY_BLAZE_SHOOT),
@@ -274,21 +315,36 @@ fn mix(a: u8, b: u8) -> u8 {
 }
 
 pub fn convert(s: &mut Server, id: EntityId, into: u16) {
+    super::dismount(s, id);
+    for rider in s.body(id).map_or(vec![], |b| b.passengers.clone()) {
+        super::dismount(s, rider);
+    }
     let Some(old) = s.entity_mut(id) else { return };
     old.removed = true;
-    let (dim, pos, yaw, gear) = (old.body.dim, old.body.pos, old.body.yaw, old.body.equipment.clone());
+    let (dim, pos, yaw, gear, leash) = (old.body.dim, old.body.pos, old.body.yaw, old.body.equipment.clone(), old.body.leash);
+    let kept = ["drop_chances", "CanPickUpLoot"].map(|k| (k, old.body.nbt.get(k).cloned()));
     let Some(m) = old.mob() else { return };
     let (small, name, persistent, villager, age) = (m.small, m.name.clone(), m.persistent, m.villager.clone(), m.age);
-    spawn_with(s, dim, pos, into, |b, m| {
-        (b.yaw, b.equipment) = (yaw, gear);
-        (m.small, m.name, m.persistent) = (small || into == e::ZOMBIE_VILLAGER && age < 0, name, persistent);
+    let healer = m.cure.and_then(|c| c.1);
+    let new = spawn_with(s, dim, pos, into, |b, m| {
+        (b.yaw, b.equipment, b.leash) = (yaw, gear, leash);
+        kept.into_iter().filter_map(|(k, v)| Some((k, v?))).for_each(|(k, v)| b.nbt.set(k, v));
+        // villagers grow up, their undead cousins don't
+        m.small = into != e::VILLAGER && (small || into == e::ZOMBIE_VILLAGER && age < 0);
+        m.age = if into == e::VILLAGER && small { -24000 } else { 0 };
+        (m.name, m.persistent) = (name, persistent);
         m.villager = villager.or(m.villager.take());
-        if into == e::VILLAGER {
-            m.age = if small { -24000 } else { 0 };
-        }
     });
     if into == e::DROWNED {
         s.sound(dim, pos, sound::ENTITY_ZOMBIE_CONVERTED_TO_DROWNED, 5, 1.0, 1.0, None);
+    }
+    if let Some(new) = new.filter(|_| into == e::VILLAGER) {
+        survival::add_effect(s, new, effect::NAUSEA, 0, 200);
+        s.level_event(dim, crate::entity::block_pos(pos), 1027, 0, None);
+        let healer = s.players.values().find(|p| Some(p.profile.uuid) == healer).map(|p| p.body.id);
+        if let Some(p) = healer {
+            crate::progress::trigger(s, p, "cured_zombie_villager", Facts { entity: Some(new), ..Default::default() });
+        }
     }
 }
 
@@ -402,7 +458,22 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
     let on_fire = b.meta.get(gourd_data::metadata::ENTITY_DATA_SHARED_FLAGS_ID).and_then(|mut r| r.u8().ok()).unwrap_or(0) & 1 != 0;
     // saddles, armour and what it picked up
     let gear: Vec<ItemStack> = b.gear.to_vec();
-    let worn: Vec<ItemStack> = b.equipment.iter().filter(|i| !i.is_empty() && by_player && random_range(0..1000) < 85).cloned().collect();
+    let chances = b.nbt.get("drop_chances");
+    let mut worn = vec![];
+    for (slot, item) in b.equipment.iter().enumerate().filter(|i| !i.1.is_empty()) {
+        // above 1 it always drops, and unharmed: something it was given or picked up
+        let chance = chances.and_then(|c| c.f64(super::save::SLOTS[slot])).unwrap_or(0.085);
+        if !(by_player || chance > 1.0) || rand::random::<f64>() >= chance {
+            continue;
+        }
+        let mut item = item.clone();
+        let max = stats::max_damage(&item);
+        if max > 0 && chance <= 1.0 {
+            // they didn't take care of their things
+            item.set_damage(max - random_range(0..1 + random_range(0..(max - 3).max(1))));
+        }
+        worn.push(item);
+    }
     super::dismount(s, id);
     for p in s.body(id).map_or(vec![], |b| b.passengers.clone()) {
         super::dismount(s, p);
@@ -462,8 +533,10 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
     if kind == e::WITHER && s.rules.mob_drops {
         loot.push(ItemStack::new(item::NETHER_STAR, 1));
     }
-    loot.extend(gear);
-    loot.extend(worn);
+    if s.rules.mob_drops {
+        loot.extend(gear);
+        loot.extend(worn);
+    }
     for i in loot {
         let r = || random_range(-0.1..0.1);
         s.drop_item(dim, pos, [r(), 0.2, r()], i, 10);

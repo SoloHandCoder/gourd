@@ -19,15 +19,17 @@ const HELP: &str = "Usage:
 pub fn run(args: &[String]) -> Option<Result<()>> {
     let (command, rest) = args.split_first()?;
     let option = |name: &str| rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)).map(PathBuf::from);
-    let first = rest.first().filter(|a| !a.starts_with("--"));
+    // the values of options are not what we look for
+    let first = rest.iter().enumerate().find(|(i, a)| !a.starts_with("--") && (*i == 0 || !rest[i - 1].starts_with("--"))).map(|a| a.1);
     Some(match command.as_str() {
         "new-plugin" => match first {
             Some(name) => new_plugin(name, option("--gourd").as_deref()),
             None => Err(anyhow::anyhow!("How should it be called? For example: gourd new-plugin my-first-plugin")),
         },
         "build-plugin" => {
-            let to = option("--to").unwrap_or_else(|| "plugins".into());
-            build_plugin(Path::new(first.map_or(".", |f| f)), &to).map(|_| ())
+            let dir = Path::new(first.map_or(".", |f| f));
+            let to = option("--to").unwrap_or_else(|| plugin_folder(Path::new("."), dir));
+            build_plugin(dir, &to).map(|_| ())
         }
         "init" => crate::Config::load("gourd.toml").map(|_| println!("gourd.toml is ready")),
         "--version" | "-V" => {
@@ -78,6 +80,17 @@ pub fn new_plugin(name: &str, gourd: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+/// Where the server looks for plugins, if this runs in its folder `here` or in a project inside of that.
+fn plugin_folder(here: &Path, project: &Path) -> PathBuf {
+    let set = |dir: &Path| -> Option<PathBuf> {
+        let config: toml::Table = std::fs::read_to_string(dir.join("gourd.toml")).ok()?.parse().ok()?;
+        Some(dir.join(config.get("plugin_dir").and_then(|d| d.as_str()).filter(|d| !d.is_empty()).unwrap_or("plugins")))
+    };
+    let above = here.join("..");
+    let inside = here.join(project).canonicalize().ok().is_some_and(|p| here.canonicalize().is_ok_and(|h| h == p));
+    set(here).or_else(|| set(&above).filter(|_| inside)).unwrap_or_else(|| here.join("plugins"))
+}
+
 /// Builds the plugin in `dir` and copies the result to `to`. Returns the new file.
 pub fn build_plugin(dir: &Path, to: &Path) -> Result<PathBuf> {
     ensure!(dir.join("Cargo.toml").exists(), "there is no plugin project in {} (no Cargo.toml)", dir.display());
@@ -125,6 +138,27 @@ fn ensure_target() -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn plugins_go_where_the_server_looks() {
+        let base = std::env::temp_dir().join(format!("gourd-where-{}", std::process::id()));
+        let project = base.join("my-plugin");
+        std::fs::create_dir_all(&project).unwrap();
+        assert_eq!(plugin_folder(&base, Path::new("my-plugin")), base.join("plugins"));
+        std::fs::write(base.join("gourd.toml"), "plugin_dir = \"mods\"\n").unwrap();
+        assert_eq!(plugin_folder(&base, Path::new("my-plugin")), base.join("mods"));
+        // in the folder of the project itself
+        assert_eq!(plugin_folder(&project, Path::new(".")), project.join("../mods"));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
+    fn options_can_come_first() {
+        let base = std::env::temp_dir().join(format!("gourd-options-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let gourd = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").to_string_lossy().into_owned();
+        run(&["new-plugin".into(), "--gourd".into(), gourd, base.join("first").to_string_lossy().into_owned()]).unwrap().unwrap();
+        assert!(std::fs::read_to_string(base.join("first/Cargo.toml")).unwrap().contains("path = "));
+        std::fs::remove_dir_all(base).unwrap();
+    }
     #[test]
     fn project_from_template() {
         let base = std::env::temp_dir().join(format!("gourd-new-{}", std::process::id()));

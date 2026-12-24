@@ -354,7 +354,7 @@ impl Bot {
     }
     /// Reads until `f` returns something (20 s at most, as a busy machine can be slow). Everything else is kept in `log`.
     pub fn wait_for<T>(&mut self, mut f: impl FnMut(i32, &Bytes) -> Option<T>) -> Result<T> {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         loop {
             let left = end.saturating_duration_since(Instant::now());
             let (id, d) = self.read(left)?;

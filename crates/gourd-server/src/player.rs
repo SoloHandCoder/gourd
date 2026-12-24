@@ -61,8 +61,6 @@ pub struct Player {
     pub ender_chest: Vec<ItemStack>,
     /// Decides what enchanting tables offer; changes with every enchantment.
     pub enchant_seed: i32,
-    /// Trade with a villager, see `mobs/trade.rs`.
-    pub trade: Option<crate::mobs::trade::Session>,
     /// Health, hunger, experience, effects: see `survival.rs`.
     pub vitals: crate::survival::Vitals,
     /// Keeps an eye on what the client sends, see `guard.rs`.
@@ -192,7 +190,6 @@ impl Server {
             sync: Default::default(),
             ender_chest: vec![ItemStack::EMPTY; 27],
             enchant_seed: rand::random(),
-            trade: None,
             vitals: Default::default(),
             guard: Default::default(),
             viewer: Default::default(),
@@ -217,6 +214,9 @@ impl Server {
             profile,
         };
         self.load_player(&mut p);
+        if p.saved.get("Pos").is_none() {
+            p.body.pos = crate::survival::spawn_place(self);
+        }
         crate::progress::load(self, &mut p);
         p.view_distance = p.info.view_distance.clamp(2, self.config.view_distance);
         let name = p.profile.name.clone();
@@ -295,7 +295,6 @@ impl Server {
             _ => return,
         }
         crate::containers::close(self, id);
-        crate::mobs::trade::close(self, id);
         crate::mobs::dismount(self, id);
         let name = self.players[&id].profile.name.clone();
         let mut e = Event::Quit { player: id, message: Some(Text::translate("multiplayer.player.left", [name.clone().into()]).color("yellow")) };

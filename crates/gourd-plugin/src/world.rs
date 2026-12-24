@@ -83,7 +83,8 @@ impl World {
     pub fn set_block(&self, pos: impl Into<BlockPos>, block: impl AsRef<str>) {
         act(Request::SetBlock(self.0, pos.into(), block.as_ref().into()));
     }
-    /// Fills a box between two corners and returns how many blocks changed. At most 500,000 blocks at once.
+    /// Fills a box between two corners and returns how many blocks changed. At most 500,000 blocks at once,
+    /// and at most 400 chunks that aren't loaded yet.
     #[track_caller]
     pub fn fill(&self, a: impl Into<BlockPos>, b: impl Into<BlockPos>, block: impl AsRef<str>) -> u32 {
         ask(Request::Fill(self.0, a.into(), b.into(), block.as_ref().into(), None))

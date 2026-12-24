@@ -66,6 +66,12 @@ pub struct Vitals {
     sent_modifiers: Vec<crate::stats::Modifier>,
     sent_bases: std::collections::BTreeMap<&'static str, f64>,
 }
+impl Vitals {
+    /// What is left of them after dying. The experience is gone already, unless it is meant to be kept.
+    pub fn reborn(&self) -> Self {
+        Self { respawn: self.respawn, xp_level: self.xp_level, xp_progress: self.xp_progress, xp_total: self.xp_total, ..Default::default() }
+    }
+}
 impl Default for Vitals {
     fn default() -> Self {
         Self {
@@ -164,13 +170,19 @@ pub struct Cause {
     pub attacker: Option<EntityId>,
     /// What touched the target (the arrow itself).
     pub direct: Option<EntityId>,
+    /// Where it came from, if that isn't where `direct` is.
+    pub at: Option<Vec3>,
 }
 impl Cause {
     pub fn new(kind: u16) -> Self {
-        Self { kind, attacker: None, direct: None }
+        Self { kind, attacker: None, direct: None, at: None }
     }
     pub fn by(kind: u16, attacker: EntityId) -> Self {
-        Self { kind, attacker: Some(attacker), direct: Some(attacker) }
+        Self { kind, attacker: Some(attacker), direct: Some(attacker), at: None }
+    }
+    /// Where it came from: this decides about knockback and shields.
+    pub fn origin(&self, s: &Server) -> Option<Vec3> {
+        self.at.or_else(|| Some(s.body(self.direct?)?.pos))
     }
     /// Is the damage type in a `damage_type` tag?
     pub fn is(&self, tag: &str) -> bool {
@@ -216,7 +228,9 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     if let Some(done) = crate::devices::hurt(s, target, amount, cause) {
         return done;
     }
-    let Some(old) = health(s, target).filter(|h| *h > 0.0) else { return false };
+    if health(s, target).is_none_or(|h| h <= 0.0) {
+        return false;
+    }
     let unstoppable = cause.is("bypasses_invulnerability");
     let b = s.body(target).expect("living entities have a body");
     let is_fire = cause.is("is_fire");
@@ -226,6 +240,7 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     }
     if is_fire && (b.ty().fire_immune || effects::has(b, effect::FIRE_RESISTANCE))
         || cause.is("is_fall") && in_tag("entity_type", "fall_damage_immune", b.kind)
+        || crate::stats::immune(b, cause.kind)
     {
         return false;
     }
@@ -261,9 +276,8 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     let mut e = Event::Damage { target, source: cause.attacker, amount, cancelled: false };
     s.fire(&mut e);
     let Event::Damage { mut amount, cancelled: false, .. } = e else { return false };
-    if health(s, target).is_none() {
-        return false;
-    }
+    // a plugin may have healed, killed or removed it meanwhile
+    let Some(old) = health(s, target).filter(|h| *h > 0.0) else { return false };
     let Some(shielded) = crate::bosses::shield(s, target, amount, cause) else { return false };
     amount = shielded;
     crate::sleep::wake(s, target);
@@ -349,11 +363,13 @@ fn reduce(s: &mut Server, target: EntityId, mut amount: f32, cause: Cause) -> f3
         let breach = cause.direct.and_then(|d| s.body(d)).map_or(0, |d| enchant(&d.equipment[0], enchantment::BREACH));
         amount = after_armor(amount, armor, toughness, 0.15 * breach as f32);
     }
-    let b = s.body(target).unwrap();
     if !cause.is("bypasses_effects") {
-        if let Some(l) = effects::level(b, effect::RESISTANCE).filter(|_| !cause.is("bypasses_resistance")) {
-            amount *= (1.0 - 0.2 * (l + 1) as f32).max(0.0);
+        if let Some(l) = effects::level(s.body(target).unwrap(), effect::RESISTANCE).filter(|_| !cause.is("bypasses_resistance")) {
+            let left = amount * (1.0 - 0.2 * (l + 1) as f32).max(0.0);
+            crate::progress::resisted(s, target, cause, amount - left);
+            amount = left;
         }
+        let b = s.body(target).unwrap();
         if !cause.is("bypasses_enchantments") {
             let hit = Hit { damage_type: Some(cause.kind), ..Default::default() };
             let points: f64 = (2..6).map(|i| enchant_bonus(&b.equipment[i], i, "damage_protection", hit)).sum();
@@ -371,7 +387,8 @@ fn after_armor(damage: f32, armor: f32, toughness: f32, pierce: f32) -> f32 {
 fn show_damage(s: &mut Server, target: EntityId, cause: Cause) {
     let id = |e: Option<EntityId>| e.map_or(0, |e| e + 1);
     let p = Packet::new(s2c::DAMAGE_EVENT).varint(target).varint(cause.kind as i32).varint(id(cause.attacker)).varint(id(cause.direct));
-    s.send_watchers(target, p.bool(false), true);
+    let p = p.bool(cause.at.is_some());
+    s.send_watchers(target, cause.at.into_iter().flatten().fold(p, Packet::f64), true);
 }
 fn cry(s: &Server, id: EntityId, dead: bool, cause: Cause) {
     let Some(b) = s.body(id).filter(|b| !b.marked(crate::entity::mark::SILENT)) else { return };
@@ -418,8 +435,9 @@ pub fn knockback(s: &mut Server, id: EntityId, power: f64, x: f64, z: f64) {
     b.push = true;
 }
 fn knock_from(s: &mut Server, target: EntityId, power: f64, cause: Cause) {
-    let (Some(b), Some(d)) = (s.body(target), cause.direct.and_then(|d| s.body(d))) else { return };
-    let (mut x, mut z) = if cause.is("is_projectile") { (d.vel[0], d.vel[2]) } else { (b.pos[0] - d.pos[0], b.pos[2] - d.pos[2]) };
+    let (Some(b), Some(from)) = (s.body(target), cause.origin(s)) else { return };
+    let shot = cause.direct.and_then(|d| s.body(d)).filter(|_| cause.is("is_projectile"));
+    let (mut x, mut z) = shot.map_or((b.pos[0] - from[0], b.pos[2] - from[2]), |d| (d.vel[0], d.vel[2]));
     if x.hypot(z) < 1e-3 {
         (x, z) = (rand::random::<f64>() - 0.5, rand::random::<f64>() - 0.5);
     }
@@ -487,7 +505,7 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     p.body.living.fire = 0;
     p.body.meta.set(metadata::ENTITY_DATA_POSE, |m| m.varint(7));
     let (dim, eye) = (p.body.dim, p.body.eye());
-    let xp = (p.vitals.xp_level * 7).min(100);
+    let xp = p.vitals.xp_level.saturating_mul(7).min(100);
     if !rules.keep_inventory {
         (p.vitals.xp_level, p.vitals.xp_progress, p.vitals.xp_total) = (0, 0.0, 0);
     }
@@ -574,7 +592,7 @@ pub fn level_cost(level: i32) -> i32 {
     match level {
         ..15 => 7 + 2 * level,
         15..30 => 37 + 5 * (level - 15),
-        _ => 112 + 9 * (level - 30),
+        _ => 9i32.saturating_mul(level - 30).saturating_add(112),
     }
 }
 /// Gives (or takes) experience points.
@@ -589,11 +607,11 @@ pub fn add_xp(s: &mut Server, player: EntityId, points: i32) {
         v.xp_level -= 1;
         have += level_cost(v.xp_level) as i64;
     }
-    while have >= level_cost(v.xp_level) as i64 {
+    while have >= level_cost(v.xp_level) as i64 && v.xp_level < i32::MAX {
         have -= level_cost(v.xp_level) as i64;
-        v.xp_level += 1;
+        v.xp_level = v.xp_level.saturating_add(1);
     }
-    v.xp_progress = (have.max(0) as f64 / level_cost(v.xp_level) as f64) as f32;
+    v.xp_progress = (have.max(0) as f64 / level_cost(v.xp_level) as f64).min(1.0) as f32;
     let level = v.xp_level;
     send_xp(p);
     if level / 5 > before / 5 {
@@ -666,12 +684,14 @@ fn tick_food(s: &mut Server, id: EntityId) {
         v.food_timer = 0;
     }
     if difficulty == 0
+        && heals
         && let Some(p) = s.players.get_mut(&id)
     {
         if age % 10 == 0 {
             p.vitals.food = (p.vitals.food + 1).min(20);
         }
         if age % 20 == 0 {
+            p.vitals.saturation = (p.vitals.saturation + 1.0).min(20.0);
             heal(s, id, 1.0);
         }
     }
@@ -822,6 +842,15 @@ fn tick_surroundings(s: &mut Server, id: EntityId) {
     let ty = b.ty();
     let w = s.world(b.dim);
     let mut a = around(w, b);
+    if let Some(p) = s.players.get(&id) {
+        let eye = match pose(w, p) {
+            5 => 1.27,
+            1 | 3 | 4 => 0.4,
+            _ => b.ty().eye,
+        };
+        let eye = [b.pos[0], b.pos[1] + eye * b.scale, b.pos[2]];
+        a.choking = p.vitals.sleeping.is_none() && crate::physics::smothers(w, eye, b.ty().width * b.scale);
+    }
     let below = w.get(block_pos([b.pos[0], b.pos[1] - 0.2, b.pos[2]]));
     let mortal = s.players.get(&id).is_none_or(|p| p.can_be_hurt());
     let rain = b.living.fire > 0 && s.rains_on(b.dim, block_pos(b.eye()));
@@ -919,6 +948,8 @@ fn tick_surroundings(s: &mut Server, id: EntityId) {
 }
 
 fn tick_player(s: &mut Server, id: EntityId) {
+    let Some(p) = s.players.get(&id) else { return };
+    let pose = pose(s.world(p.body.dim), p);
     let Some(p) = s.players.get_mut(&id) else { return };
     p.vitals.swing = p.vitals.swing.saturating_add(1);
     p.vitals.still += 1;
@@ -933,7 +964,6 @@ fn tick_player(s: &mut Server, id: EntityId) {
         send_health(p);
         return crate::mining::tick(s, id);
     }
-    let pose = pose(p);
     p.body.meta.set(metadata::ENTITY_DATA_POSE, |m| m.varint(pose));
     p.vitals.cooldowns.retain(|_, end| *end > s.tick);
     if p.can_be_hurt() {
@@ -947,14 +977,31 @@ fn tick_player(s: &mut Server, id: EntityId) {
     send_health(p);
     send_attributes(s, id);
 }
-/// Pose other players see: 0 standing, 1 gliding, 2 sleeping, 4 riptide, 5 sneaking.
-fn pose(p: &crate::player::Player) -> i32 {
-    match () {
-        _ if p.vitals.sleeping.is_some() => 2,
-        _ if p.vitals.gliding.is_some() => 1,
-        _ if p.vitals.spin > 0 => 4,
+/// Pose other players see: 0 standing, 1 gliding, 2 sleeping, 3 swimming or crawling, 4 riptide, 5 sneaking.
+fn pose(w: &World, p: &crate::player::Player) -> i32 {
+    let b = &p.body;
+    let wanted = match () {
+        _ if p.vitals.sleeping.is_some() => return 2,
+        _ if p.vitals.gliding.is_some() => return 1,
+        _ if p.sprinting && !p.flying && b.vehicle.is_none() && submerged(w, b.eye(), 1) => return 3,
+        _ if p.vitals.spin > 0 => return 4,
         _ if p.sneaking && !p.flying => 5,
         _ => 0,
+    };
+    // whoever doesn't fit bends down like the client does
+    let fits = |height: f64| {
+        let r = b.ty().width * b.scale / 2.0 - 1e-3;
+        let area = gourd_data::Aabb {
+            min: [b.pos[0] - r, b.pos[1] + 1e-3, b.pos[2] - r],
+            max: [b.pos[0] + r, b.pos[1] + height * b.scale - 1e-3, b.pos[2] + r],
+        };
+        crate::physics::is_free(w, area)
+    };
+    let free = p.gamemode == crate::player::GameMode::Spectator || b.vehicle.is_some();
+    match wanted {
+        _ if free || fits(if wanted == 5 { 1.5 } else { 1.8 }) || !fits(0.6) => wanted,
+        _ if fits(1.5) => 5,
+        _ => 3,
     }
 }
 
@@ -1092,8 +1139,29 @@ pub fn respawn_point(s: &mut Server, id: EntityId) -> (Dim, Vec3, bool) {
     {
         return (r.dim, at, false);
     }
+    (Dim::Overworld, spawn_place(s), own.is_some())
+}
+/// Where somebody without a bed appears: anywhere on the ground within `respawn_radius` of the world's spawn.
+pub fn spawn_place(s: &mut Server) -> Vec3 {
     let (x, y, z) = s.spawn;
-    (Dim::Overworld, [x as f64 + 0.5, y as f64, z as f64 + 0.5], own.is_some())
+    let radius = s.rules.respawn_radius.clamp(0, 128);
+    let middle = [x as f64 + 0.5, y as f64, z as f64 + 0.5];
+    s.load_chunk_now(Dim::Overworld, (x >> 4, z >> 4));
+    let w = s.world(Dim::Overworld);
+    let room = |[x, y, z]: Vec3| gourd_data::Aabb { min: [x - 0.3, y, z - 0.3], max: [x + 0.3, y + 1.8, z + 0.3] };
+    let free = |at: Vec3| {
+        crate::physics::is_free(w, room(at)) && [0.0, 1.0].iter().all(|up| info(w.get(block_pos([at[0], at[1] + up, at[2]]))).fluid_kind() == 0)
+    };
+    let ground = |(x, z): (i32, i32)| {
+        let y = w.chunk_at((x, 0, z))?.surface(x, z);
+        let at = [x as f64 + 0.5, y as f64, z as f64 + 0.5];
+        (info(w.get((x, y - 1, z))).face_sturdy(1) && free(at) && w.border.contains(at[0], at[2])).then_some(at)
+    };
+    let any = || (x + rand::random_range(-radius..=radius), z + rand::random_range(-radius..=radius));
+    let found = if radius == 0 { None } else { (0..200).find_map(|_| ground(any())) };
+    // the exact spot may have been built over
+    let above = |at: Vec3| (0..w.dim.min_y() + w.dim.height() - y).map(|up| [at[0], at[1] + up as f64, at[2]]).find(|at| free(*at));
+    found.or_else(|| above(middle)).unwrap_or(middle)
 }
 
 /// The respawn button.
@@ -1108,7 +1176,7 @@ pub fn respawn(s: &mut Server, id: EntityId) {
         _ => (dim, pos, 0.0, 0.0),
     };
     let Some(p) = s.players.get_mut(&id).filter(|p| p.dead) else { return };
-    p.vitals = Vitals { respawn: point.filter(|_| !missing), ..Default::default() };
+    p.vitals = Vitals { respawn: point.filter(|_| !missing), ..p.vitals.reborn() };
     p.dead = false;
     p.body.portal.stay();
     p.sprinting = false;

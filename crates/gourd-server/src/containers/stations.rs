@@ -3,6 +3,7 @@ use super::click::{View, fits_in_items};
 use super::enchanting::{self, Offer};
 use crate::components::{Enchants, ItemExt, holder_set, repairs};
 use crate::crafting;
+use crate::mobs::trade::Offer as Trade;
 use gourd_data::{ENCHANTMENTS, component, in_tag, item, item_components, name_of, sound};
 use gourd_protocol::{ItemStack, Nbt, Text, compound};
 
@@ -28,6 +29,7 @@ pub enum Kind {
     Crafter,
     Lectern,
     Beacon,
+    Merchant,
     // these have no window
     Jukebox,
     Bookshelf,
@@ -57,6 +59,8 @@ pub struct Station {
     pub disabled: u16,
     /// The jukebox a chest stands on.
     pub playlist: Option<gourd_world::BlockPos>,
+    /// What a merchant offers.
+    pub trades: Vec<Trade>,
 }
 impl Default for Station {
     fn default() -> Self {
@@ -71,6 +75,7 @@ impl Default for Station {
             offers: Default::default(),
             disabled: 0,
             playlist: None,
+            trades: vec![],
         }
     }
 }
@@ -94,6 +99,8 @@ pub enum Fx {
     Sound(u16),
     /// World event at the block.
     Event(i32),
+    /// An offer of the merchant was taken.
+    Traded(usize),
     /// The anvil may take damage.
     AnvilUsed,
 }
@@ -103,7 +110,7 @@ impl Kind {
     pub fn result(self) -> Option<usize> {
         match self {
             Kind::Inventory | Kind::Crafting => Some(0),
-            Kind::Anvil | Kind::Grindstone | Kind::Cartography => Some(2),
+            Kind::Anvil | Kind::Grindstone | Kind::Cartography | Kind::Merchant => Some(2),
             Kind::Stonecutter => Some(1),
             Kind::Smithing | Kind::Loom => Some(3),
             Kind::Crafter => Some(45),
@@ -114,7 +121,7 @@ impl Kind {
     pub fn loose(self) -> usize {
         match self {
             Kind::Crafting => 10,
-            Kind::Anvil | Kind::Grindstone | Kind::Cartography => 3,
+            Kind::Anvil | Kind::Grindstone | Kind::Cartography | Kind::Merchant => 3,
             Kind::Smithing | Kind::Loom => 4,
             Kind::Stonecutter | Kind::Enchanting => 2,
             Kind::Crafter | Kind::Beacon => 1,
@@ -180,10 +187,47 @@ impl View {
             Kind::Smithing => self.own[3] = crafting::smith(&self.own[0], &self.own[1], &self.own[2]),
             Kind::Enchanting => self.station.offers = enchanting::offers(&self.own[0], self.station.shelves, self.station.seed),
             Kind::Loom => self.own[3] = self.weave(),
+            Kind::Merchant => self.own[2] = self.trade().map_or(ItemStack::EMPTY, |(i, _)| self.station.trades[i].gives.clone()),
             Kind::Cartography => {
                 self.own[2] = crate::maps::work(&self.own[0], &self.own[1], &self.maps);
             }
             _ => {}
+        }
+    }
+
+    /// The offer that is paid for, and whether the payment lies the other way round.
+    fn trade(&self) -> Option<(usize, bool)> {
+        let trades = &self.station.trades;
+        // the first one stands for "nothing chosen", as for the client
+        let chosen = usize::try_from(self.station.selected).ok().filter(|i| (1..trades.len()).contains(i));
+        [false, true].into_iter().find_map(|swapped| {
+            let (a, b) = if swapped { (&self.own[1], &self.own[0]) } else { (&self.own[0], &self.own[1]) };
+            let i = chosen.filter(|i| trades[*i].paid(a, b)).or_else(|| trades.iter().position(|t| chosen.is_none() && t.paid(a, b)))?;
+            Some((i, swapped))
+        })
+    }
+    /// An offer was picked from the list: moves the payment into place.
+    pub fn pick_trade(&mut self, i: usize) {
+        let Some(t) = self.station.trades.get(i).cloned() else { return };
+        self.station.selected = i as i32;
+        for k in 0..2 {
+            let mut old = std::mem::take(&mut self.own[k]);
+            self.move_to(&mut old, 3, 39, true);
+            self.own[k] = old;
+        }
+        if !self.own[0].is_empty() || !self.own[1].is_empty() {
+            return;
+        }
+        for (want, k) in [(&t.wants, 0), (&t.also, 1)] {
+            for i in 9..45 {
+                let (to, from) = (&mut self.own[k], &mut self.inv[i]);
+                if !want.is_empty() && from.id == want.id && (to.is_empty() || to.stacks_with(from)) {
+                    let got = from.take(from.max_stack() - to.count);
+                    if !got.is_empty() {
+                        *to = ItemStack { count: to.count + got.count, ..got };
+                    }
+                }
+            }
         }
     }
 
@@ -235,6 +279,15 @@ impl View {
             Kind::Loom => {
                 self.own[..2].iter_mut().for_each(|s| drop(s.take(1)));
                 self.fx.push(Fx::Sound(sound::UI_LOOM_TAKE_RESULT));
+            }
+            Kind::Merchant => {
+                if let Some((i, swapped)) = self.trade() {
+                    let t = &mut self.station.trades[i];
+                    t.uses += 1;
+                    self.own[swapped as usize].take(t.wants.count);
+                    self.own[!swapped as usize].take(t.also.count);
+                    self.fx.push(Fx::Traded(i));
+                }
             }
             Kind::Cartography => {
                 self.own[..2].iter_mut().for_each(|s| drop(s.take(1)));

@@ -156,7 +156,13 @@ fn glide(k: &mut Brain) {
 
 /// Bodies push each other apart.
 fn crowd(k: &mut Brain) {
-    if !k.each(2) || k.b.vehicle.is_some() || !k.b.passengers.is_empty() || k.b.kind == e::BAT {
+    if !k.each(2) || k.b.kind == e::BAT {
+        return;
+    }
+    if let Some(crowd) = k.s.crammed(k.b) {
+        k.act(super::Act::Crush(crowd));
+    }
+    if k.b.vehicle.is_some() || !k.b.passengers.is_empty() {
         return;
     }
     let (pos, half, height) = (k.b.pos, k.b.ty().width * k.b.scale / 2.0, k.b.ty().height * k.b.scale);

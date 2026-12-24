@@ -15,7 +15,7 @@ use gourd_world::{ChunkPos, Dim};
 use uuid::Uuid;
 
 /// Equipment slots in the order of `Body::equipment` and `Body::gear`.
-const SLOTS: [&str; 8] = ["mainhand", "offhand", "feet", "legs", "chest", "head", "body", "saddle"];
+pub(super) const SLOTS: [&str; 8] = ["mainhand", "offhand", "feet", "legs", "chest", "head", "body", "saddle"];
 const FOXES: [&str; 2] = ["red", "snow"];
 const MOOSHROOMS: [&str; 2] = ["red", "brown"];
 const SALMONS: [&str; 3] = ["small", "medium", "large"];
@@ -62,6 +62,7 @@ pub(crate) fn save(e: &Entity) -> Option<Nbt> {
         Kind::Mob(m) => m.dying == 0,
         Kind::Item(_) | Kind::Xp { .. } | Kind::Vehicle(_) | Kind::Crystal(_) => true,
         Kind::Hanging(_) => b.kind != e::LEASH_KNOT,
+        Kind::Projectile(p) if p.collectable(b.kind) => true,
         _ => b.nbt.get("id").is_some(),
     };
     (!e.removed && lasting).then(|| describe(e))
@@ -94,6 +95,7 @@ pub fn describe(e: &Entity) -> Nbt {
         Kind::Tnt { fuse, .. } => n.set("fuse", *fuse as i16),
         Kind::Hanging(h) => h.save(b.kind, &mut n),
         Kind::Crystal(c) => c.save(&mut n),
+        Kind::Projectile(p) => p.save(b.kind, &mut n),
         _ => {}
     }
     n
@@ -246,30 +248,40 @@ fn matrix(m: &[f32]) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>)> {
     scale.iter_mut().for_each(|s| *s *= sign);
     Some((column(3).to_vec(), turn, scale))
 }
+/// The numbers of a list as far as they are usable.
+fn numbers(n: &Nbt, key: &str) -> Vec<f64> {
+    n.get(key).map_or(vec![], |l| l.as_list().iter().filter_map(Nbt::as_f64).filter(|v| v.is_finite()).collect())
+}
+fn position(n: &Nbt) -> Option<[f64; 3]> {
+    let [x, y, z] = numbers(n, "Pos").try_into().ok()?;
+    Some([x.clamp(-3.0e7, 3.0e7), y.clamp(-2.0e7, 2.0e7), z.clamp(-3.0e7, 3.0e7)])
+}
+fn motion(n: &Nbt) -> [f64; 3] {
+    // vanilla ignores what is faster than this
+    <[f64; 3]>::try_from(numbers(n, "Motion")).unwrap_or([0.0; 3]).map(|v| if v.abs() > 10.0 { 0.0 } else { v })
+}
 /// Makes an entity match its new data. Identity and riders stay. False if there is no such entity.
 pub fn change(s: &mut Server, id: EntityId, new: &Nbt) -> bool {
     let Some(entity) = s.entity_mut(id) else { return false };
     let old = describe(entity);
     let changed = |key: &str| old.get(key) != new.get(key);
     let b = &mut entity.body;
-    let numbers = |k: &str| new.get(k).map_or(vec![], |l| l.as_list().iter().filter_map(Nbt::as_f64).filter(|v| v.is_finite()).collect::<Vec<_>>());
     let mut n = new.clone();
     for key in ["UUID", "id"] {
         n.set(key, old.get(key).cloned().unwrap_or(Nbt::Byte(0)));
     }
     b.nbt = n;
     if changed("Pos")
-        && let Ok(pos) = <[f64; 3]>::try_from(numbers("Pos"))
+        && let Some(pos) = position(new)
     {
-        b.pos = [pos[0].clamp(-3.0e7, 3.0e7), pos[1].clamp(-2.0e7, 2.0e7), pos[2].clamp(-3.0e7, 3.0e7)];
+        b.pos = pos;
     }
     if changed("Motion") {
-        // vanilla ignores what is faster than this
-        b.vel = <[f64; 3]>::try_from(numbers("Motion")).unwrap_or([0.0; 3]).map(|v| if v.abs() > 10.0 { 0.0 } else { v });
+        b.vel = motion(new);
         b.push = true;
     }
     if changed("Rotation")
-        && let [yaw, pitch] = numbers("Rotation")[..]
+        && let [yaw, pitch] = numbers(new, "Rotation")[..]
     {
         (b.yaw, b.head_yaw, b.pitch) = (yaw as f32, yaw as f32, pitch as f32);
     }
@@ -359,6 +371,13 @@ fn save_mob(b: &Body, m: &Mob, n: &mut Nbt) {
             n.set("powered", m.powered);
             n.set("ignited", m.ignited);
         }
+        e::ZOMBIE_VILLAGER => {
+            n.set("ConversionTime", m.cure.map_or(-1, |c| c.0));
+            match m.cure.and_then(|c| c.1) {
+                Some(by) => n.set("ConversionPlayer", from_uuid(by)),
+                None => n.remove("ConversionPlayer"),
+            }
+        }
         _ => {}
     }
     if let Some(b) = &m.boss {
@@ -372,6 +391,7 @@ fn save_mob(b: &Body, m: &Mob, n: &mut Nbt) {
         };
         n.set("VillagerData", data);
         n.set("Xp", v.xp);
+        n.set("LastRestock", v.restocked as i64);
         if !v.offers.is_empty() {
             n.set("Offers", compound! { "Recipes" => v.offers.iter().map(Offer::to_nbt).collect::<Vec<_>>() });
         }
@@ -404,6 +424,7 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
     m.egg = int("EggLayTime").unwrap_or(m.egg);
     m.powered = flag(n, "powered");
     m.ignited = flag(n, "ignited");
+    m.cure = int("ConversionTime").filter(|t| *t >= 0).map(|t| (t, n.get("ConversionPlayer").and_then(uuid)));
     crate::stats::load_attributes(b, n);
     let entry = |list: &str, key: &str| n.str(key).and_then(|v| id_of(list, v)).map(|v| v as i32);
     if let Some(v) = variant_registry(b.kind).and_then(|(list, _)| entry(list, "variant")) {
@@ -429,6 +450,7 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
             level: data.i64("level").unwrap_or(1).clamp(1, 5) as i32,
             xp: int("Xp").unwrap_or(0),
             offers: vec![],
+            restocked: n.i64("LastRestock").unwrap_or(0).max(0) as u64,
         };
     }
     if let (Some(v), Some(o)) = (&mut m.villager, n.get("Offers").and_then(|o| o.get("Recipes"))) {
@@ -452,15 +474,10 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
 /// random looks and equipment first. Kinds we can't run still appear and keep their data. `None` if it is no entity.
 pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
     let kind = id_of("entity_type", strip_ns(n.str("id")?)).filter(|k| *k != e::PLAYER)?;
-    let floats = |k: &str| n.get(k).map_or(vec![], |l| l.as_list().iter().filter_map(Nbt::as_f64).collect::<Vec<_>>());
-    let pos: [f64; 3] = floats("Pos").try_into().ok()?;
-    if !pos.iter().all(|c| c.is_finite()) {
-        return None;
-    }
-    let mut b = Body::new(kind, dim, pos);
+    let mut b = Body::new(kind, dim, position(n)?);
     b.nbt = n.clone();
-    b.vel = floats("Motion").try_into().unwrap_or([0.0; 3]);
-    if let [yaw, pitch] = floats("Rotation")[..] {
+    b.vel = motion(n);
+    if let [yaw, pitch] = numbers(n, "Rotation")[..] {
         (b.yaw, b.head_yaw, b.pitch) = (yaw as f32, yaw as f32, pitch as f32);
     }
     b.on_ground = flag(n, "OnGround");
@@ -502,6 +519,9 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
                 load_mob(&mut b, &mut m, n);
                 looks::sync(&mut b, &mut m);
                 Kind::Mob(Box::new(m))
+            }
+            None if matches!(k, e::ARROW | e::SPECTRAL_ARROW | e::TRIDENT) => {
+                crate::projectile::from_nbt(&mut b).map_or(Kind::Other, |p| Kind::Projectile(Box::new(p)))
             }
             None => Kind::Other,
         },

@@ -31,6 +31,7 @@ pub fn cook(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos) -> b
         b.items[slot] = food;
     }
     show(s, dim, p);
+    crate::progress::count(s, id, "interact_with_campfire", 1);
     true
 }
 

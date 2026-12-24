@@ -97,7 +97,7 @@ pub fn random_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
         }
         Family::ChorusFlower => chorus(s, dim, p, st),
         Family::Mushroom if roll(25) == 0 => spread_mushroom(s, dim, p, st),
-        Family::Vine if roll(4) == 0 => vine(s, dim, p, st),
+        Family::Vine if s.rules.spread_vines && roll(4) == 0 => vine(s, dim, p, st),
         Family::Vines if age < 25 && random() < if is(st, block::KELP) { 0.14 } else { 0.1 } => _ = lengthen(s, dim, p, st),
         Family::Snowy => spread_grass(s, dim, p, st),
         Family::Nylium if !stays_grassy(w, p) => _ = s.set_block(dim, p, state::NETHERRACK),

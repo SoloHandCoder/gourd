@@ -99,7 +99,8 @@ impl Server {
             return;
         }
         if slot == -1 {
-            if p.guard.drops.allow(crate::guard::DROP_LIMIT) {
+            let drop = crate::events::Event::DropItem { player: id, item: item.clone(), cancelled: false };
+            if p.guard.drops.allow(crate::guard::DROP_LIMIT) && self.allowed(drop) {
                 self.throw_item(id, item);
             }
         } else if (1..=45).contains(&slot) {

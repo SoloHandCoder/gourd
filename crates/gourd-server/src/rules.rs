@@ -100,7 +100,9 @@ impl Rules {
         config.persistent().then(|| std::path::Path::new(&config.world_dir).join("gamerules.json"))
     }
     pub fn load(config: &Config) -> Self {
-        let Some(text) = Self::path(config).and_then(|p| std::fs::read_to_string(p).ok()) else { return Self::default() };
+        // worlds that are never saved are for tests, which want to know where players start
+        let Some(path) = Self::path(config) else { return Self { respawn_radius: 0, ..Self::default() } };
+        let Ok(text) = std::fs::read_to_string(path) else { return Self::default() };
         serde_json::from_str(&text).unwrap_or_else(|e| {
             tracing::error!("gamerules.json is not valid: {e}");
             Self::default()
@@ -110,7 +112,7 @@ impl Rules {
         let Some(path) = Self::path(config) else { return };
         let write = |p: &std::path::Path| -> std::io::Result<()> {
             std::fs::create_dir_all(&config.world_dir)?;
-            std::fs::write(p, serde_json::to_string_pretty(self)?)
+            crate::config::replace(p, &serde_json::to_string_pretty(self)?)
         };
         if let Err(e) = write(&path) {
             tracing::error!("could not save {}: {e}", path.display());

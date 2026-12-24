@@ -47,8 +47,7 @@ impl Server {
             // spectators may click, which only shows them things; blocks they clicked must be sent again
             let looks = p.gamemode == GameMode::Spectator
                 && (matches!(packet, c2s::USE_ITEM | c2s::EDIT_BOOK | c2s::SIGN_UPDATE | c2s::SET_BEACON | c2s::SELECT_TRADE)
-                    || matches!(packet, c2s::PICK_ITEM_FROM_BLOCK | c2s::PICK_ITEM_FROM_ENTITY)
-                    || packet == c2s::CONTAINER_CLICK && p.trade.is_some());
+                    || matches!(packet, c2s::PICK_ITEM_FROM_BLOCK | c2s::PICK_ITEM_FROM_ENTITY));
             if absent || looks {
                 return Ok(());
             }
@@ -202,10 +201,8 @@ impl Server {
             }
             c2s::SELECT_TRADE => {
                 let i = r.varint()?;
-                crate::mobs::trade::select(self, id, i);
+                crate::containers::select_trade(self, id, i);
             }
-            c2s::CONTAINER_CLICK if p.trade.is_some() => crate::mobs::trade::click(self, id, &mut r)?,
-            c2s::CONTAINER_CLOSE if p.trade.is_some() => crate::mobs::trade::close(self, id),
             c2s::CLIENT_COMMAND => match r.varint()? {
                 0 if self.players[&id].credits => crate::portals::credits_done(self, id),
                 0 => crate::survival::respawn(self, id),

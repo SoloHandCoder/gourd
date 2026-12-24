@@ -208,7 +208,7 @@ fn tick(c: &mut Commands) {
             };
             let result = t.rate as i32;
             c.tell(tr!(&format!("commands.tick.status.{status}")), 0)?;
-            c.tell(tr!(&format!("commands.tick.query.rate.{running}"), rate), 0)?;
+            c.tell(tr!(&format!("commands.tick.query.rate.{running}"), rate, format!("{busy:.1}"), ms(target)), 0)?;
             let times = c.s.timing.sorted();
             if !times.is_empty() {
                 let at = |share: f64| ms(times[(times.len() as f64 * share) as usize]);

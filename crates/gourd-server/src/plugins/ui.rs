@@ -43,6 +43,7 @@ struct Hologram {
 
 pub fn change_bar(s: &mut Server, plugin: PluginId, id: u32, c: BarChange) -> Result<(), String> {
     if let BarChange::Create { title } = c {
+        super::room(s.plugins.ui.bars.keys().filter(|k| k.0 == plugin).count(), "boss bars")?;
         let bar = s.bossbars.add(Bar::new(text::parse(&title)));
         if let Some(old) = s.plugins.ui.bars.insert((plugin, id), bar) {
             s.bossbars.remove(old);
@@ -162,11 +163,14 @@ pub fn menu_closed(s: &mut Server, player: EntityId, menu: u64) {
     }
 }
 
-/// Removes everything a plugin showed.
-pub fn teardown(s: &mut Server, plugin: PluginId) {
+pub fn close_menus(s: &mut Server, plugin: PluginId) {
     let of = |g: &u64| (*g >> 32) as PluginId == plugin;
     let open: Vec<EntityId> = s.plugins.ui.menus.iter().filter(|(_, m)| of(m)).map(|(p, _)| *p).collect();
     open.into_iter().for_each(|p| close_menu(s, p));
+}
+/// Removes everything a plugin showed.
+pub fn teardown(s: &mut Server, plugin: PluginId) {
+    close_menus(s, plugin);
     let ui = &mut s.plugins.ui;
     let players = &s.players;
     ui.bars.extract_if(|k, _| k.0 == plugin).for_each(|(_, b)| drop(s.bossbars.remove(b)));
@@ -197,12 +201,13 @@ fn show_hologram(s: &mut Server, id: Option<EntityId>, h: &Hologram) -> EntityId
     b.meta.set(metadata::TEXT_DISPLAY_DATA_TEXT_ID, |p| p.text(&text::parse(&h.text)));
     s.spawn(b, Kind::Other)
 }
-pub fn new_hologram(s: &mut Server, plugin: PluginId, dim: Dim, pos: Vec3, text: String) -> EntityRef {
+pub fn new_hologram(s: &mut Server, plugin: PluginId, dim: Dim, pos: Vec3, text: String) -> Result<EntityRef, String> {
+    super::room(s.plugins.ui.holograms.values().filter(|h| h.plugin == plugin).count(), "holograms")?;
     let h = Hologram { plugin, uuid: Uuid::new_v4(), dim, pos, text };
     let id = show_hologram(s, None, &h);
     let uuid = h.uuid.as_u128();
     s.plugins.ui.holograms.insert(id, h);
-    EntityRef { id, uuid }
+    Ok(EntityRef { id, uuid })
 }
 /// Where a hologram is, loaded or not.
 pub fn hologram(s: &Server, r: EntityRef) -> Option<(Dim, Vec3)> {

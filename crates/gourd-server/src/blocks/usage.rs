@@ -170,8 +170,7 @@ fn with_item(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st:
         "BeehiveBlock" if prop_int(st, "honey_level") >= 5 && !empty => {
             match held.id {
                 item::SHEARS => {
-                    loot(s, dim, p, st, "harvest/beehive", held);
-                    sound_all(s, dim, p, sound::BLOCK_BEEHIVE_SHEAR);
+                    cut_honeycomb(s, dim, p, st, held);
                     wear(s, id, hand);
                 }
                 item::GLASS_BOTTLE => {
@@ -308,6 +307,11 @@ pub fn light_ore(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if tagged!(st, "redstone_ores") && !prop_on(st, "lit") {
         s.set_block(dim, p, set_bool(st, "lit", true));
     }
+}
+/// Combs out of a full hive.
+pub(crate) fn cut_honeycomb(s: &mut Server, dim: Dim, p: BlockPos, st: State, shears: &ItemStack) {
+    loot(s, dim, p, st, "harvest/beehive", shears);
+    sound_all(s, dim, p, sound::BLOCK_BEEHIVE_SHEAR);
 }
 fn loot(s: &mut Server, dim: Dim, p: BlockPos, st: State, table: &str, tool: &ItemStack) {
     let drops = crate::loot::roll(table, crate::loot::Context { tool: Some(tool), block: st, ..Default::default() });
@@ -511,6 +515,14 @@ fn transform(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st:
         "scrape" => 3005,
         _ => 0,
     };
+    // advancements about wax ask for the block as it was
+    let with = held(s, id, hand);
+    crate::progress::trigger(
+        s,
+        id,
+        "item_used_on_block",
+        crate::progress::Facts { item: Some(&with), pos: Some(p), block: st, ..Default::default() },
+    );
     let partner = (family(st) == Family::Chest && prop(st, "type") != Some("single")).then(|| offset(p, chest_partner(st)));
     super::replace_kind(s, dim, p, st, t.blocks[&info(st).block]);
     if event != 0 {

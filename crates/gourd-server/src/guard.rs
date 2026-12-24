@@ -1,5 +1,5 @@
 //! What a client may do: how it moves and how much it says. The game itself trusts nobody.
-use crate::entity::{Body, EntityId, Vec3};
+use crate::entity::{Body, Entity, EntityId, Kind, Vec3};
 use crate::physics::{block_boxes, body_box, clip, overlaps};
 use crate::player::{GameMode, Player};
 use crate::server::Server;
@@ -149,8 +149,8 @@ fn in_the_air(w: &World, b: &Body, pos: Vec3) -> bool {
     let clear = (lo[0]..=hi[0])
         .all(|x| (lo[2]..=hi[2]).all(|z| w.chunk_at((x, 0, z)).is_some_and(|c| (lo[1]..=hi[1]).all(|y| info(c.get(x, y, z)).is(flag::AIR)))));
     let under = Aabb { min: [a.min[0], a.min[1] - 0.6, a.min[2]], max: a.max };
-    let firm = |k: u16| matches!(k, entity::SHULKER | entity::HAPPY_GHAST) || crate::mobs::is_vehicle(k);
-    clear && !w.entities.values().any(|e| e.body.id != b.id && firm(e.body.kind) && overlaps(&body_box(&e.body), &under))
+    let firm = |e: &Entity| matches!(e.kind, Kind::Vehicle(_)) || matches!(e.body.kind, entity::SHULKER | entity::HAPPY_GHAST);
+    clear && !w.entities.values().any(|e| e.body.id != b.id && firm(e) && overlaps(&body_box(&e.body), &under))
 }
 
 fn may_float(p: &Player) -> bool {

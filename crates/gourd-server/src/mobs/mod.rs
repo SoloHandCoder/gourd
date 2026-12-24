@@ -14,17 +14,19 @@ pub(crate) mod save;
 mod senses;
 mod spawning;
 pub mod table;
+#[cfg(test)]
+mod tests;
 pub mod trade;
 mod vehicle;
 
 pub use crate::xp::spawn as drop_xp;
 pub use acts::{Act, died, on_hurt};
-pub use interact::{interact, use_item, use_item_on_block, use_spawn_egg};
+pub use interact::{equip, interact, shear, use_item, use_item_on_block, use_spawn_egg};
 pub use looks::Look;
 pub use save::{bring_to_life, change, describe, spawn_nbt};
 pub use spawning::Habitat;
 pub use spawning::{populate, sky_darkness};
-pub use vehicle::{Vehicle, attack as attack_vehicle, dismount, is_vehicle, mount, move_vehicle, paddle};
+pub use vehicle::{Vehicle, attack as attack_vehicle, dismount, hurt as hurt_vehicle, is_one as is_vehicle, mount, move_vehicle, paddle};
 
 use crate::entity::{Body, Entity, EntityId, Kind, Vec3};
 use crate::server::Server;
@@ -75,6 +77,8 @@ pub struct Mob {
     pub ignited: bool,
     pub powered: bool,
     pub villager: Option<Box<trade::Villager>>,
+    /// Zombie villagers on their way back: ticks left, and who fed them.
+    pub cure: Option<(i32, Option<Uuid>)>,
     pub name: Option<Text>,
     /// Appearance changed: metadata must be written again.
     pub changed: bool,
@@ -112,6 +116,7 @@ impl Mob {
             ignited: false,
             powered: false,
             villager: None,
+            cure: None,
             name: None,
             changed: true,
             boss: crate::bosses::Boss::new(kind),
@@ -181,7 +186,7 @@ const BATCH: usize = 64;
 
 pub fn tick(s: &mut Server) {
     let mut acts = vec![];
-    let darkness = sky_darkness(s.day_time);
+    let darkness = s.sky_darken() as i32;
     let (difficulty, reach) = (s.difficulty(), s.config.simulation_distance);
     for i in 0..s.worlds.len() {
         let senses = Senses::new(s, i, reach);
@@ -189,6 +194,10 @@ pub fn tick(s: &mut Server) {
             continue;
         }
         let w = &mut s.worlds[i];
+        if s.tick.is_multiple_of(2) {
+            let there = s.players.values().filter(|p| p.body.dim == w.dim && !p.dead && p.can_be_hurt());
+            acts.extend(there.filter_map(|p| Some((p.body.id, Act::Crush(senses.crammed(&p.body)?)))));
+        }
         // taken out so they can change while looking at the world around them, but not at each other
         let mut entities = std::mem::take(&mut w.entities);
         let mut mobs: Vec<&mut Entity> = entities.values_mut().filter(|e| senses.active.contains(&e.body.id)).collect();

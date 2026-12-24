@@ -27,16 +27,16 @@ pub fn tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
 pub fn craft(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     let mut grid = entity(s, dim, p).map_or(vec![], |b| b.items.clone());
     grid.resize(9, ItemStack::EMPTY);
-    let made = crafting::craft(&grid, 3);
-    if made.is_empty() {
+    let mut made = crafting::craft(&grid, 3);
+    if made.is_empty() || !crate::maps::craftable(s, &made) {
         return s.level_event(dim, p, 1050, 0, None);
     }
     let (recipe, before) = (crafting::recipe_for(&grid, 3), grid.clone());
-    let mut out = vec![made.clone()];
     // on single items `consume` leaves nothing but the remainders
     let mut used: Vec<ItemStack> = grid.iter_mut().map(|i| i.take(1)).collect();
     let extra = crafting::consume(&mut used, &made);
-    out.extend(used.into_iter().chain(extra).filter(|i| !i.is_empty()));
+    made = crate::maps::finished(s, made);
+    let out = std::iter::once(made).chain(used.into_iter().chain(extra).filter(|i| !i.is_empty()));
     if let Some(b) = entity_mut(s, dim, p) {
         b.items = grid;
         b.nbt.set(LEFT, 6);

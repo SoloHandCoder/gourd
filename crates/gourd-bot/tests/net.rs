@@ -742,7 +742,7 @@ fn leaving_in_the_middle_of_something() {
         *bot = join(s, "Tester");
         *id = bot.entity_id;
         let p = &s.players[id];
-        assert!(p.menu.is_none() && p.trade.is_none() && p.vitals.sleeping.is_none());
+        assert!(p.menu.is_none() && p.vitals.sleeping.is_none());
         s.set_gamemode(*id, GameMode::Survival);
         put(s, *id, HOME);
     };

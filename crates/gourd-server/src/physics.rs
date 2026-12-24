@@ -86,6 +86,8 @@ fn sweep(w: &World, start: Aabb, v: Vec3) -> Vec3 {
 /// Moves a body by its velocity, stopping at blocks and climbing steps up to `step`.
 /// Updates position, `on_ground` and `fall_distance`, and zeroes blocked velocity axes.
 pub fn move_body(w: &World, b: &mut Body, step: f64) -> Hit {
+    // looking for blocks along the way of something absurdly fast would take for ever
+    b.vel = b.vel.map(|v| if v.is_finite() { v.clamp(-100.0, 100.0) } else { 0.0 });
     let v = b.vel;
     let start = body_box(b);
     let mut d = sweep(w, start, v);
@@ -185,8 +187,23 @@ pub fn look_around(w: &World, b: &mut Body) -> bool {
 }
 /// Is its head inside of a block?
 pub fn chokes(w: &World, b: &Body) -> bool {
-    let i = info(w.get(crate::entity::block_pos(b.eye())));
-    i.is(flag::SUFFOCATING) && !shape(i.collision).is_empty()
+    b.kind != gourd_data::entity::VEX && smothers(w, b.eye(), b.ty().width * b.scale)
+}
+/// Is a head with its eyes at `eye` inside of a block? Half of it is enough.
+pub fn smothers(w: &World, eye: Vec3, width: f64) -> bool {
+    let r = width * 0.4;
+    let (lo, hi) = ([eye[0] - r, eye[2] - r], [eye[0] + r, eye[2] + r]);
+    let y = eye[1].floor() as i32;
+    let inside = |x: i32, z: i32| {
+        let i = info(w.get((x, y, z)));
+        let at = [x as f64, y as f64, z as f64];
+        let hit = |b: &Aabb| {
+            let clear = |axis: usize, lo: f64, hi: f64| at[axis] + b.max[axis] <= lo || at[axis] + b.min[axis] >= hi;
+            !clear(0, lo[0], hi[0]) && !clear(1, eye[1] - 5e-7, eye[1] + 5e-7) && !clear(2, lo[1], hi[1])
+        };
+        i.is(flag::SUFFOCATING) && shape(i.collision).iter().any(hit)
+    };
+    (lo[0].floor() as i32..=hi[0].floor() as i32).any(|x| (lo[1].floor() as i32..=hi[1].floor() as i32).any(|z| inside(x, z)))
 }
 /// Is it known that there is nothing special around a body, and that its head is free?
 pub fn is_plain(w: &World, b: &Body) -> bool {

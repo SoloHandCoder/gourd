@@ -48,6 +48,7 @@ fn everything_is_there_after_a_restart() {
         s.set_block(Dim::Overworld, (3, -60, 3), state::REPEATER);
         s.schedule_tick(Dim::Overworld, (3, -60, 3), 5000);
         s.day_time = 9000;
+        s.rules.respawn_radius = 0; // Alice builds around the spawn
         s.spawn = (2, -60, 0);
     });
     let mut a = Bot::join(s.addr, "Alice").unwrap();

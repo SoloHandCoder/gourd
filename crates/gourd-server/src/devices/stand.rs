@@ -10,7 +10,7 @@ use crate::server::Server;
 use crate::survival::Cause;
 use gourd_data::{Aabb, component, entity as e, game_event, item, metadata as md, sound};
 use gourd_protocol::{ItemStack, Nbt, compound};
-use gourd_world::BlockPos;
+use gourd_world::{BlockPos, Dim};
 
 const OPTIONS: [(&str, u8); 4] = [("Small", 0), ("ShowArms", 2), ("NoBasePlate", 3), ("Marker", 4)];
 const LIMBS: [(&str, (u8, u8)); 6] = [
@@ -62,10 +62,19 @@ pub fn place(s: &mut Server, id: EntityId, hand: i32, clicked: BlockPos, face: u
     if taken || !is_free(s.world(dim), room) {
         return false;
     }
+    let yaw = (((yaw - 180.0 + 540.0).rem_euclid(360.0) - 180.0 + 22.5) / 45.0).floor() * 45.0;
+    if !put(s, dim, pos, yaw, &held) {
+        return false;
+    }
+    super::vibration::emit(s, dim, game_event::ENTITY_PLACE, pos, Some(id));
+    take_one(s, id, hand);
+    true
+}
+/// Makes an armour stand of its item.
+pub fn put(s: &mut Server, dim: Dim, pos: Vec3, yaw: f32, held: &ItemStack) -> bool {
     let mut n = held.data(component::ENTITY_DATA).unwrap_or(compound! {});
     n.set("id", "minecraft:armor_stand");
     n.set("Pos", Nbt::List(pos.map(Nbt::Double).to_vec()));
-    let yaw = (((yaw - 180.0 + 540.0).rem_euclid(360.0) - 180.0 + 22.5) / 45.0).floor() * 45.0;
     n.set("Rotation", vec![Nbt::Float(yaw), Nbt::Float(0.0)]);
     n.set("Health", 20.0f32);
     if let Some(name) = held.data(component::CUSTOM_NAME) {
@@ -75,9 +84,11 @@ pub fn place(s: &mut Server, id: EntityId, hand: i32, clicked: BlockPos, face: u
         return false;
     }
     s.sound(dim, pos, sound::ENTITY_ARMOR_STAND_PLACE, 4, 0.75, 0.8, None);
-    super::vibration::emit(s, dim, game_event::ENTITY_PLACE, pos, Some(id));
-    take_one(s, id, hand);
     true
+}
+/// Can nothing be put into this equipment slot?
+pub fn locked(b: &Body, slot: usize) -> bool {
+    b.nbt.i64("DisabledSlots").unwrap_or(0) as u32 & 1 << BITS[slot] != 0 || slot < 2 && !on(b, "ShowArms")
 }
 
 /// Where a click at this height goes to, if something is there. Main hand otherwise.
@@ -107,7 +118,7 @@ pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32, h
         return false;
     }
     let locked = b.nbt.i64("DisabledSlots").unwrap_or(0) as u32;
-    let disabled = |i: usize| locked & 1 << BITS[i] != 0 || i < 2 && !on(b, "ShowArms");
+    let disabled = |i: usize| self::locked(b, i);
     let wants = crate::stats::component(&held, "equippable")["slot"].as_str().and_then(crate::stats::slot_index).unwrap_or(0);
     let slot = if held.is_empty() {
         let at = clicked_slot(b, height);
