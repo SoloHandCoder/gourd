@@ -36,10 +36,34 @@ public class Extract {
     return a;
   }
 
+  /// Some properties of blocks ask for tags, which a server only knows once it has read its data.
+  static void bindTags() throws Exception {
+    Path dir = Path.of("gen/out/data/minecraft/tags/block");
+    Map<net.minecraft.tags.TagKey<Block>, List<Holder<Block>>> tags = new HashMap<>();
+    try (var files = Files.walk(dir)) {
+      for (Path f : files.filter(f -> f.toString().endsWith(".json")).toList()) {
+        String name = dir.relativize(f).toString().replace(".json", "");
+        Set<Holder<Block>> all = new LinkedHashSet<>();
+        collect(dir, name, all);
+        tags.put(net.minecraft.tags.TagKey.create(net.minecraft.core.registries.Registries.BLOCK, net.minecraft.resources.Identifier.parse(name)), List.copyOf(all));
+      }
+    }
+    var read = new net.minecraft.tags.TagLoader.LoadResult<Block>(net.minecraft.core.registries.Registries.BLOCK, tags);
+    BuiltInRegistries.BLOCK.prepareTagReload(read).apply();
+  }
+  static void collect(Path dir, String name, Set<Holder<Block>> all) throws Exception {
+    for (JsonElement v : JsonParser.parseString(Files.readString(dir.resolve(name + ".json"))).getAsJsonObject().getAsJsonArray("values")) {
+      String id = (v.isJsonObject() ? v.getAsJsonObject().get("id") : v).getAsString();
+      if (id.startsWith("#")) collect(dir, id.substring(1).replace("minecraft:", ""), all);
+      else all.add(BuiltInRegistries.BLOCK.get(net.minecraft.resources.Identifier.parse(id)).orElseThrow());
+    }
+  }
+
   @SuppressWarnings({"unchecked", "rawtypes"})
   public static void main(String[] args) throws Exception {
     SharedConstants.tryDetectVersion();
     Bootstrap.bootStrap();
+    bindTags();
     Path out = Path.of(args[0]);
     BlockGetterHolder g = new BlockGetterHolder();
     JsonArray blocks = new JsonArray();
