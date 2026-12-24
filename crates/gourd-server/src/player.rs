@@ -65,6 +65,8 @@ pub struct Player {
     pub trade: Option<crate::mobs::trade::Session>,
     /// Health, hunger, experience, effects: see `survival.rs`.
     pub vitals: crate::survival::Vitals,
+    /// Advancements, statistics, known recipes.
+    pub progress: crate::progress::Progress,
     /// On the death screen.
     pub dead: bool,
     /// Watching the end credits, out of the world meanwhile.
@@ -177,6 +179,7 @@ impl Server {
             enchant_seed: rand::random(),
             trade: None,
             vitals: Default::default(),
+            progress: Default::default(),
             dead: false,
             credits: false,
             seen_credits: false,
@@ -196,6 +199,7 @@ impl Server {
             profile,
         };
         self.load_player(&mut p);
+        crate::progress::load(self, &mut p);
         p.view_distance = p.info.view_distance.clamp(2, self.config.view_distance);
         let name = p.profile.name.clone();
         tracing::info!("{name} joined from {}", p.conn.addr);
@@ -227,9 +231,8 @@ impl Server {
         };
         self.teleport(id, pos, yaw, pitch);
         self.send_inventory(id);
-        for p in crate::crafting::JOIN_PACKETS.iter() {
-            self.players[&id].conn.send_bytes(p.clone());
-        }
+        self.players[&id].conn.send_bytes(crate::crafting::JOIN_PACKET.clone());
+        crate::progress::recipes::send_all(self, id);
         crate::commands::send_tree(self, id);
         crate::survival::send_all(self, id);
         let mut e = Event::Join { player: id, message: Some(Text::translate("multiplayer.player.joined", [name.into()]).color("yellow")) };
@@ -279,6 +282,7 @@ impl Server {
         let mut e = Event::Quit { player: id, message: Some(Text::translate("multiplayer.player.left", [name.clone().into()]).color("yellow")) };
         self.fire(&mut e);
         crate::sleep::wake(self, id);
+        crate::progress::count(self, id, "leave_game", 1);
         self.save_player(id);
         let Some(p) = self.players.remove(&id) else { return };
         self.conns.remove(&p.conn.id);
@@ -327,7 +331,8 @@ impl Server {
     pub fn change_dim(&mut self, id: EntityId, dim: Dim, pos: Vec3) {
         let Some(p) = self.players.get_mut(&id) else { return };
         p.body.portal.stay();
-        if p.body.dim != dim {
+        let (from, left) = (p.body.dim, p.body.pos);
+        if from != dim {
             crate::containers::close(self, id);
             crate::using::stop(self, id);
             crate::sleep::wake(self, id);
@@ -340,6 +345,9 @@ impl Server {
         let b = &self.players[&id].body;
         let (yaw, pitch) = (b.yaw, b.pitch);
         self.teleport(id, pos, yaw, pitch);
+        if from != dim {
+            crate::progress::changed_dim(self, id, from, dim, left);
+        }
     }
 
     /// Makes the client rebuild its world. `keep`: 1 keeps attributes, 2 keeps metadata.

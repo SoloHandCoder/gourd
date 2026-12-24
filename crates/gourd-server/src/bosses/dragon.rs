@@ -286,20 +286,21 @@ impl Dragon {
         (amount >= 0.01).then_some((amount, false))
     }
     /// Lost health. It doesn't die in the air but flies to the portal first.
-    pub(super) fn struck(&mut self, old: f32, left: f32, cause: Cause) -> f32 {
+    /// Also tells whether this hit decided the fight.
+    pub(super) fn struck(&mut self, old: f32, left: f32, cause: Cause) -> (f32, bool) {
         if self.phase.sits() {
             self.seated += old - left.max(0.0);
             if self.seated > 50.0 && left > 0.0 {
                 self.seated = 0.0;
                 self.next = Some(Phase::TakingOff);
             }
-            return left;
+            return (left, false);
         }
         if left > 0.0 || cause.is("bypasses_invulnerability") {
-            return left;
+            return (left, false);
         }
-        self.next = Some(Phase::Dying);
-        1.0
+        let first = self.phase != Phase::Dying && self.next.replace(Phase::Dying) != Some(Phase::Dying);
+        (1.0, first)
     }
 
     pub(super) fn tick(&mut self, s: &mut Server, id: EntityId) {

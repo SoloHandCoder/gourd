@@ -1,5 +1,5 @@
 //! Rain and thunder.
-use crate::entity::{Body, Kind, Vec3};
+use crate::entity::{Body, EntityId, Kind, Vec3};
 use crate::server::Server;
 use crate::survival::{Cause, hurt, ignite};
 use gourd_data::{damage_type, entity, info, sound, state};
@@ -108,8 +108,8 @@ pub fn tick(s: &mut Server) {
     }
 }
 
-/// Strikes a point: fire, damage and noise.
-pub fn lightning(s: &mut Server, dim: Dim, pos: Vec3) {
+/// Strikes a point: fire, damage and noise. Returns who was hit.
+pub fn lightning(s: &mut Server, dim: Dim, pos: Vec3) -> Vec<EntityId> {
     s.spawn(Body::new(entity::LIGHTNING_BOLT, dim, pos), Kind::Other);
     s.sound(dim, pos, sound::ENTITY_LIGHTNING_BOLT_THUNDER, 3, 10000.0, 0.8 + rand::random::<f32>() * 0.2, None);
     s.sound(dim, pos, sound::ENTITY_LIGHTNING_BOLT_IMPACT, 3, 2.0, 0.5 + rand::random::<f32>() * 0.2, None);
@@ -117,12 +117,18 @@ pub fn lightning(s: &mut Server, dim: Dim, pos: Vec3) {
     if s.difficulty() >= 2 && s.block(dim, p) == 0 && info(s.block(dim, (p.0, p.1 - 1, p.2))).face_sturdy(1) {
         s.set_block(dim, p, state::FIRE);
     }
+    let fires = (s.block(dim, p) == state::FIRE) as i64;
+    let mut struck = vec![];
     for (id, at) in crate::projectile::living_near(s, dim, pos, 6.0) {
         if (at[0] - pos[0]).abs() <= 3.0 && (at[2] - pos[2]).abs() <= 3.0 {
             ignite(s, id, 160);
             hurt(s, id, 5.0, Cause::new(damage_type::LIGHTNING_BOLT));
+            struck.push(id);
         }
     }
+    let spared: Vec<EntityId> = crate::projectile::living_near(s, dim, pos, 15.0).into_iter().map(|n| n.0).filter(|n| !struck.contains(n)).collect();
+    crate::progress::bolt(s, dim, pos, fires, &spared);
+    struck
 }
 
 impl Server {

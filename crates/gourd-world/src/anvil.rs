@@ -57,6 +57,7 @@ enum Key {
 enum Data {
     Chunk(Arc<Chunk>),
     File(Arc<Nbt>),
+    Text(Arc<str>),
 }
 struct Job {
     data: Data,
@@ -223,6 +224,7 @@ impl Shared {
                 let path = self.dir.join(name);
                 replace_file(&path, &gz, Some(&path.with_file_name(old_name(name))))?;
             }
+            (Key::File(name), Data::Text(t)) => replace_file(&self.dir.join(name), t.as_bytes(), None)?,
             _ => bail!("mismatched job"),
         }
         Ok(())
@@ -341,6 +343,19 @@ impl Storage for Anvil {
     }
     fn write_file(&self, path: &str, data: Nbt) -> Result<()> {
         self.enqueue(Key::File(path.to_owned()), Data::File(Arc::new(data)));
+        Ok(())
+    }
+    fn read_text(&self, path: &str) -> Result<Option<String>> {
+        if let Some(Job { data: Data::Text(t), .. }) = lock(&self.shared.queue).jobs.get(&Key::File(path.to_owned())) {
+            return Ok(Some(t.to_string()));
+        }
+        match fs::read_to_string(self.shared.dir.join(path)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            t => Ok(Some(t?)),
+        }
+    }
+    fn write_text(&self, path: &str, text: String) -> Result<()> {
+        self.enqueue(Key::File(path.to_owned()), Data::Text(text.into()));
         Ok(())
     }
     fn flush(&self) -> Result<()> {
@@ -772,6 +787,11 @@ mod tests {
             assert_eq!(a.read_file("players/data/x.dat").unwrap().unwrap().i64("i"), Some(i as i64));
             a.flush().unwrap();
         }
+        a.write_text("players/stats/x.json", "{}".into()).unwrap();
+        assert_eq!(a.read_text("players/stats/x.json").unwrap().as_deref(), Some("{}"));
+        a.flush().unwrap();
+        assert_eq!(a.read_text("players/stats/x.json").unwrap().as_deref(), Some("{}"));
+        assert_eq!(a.read_text("players/stats/y.json").unwrap(), None);
         fs::write(t.0.join("players/data/x.dat"), b"garbage").unwrap();
         assert_eq!(a.read_file("players/data/x.dat").unwrap().unwrap().i64("i"), Some(1));
         drop(a);

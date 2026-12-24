@@ -5,6 +5,7 @@ use gourd_data::{block, damage_type, entity, info, item, state};
 use gourd_protocol::{ItemStack, Reader};
 use gourd_server::Server;
 use gourd_server::entity::Kind;
+use gourd_server::progress::TREE;
 use gourd_server::survival::{Cause, hurt};
 use gourd_world::Dim::End;
 use std::time::Duration;
@@ -56,6 +57,10 @@ fn the_whole_fight() {
     assert_eq!(count(&s, gourd_data::block_entity::END_PORTAL), 0, "the way home is closed");
     until(&mut s, 100, |s| s.bossbars.custom().is_empty() && s.tick % 40 == 0);
 
+    let done = |s: &Server, a: &str| s.players[&player].progress.is_done(TREE.find(a).unwrap());
+    assert!(done(&s, "end/root") && !done(&s, "end/kill_dragon"));
+    hurt(&mut s, first, 1000.0, Cause::by(damage_type::PLAYER_ATTACK, player));
+    assert!(done(&s, "end/kill_dragon"));
     hurt(&mut s, first, 1e6, Cause::new(damage_type::GENERIC_KILL));
     until(&mut s, 400, |s| dragon(s).is_none());
     assert_eq!(count(&s, gourd_data::block_entity::END_PORTAL), 20);
@@ -76,6 +81,7 @@ fn the_whole_fight() {
     s.tick();
     assert_eq!(count(&s, gourd_data::block_entity::END_PORTAL), 0);
     until(&mut s, 1000, |s| dragon(s).is_some());
+    assert!(done(&s, "end/respawn_dragon"));
     let crystals = s.world(End).entities.values().filter(|e| matches!(e.kind, Kind::Crystal(_)) && !e.removed).count();
     assert_eq!(crystals, 10, "one on every pillar");
     let second = dragon(&s).unwrap();
@@ -83,6 +89,25 @@ fn the_whole_fight() {
     until(&mut s, 400, |s| dragon(s).is_none());
     assert_eq!(count(&s, gourd_data::block_entity::END_GATEWAY), 2);
     until(&mut s, 60, |s| s.tick % 40 == 0);
+
+    // things built next to the player count as well
+    let at = |x: i32, y: i32| (100 + x, 90 + y, 0);
+    s.players.get_mut(&player).unwrap().body.pos = [100.5, 90.0, 2.5];
+    for p in [at(0, 0), at(0, 1), at(-1, 1), at(1, 1)] {
+        s.set_block(End, p, state::IRON_BLOCK);
+    }
+    s.set_block(End, at(0, 2), state::CARVED_PUMPKIN);
+    assert!(done(&s, "adventure/summon_iron_golem") && s.block(End, at(1, 1)) == 0);
+    s.set_block(End, at(4, 0), state::WAXED_EXPOSED_COPPER);
+    s.set_block(End, at(4, 1), state::CARVED_PUMPKIN);
+    assert_eq!(info(s.block(End, at(4, 0))).block, block::WAXED_EXPOSED_COPPER_CHEST);
+    for p in [at(0, 0), at(0, 1), at(-1, 1), at(1, 1)] {
+        s.set_block(End, p, state::SOUL_SAND);
+    }
+    for x in -1..=1 {
+        s.set_block(End, at(x, 2), state::WITHER_SKELETON_SKULL);
+    }
+    assert!(gourd_server::bosses::skull_placed(&mut s, End, at(0, 2)) && done(&s, "nether/summon_wither"));
     drop(s);
     let bars = bot.join().unwrap();
     assert!(bars.contains(&0) && bars.contains(&2) && bars.contains(&1), "shown, updated and hidden: {bars:?}");

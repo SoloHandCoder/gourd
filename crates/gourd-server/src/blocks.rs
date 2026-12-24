@@ -212,6 +212,9 @@ fn appeared(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if info(st).fluid != 0 {
         crate::fluids::schedule(s, dim, p);
     }
+    if matches!(info(st).block, block::CARVED_PUMPKIN | block::JACK_O_LANTERN) {
+        crate::golems::pumpkin_placed(s, dim, p);
+    }
     match family(st) {
         Family::Falling => s.schedule_tick(dim, p, if is(st, block::DRAGON_EGG) { 5 } else { 2 }),
         Family::ConcretePowder => s.schedule_tick(dim, p, 2),

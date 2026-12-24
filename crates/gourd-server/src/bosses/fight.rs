@@ -216,7 +216,7 @@ pub(super) fn tick(s: &mut Server) {
             let other = s.world(END).entities.values().find(|e| e.body.kind == entity::ENDER_DRAGON && !e.removed).map(|e| e.body.uuid);
             match other {
                 Some(u) => s.bosses.fight.dragon = Some(u),
-                None => spawn_dragon(s),
+                None => _ = spawn_dragon(s),
             }
         }
     }
@@ -238,11 +238,12 @@ fn look_around(s: &mut Server) {
     f.dragon = dragon;
     f.killed = dragon.is_none() && open;
 }
-fn spawn_dragon(s: &mut Server) {
+fn spawn_dragon(s: &mut Server) -> Option<EntityId> {
     let id = crate::mobs::spawn_with(s, END, [SKY.0 as f64, SKY.1 as f64, SKY.2 as f64], entity::ENDER_DRAGON, |_, m| m.persistent = true);
     let uuid = id.and_then(|id| s.body(id)).map(|b| b.uuid);
     let f = &mut s.bosses.fight;
     (f.dragon, f.killed, f.missing) = (uuid, false, 0);
+    id
 }
 fn count_crystals(s: &mut Server) {
     let pillars = spikes(s.seed);
@@ -420,7 +421,9 @@ fn summon(s: &mut Server, stage: Stage, time: i32) {
         }
         Stage::Dragon => {
             next = None;
-            spawn_dragon(s);
+            if let Some(id) = spawn_dragon(s) {
+                crate::progress::summoned(s, id, 192.0);
+            }
             calm_pillars(s);
             for id in list {
                 let Some(pos) = s.body(id).map(|b| b.pos) else { continue };

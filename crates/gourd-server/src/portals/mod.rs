@@ -306,6 +306,11 @@ fn enter(s: &mut Server, id: EntityId, kind: Portal, at: BlockPos) {
     // an earlier traveller may have taken this one along
     let Some(b) = s.body(id).filter(|b| b.vehicle.is_none()) else { return };
     let dim = b.dim;
+    if s.players.contains_key(&id) {
+        // it may be gone before anyone else sees it in there
+        let f = crate::progress::Facts { block: s.block(dim, at), ..Default::default() };
+        crate::progress::trigger(s, id, "enter_block", f);
+    }
     let way = match kind {
         Portal::Nether => nether::way(s, id, at),
         Portal::End => end::way(s, id),

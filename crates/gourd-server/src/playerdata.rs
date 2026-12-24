@@ -55,6 +55,7 @@ impl Server {
         if let Err(e) = self.storage.write_file(&path(p.profile.uuid), n) {
             tracing::error!("could not save {}: {e:#}", p.profile.name);
         }
+        crate::progress::save(self, id);
     }
 }
 
@@ -98,6 +99,9 @@ fn read(p: &mut Player, n: &Nbt) {
     p.inventory = read_inventory(n);
     read_slots(n.get("EnderItems"), &mut p.ender_chest);
     p.enchant_seed = n.i64("XpSeed").map_or(p.enchant_seed, |s| s as i32);
+    if let Some(b) = n.get("recipeBook") {
+        p.progress.recipes = crate::progress::recipes::RecipeBook::from_nbt(b);
+    }
     read_vitals(&mut p.vitals, n);
     read_living(&mut p.body.living, n);
 }
@@ -126,6 +130,7 @@ fn write(p: &Player, n: &mut Nbt) {
     write_inventory(&p.inventory, n);
     n.set("EnderItems", write_slots(&p.ender_chest));
     n.set("XpSeed", p.enchant_seed);
+    n.set("recipeBook", p.progress.recipes.to_nbt());
     write_vitals(&p.vitals, n);
     write_living(if p.dead { &fresh } else { &b.living }, n);
 }

@@ -1,6 +1,7 @@
 //! Right-clicking with items: eating, drinking, drawing bows, throwing, wearing armour, gliding.
 use crate::effects;
 use crate::entity::{EntityId, Vec3};
+use crate::progress::{Facts, trigger, used};
 use crate::projectile::{Pickup, Projectile};
 use crate::server::Server;
 use crate::stats::{Hit, component, enchant, enchant_bonus, max_damage, slot_index};
@@ -100,6 +101,7 @@ pub fn start(s: &mut Server, id: EntityId, hand: i32) {
         item::FIREWORK_ROCKET => {
             if p.vitals.gliding.is_some() {
                 boost(s, id, &i);
+                used(s, id, i.id);
                 consume(s, id, hand);
             }
             return;
@@ -122,6 +124,7 @@ pub fn start(s: &mut Server, id: EntityId, hand: i32) {
         let mut one = i.clone();
         launch(s, id, kind, Projectile { item: one.take(1), ..Default::default() }, speed, 1.0, tilt, 0.0);
         own_cooldown(s, id, &i);
+        used(s, id, i.id);
         return consume(s, id, hand);
     }
     let eat = component(&i, "consumable");
@@ -197,6 +200,8 @@ fn finish(s: &mut Server, id: EntityId, hand: i32) {
         effects::add(s, id, e);
     }
     own_cooldown(s, id, &i);
+    used(s, id, i.id);
+    trigger(s, id, "consume_item", Facts { item: Some(&i), ..Default::default() });
     consume(s, id, hand);
     let rest = component(&i, "use_remainder")["id"].as_str().and_then(|n| id_of("item", n));
     if let (Some(rest), Some(p)) = (rest, s.players.get(&id).filter(|p| !p.creative())) {
@@ -225,6 +230,7 @@ fn equip(s: &mut Server, id: EntityId, hand: i32, i: ItemStack) {
     if enchant(&worn, enchantment::BINDING_CURSE) > 0 && !p.creative() || worn == i {
         return;
     }
+    used(s, id, i.id);
     let mut left = i.clone();
     let one = left.take(1);
     s.set_slot(id, to, one);
@@ -280,6 +286,7 @@ pub fn release(s: &mut Server, id: EntityId) {
             launch(s, id, arrow_kind(&p.item), p, power as f64 * 3.0, 1.0, 0.0, 0.0);
             play(s, id, sound::ENTITY_ARROW_SHOOT, 1.0, 1.0 / (rand::random::<f32>() * 0.4 + 1.2) + power * 0.5);
             s.wear_equipment(id, u.hand as usize, 1);
+            used(s, id, i.id);
         }
         item::CROSSBOW if u.ticks as f32 >= charge_time(&i) => {
             let Some((arrow, _)) = take_arrow(s, id, &i) else { return };
@@ -359,6 +366,8 @@ fn fire_crossbow(s: &mut Server, id: EntityId, hand: i32, i: &ItemStack, (n, arr
         launch(s, id, arrow_kind(&arrow), p, 3.15, 1.0, 0.0, [0.0, -10.0, 10.0][k % 3]);
     }
     play(s, id, sound::ITEM_CROSSBOW_SHOOT, 1.0, throw_pitch() + 0.2);
+    used(s, id, i.id);
+    trigger(s, id, "shot_crossbow", Facts { item: Some(i), ..Default::default() });
     s.wear_equipment(id, hand as usize, 1);
 }
 
@@ -369,6 +378,7 @@ fn wet(s: &Server, id: EntityId) -> bool {
     })
 }
 fn throw_trident(s: &mut Server, id: EntityId, hand: i32, i: ItemStack) {
+    used(s, id, i.id);
     let riptide = enchant(&i, enchantment::RIPTIDE);
     if riptide > 0 {
         if wet(s, id) {
@@ -430,6 +440,7 @@ pub fn block_with_shield(s: &mut Server, id: EntityId, amount: f32, cause: Cause
         return false;
     }
     let disable = component(&source.equipment[0], "weapon")["disable_blocking_for_seconds"].as_f64().filter(|_| cause.direct == cause.attacker);
+    used(s, id, shield.id);
     if amount >= 3.0 {
         s.wear_equipment(id, u.hand as usize, 1 + amount as i32);
     }

@@ -115,10 +115,13 @@ pub fn shield(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> Op
 }
 /// Called when a mob is about to have `left` of its `old` health; returns what it really keeps.
 pub fn last_stand(s: &mut Server, id: EntityId, old: f32, left: f32, cause: Cause) -> f32 {
-    match boss_mut(s, id) {
-        Some(Boss::Dragon(d)) => d.struck(old, left, cause),
-        _ => left,
+    let Some(Boss::Dragon(d)) = boss_mut(s, id) else { return left };
+    let (new, first) = d.struck(old, left, cause);
+    if first {
+        // whoever landed this hit has won, even if it takes a while to fall
+        crate::progress::killed(s, id, cause);
     }
+    new
 }
 /// A mob without health left: true if it takes care of its own death.
 pub fn died(s: &mut Server, id: EntityId) -> bool {

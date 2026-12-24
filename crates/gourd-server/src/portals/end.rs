@@ -304,6 +304,8 @@ pub(super) fn launch_eye(s: &mut Server, id: EntityId, hand: i32, to: BlockPos) 
     s.spawn(body, Kind::Eye(Eye { target, age: 0, item: one, survives: roll(5) > 0 }));
     s.sound(Dim::Overworld, [x, y, z], sound::ENTITY_ENDER_EYE_LAUNCH, 6, 1.0, 0.33 + crate::blocks::random() * 0.17, None);
     usage::consume(s, id, hand);
+    crate::progress::used(s, id, item::ENDER_EYE);
+    crate::progress::trigger(s, id, "used_ender_eye", crate::progress::Facts { number: flat as i64, ..Default::default() });
 }
 pub(super) fn tick_eyes(s: &mut Server) {
     for dim in Dim::ALL {

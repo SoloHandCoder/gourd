@@ -244,6 +244,8 @@ fn crafting_and_recipe_book() {
     r.block(AT, "crafting_table", &[]);
     r.open(0, AT);
     let chest = SHOWN.iter().position(|s| matches!(s, Shown::Crafting(r) if r.name == "chest")).unwrap() as i32;
+    let id = r.id(0);
+    gourd_server::progress::recipes::unlock(&mut r.s, id, ["chest"]);
     for recipe in [chest, 1_000_000] {
         let c = &mut r.clients[0];
         c.bot.send(Packet::new(c2s::PLACE_RECIPE).varint(c.window).varint(recipe).bool(false));

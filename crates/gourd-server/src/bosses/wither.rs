@@ -311,7 +311,10 @@ pub fn skull_placed(s: &mut Server, dim: Dim, at: BlockPos) -> bool {
                 }
             }
             let bottom = cell(0, 2);
-            spawn(s, dim, [bottom.0 as f64 + 0.5, bottom.1 as f64 + 0.55, bottom.2 as f64 + 0.5], if dx == 1 { 0.0 } else { 90.0 });
+            let pos = [bottom.0 as f64 + 0.5, bottom.1 as f64 + 0.55, bottom.2 as f64 + 0.5];
+            if let Some(id) = spawn(s, dim, pos, if dx == 1 { 0.0 } else { 90.0 }) {
+                crate::progress::summoned(s, id, 50.0);
+            }
             return true;
         }
     }
