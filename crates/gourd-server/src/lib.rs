@@ -54,6 +54,7 @@ pub mod sleep;
 pub mod stats;
 pub mod survival;
 pub mod tickrate;
+pub mod upgrade;
 pub mod using;
 pub mod viewer;
 pub mod weather;

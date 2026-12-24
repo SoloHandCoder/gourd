@@ -5,10 +5,31 @@ use anyhow::{Context, Result, bail, ensure};
 use gourd_data::{DATA_VERSION, VERSION};
 use gourd_protocol::{Nbt, compound};
 use gourd_world::{Anvil, BlockPos, Chunk, ChunkPos, Dim, Flat, Generator, NoStorage, Storage};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// What to do about worlds of older versions.
-const UPGRADE: &str = "Make a copy of the world, then start the official server of this version once with the option --forceUpgrade, wait until it is done, and stop it";
+/// The error for worlds of older versions. Nothing is wrong with them, but only vanilla can convert them: see [`crate::upgrade`].
+#[derive(Clone, Debug)]
+pub struct Outdated {
+    pub world: String,
+    /// The version that saved it last.
+    pub from: String,
+    /// How many chunks and players are of an older version, if the rest of the world isn't.
+    pub parts: usize,
+}
+impl std::error::Error for Outdated {}
+impl std::fmt::Display for Outdated {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self.parts {
+            0 => write!(f, "{} was last saved by Minecraft {}, and Gourd needs {VERSION}.", self.world, self.from)?,
+            n => write!(f, "{n} chunks or players of {} were last saved by an older version of Minecraft, and Gourd needs {VERSION}.", self.world)?,
+        }
+        write!(f, " To upgrade the world, run: gourd upgrade-world")
+    }
+}
+/// The format of worlds since Minecraft 1.2, the only one that vanilla still reads.
+const ANVIL: i64 = 19133;
 
 /// What is known about the world before the server runs.
 pub struct Level {
@@ -116,17 +137,25 @@ pub fn open(config: &mut Config) -> Result<Level> {
     };
     let mut saved = file.get("Data").context("level.dat has no Data")?.clone();
     let version = saved.i64("DataVersion").unwrap_or(0);
+    let name = saved.get("Version").and_then(|v| v.str("Name")).map(str::to_owned);
+    let world = config.world_dir.clone();
     ensure!(
-        version == DATA_VERSION as i64,
-        "{} was saved by {} version of Minecraft, Gourd needs {VERSION}. {}",
-        config.world_dir,
-        if version < DATA_VERSION as i64 { "an older" } else { "a newer" },
-        if version < DATA_VERSION as i64 { UPGRADE } else { "Choose another world_dir" }
+        version <= DATA_VERSION as i64,
+        "{world} was saved by a newer version of Minecraft{}. Gourd needs {VERSION}, and worlds can't be turned back into older ones. Choose \
+         another world_dir",
+        name.map_or(String::new(), |n| format!(" ({n})"))
     );
+    if version < DATA_VERSION as i64 {
+        let format = saved.i64("version").unwrap_or(0);
+        ensure!(format == ANVIL, "{world} is from a time before Minecraft 1.2. Open it once in Minecraft 1.6.4, then try again");
+        bail!(Outdated { world, from: name.unwrap_or("1.8 or older".into()), parts: 0 });
+    }
     if saved.i64(CHECKED) != Some(DATA_VERSION as i64) {
-        // vanilla converts a chunk only when somebody goes there
-        let old = anvil.outdated()?;
-        ensure!(old == 0, "{old} chunks of {} were last saved by another version of Minecraft. {UPGRADE}", config.world_dir);
+        // vanilla converts a chunk only when somebody goes there, and a player only when they join
+        let old = anvil.outdated()?.count() + old_players(&config.world_dir);
+        if old > 0 {
+            bail!(Outdated { world, from: name.unwrap_or(VERSION.into()), parts: old });
+        }
         saved.set(CHECKED, DATA_VERSION);
     }
     let generation = read_data(&anvil, "world_gen_settings")?;
@@ -165,6 +194,18 @@ pub fn open(config: &mut Config) -> Result<Level> {
         storage: Arc::new(anvil),
         saved,
     })
+}
+
+/// Counts the players that were saved by versions with another format.
+fn old_players(world: &str) -> usize {
+    let files = std::fs::read_dir(Path::new(world).join("players/data")).into_iter().flatten().flatten().map(|f| f.path());
+    let files = files.filter(|p| p.extension().is_some_and(|e| e == "dat"));
+    let version = |p: PathBuf| {
+        let mut bytes = vec![];
+        flate2::read::GzDecoder::new(std::fs::File::open(p).ok()?).read_to_end(&mut bytes).ok()?;
+        Some(Nbt::read_file(&bytes).ok()?.i64("DataVersion").unwrap_or(0))
+    };
+    files.filter_map(version).filter(|v| *v < gourd_world::anvil::LAST_CHANGE).count()
 }
 
 fn create(config: &Config, storage: Arc<dyn Storage>) -> Result<Level> {
@@ -261,7 +302,7 @@ impl Server {
         if new {
             let name = std::path::Path::new(&self.config.world_dir).file_name().map_or("world".into(), |n| n.to_string_lossy().into_owned());
             l.set("LevelName", name);
-            l.set("version", 19133);
+            l.set("version", ANVIL as i32);
             l.set("initialized", true);
             l.set("allowCommands", false);
             l.set("WasModded", true);
@@ -327,8 +368,11 @@ mod tests {
 
     #[test]
     fn worlds_of_other_versions_stay_as_they_are() {
-        for (name, version, say) in [("older", DATA_VERSION - 100, "--forceUpgrade"), ("newer", DATA_VERSION + 1, "Choose another")] {
-            let (dir, mut c) = changed(name, "normal", |d| d.set("DataVersion", version));
+        for (name, version, say) in [("older", DATA_VERSION - 100, "gourd upgrade-world"), ("newer", DATA_VERSION + 1, "Choose another")] {
+            let (dir, mut c) = changed(name, "normal", |d| {
+                d.set("DataVersion", version);
+                d.set("version", ANVIL as i32);
+            });
             let before = std::fs::read(dir.0.join("level.dat")).unwrap();
             let error = format!("{:#}", open(&mut c).err().unwrap());
             assert!(error.contains(say), "{error}");

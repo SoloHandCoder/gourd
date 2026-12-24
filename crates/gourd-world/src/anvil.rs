@@ -33,7 +33,7 @@ const RETRY: Duration = Duration::from_secs(30);
 const LIGHT_KEY: (&str, i32) = ("gourd_light", 1);
 /// The data version of the last change to the format of worlds, look for the last schema in vanilla's `DataFixers`. What
 /// was saved before it has other names and other keys, and only vanilla can convert that.
-const LAST_CHANGE: i64 = 5138;
+pub const LAST_CHANGE: i64 = 5138;
 
 pub struct Anvil {
     shared: Arc<Shared>,
@@ -140,7 +140,7 @@ impl Anvil {
         self.shared.dir.join("dimensions").exists() || self.shared.dir.join("region").exists()
     }
     /// Counts the chunks saved by versions with another format, which has to look at the whole world.
-    pub fn outdated(&self) -> Result<usize> {
+    pub fn outdated(&self) -> Result<Outdated> {
         self.shared.outdated()
     }
     fn enqueue(&self, key: Key, data: Data) {
@@ -164,10 +164,13 @@ impl Drop for Anvil {
 }
 
 /// Takes the lock vanilla uses, so neither a second Gourd nor vanilla can open the world at the same time.
-fn lock_session(path: &Path) -> Result<File> {
+pub fn lock_session(path: &Path) -> Result<File> {
     let in_use = || anyhow!("{} is locked: the world is open in another server or game", path.display());
     let mut f = File::options().create(true).truncate(false).write(true).open(path)?;
-    f.try_lock().map_err(|_| in_use())?;
+    // a program that was just started may still hold a copy of the lock for a moment
+    if (0..5).all(|_| f.try_lock().inspect_err(|_| std::thread::sleep(Duration::from_millis(50))).is_err()) {
+        return Err(in_use());
+    }
     // Java uses the other, independent kind of lock on Unix.
     #[cfg(unix)]
     {
@@ -301,14 +304,17 @@ impl Shared {
             vec![]
         })
     }
-    /// Counts the chunks that were saved by versions with another format.
-    fn outdated(&self) -> Result<usize> {
+    /// Finds the chunks that were saved by versions with another format.
+    fn outdated(&self) -> Result<Outdated> {
         let mut files = vec![];
         for dim in Dim::ALL {
             for kind in ["region", "entities"] {
                 let some = self.region_path(dim, kind, (0, 0));
                 match some.parent().map(fs::read_dir) {
-                    Some(Ok(dir)) => files.extend(dir.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "mca"))),
+                    Some(Ok(dir)) => {
+                        let regions = dir.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "mca"));
+                        files.extend(regions.map(|p| (dim, kind == "region", p)));
+                    }
                     _ => continue,
                 }
             }
@@ -316,24 +322,29 @@ impl Shared {
         if files.len() > 8 {
             tracing::info!("Checking {} region files, once", files.len());
         }
-        let (next, found) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let (next, found) = (AtomicUsize::new(0), Mutex::new(Outdated::default()));
         std::thread::scope(|s| {
             for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()).min(files.len()) {
                 s.spawn(|| {
-                    while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    while let Some((dim, blocks, path)) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let mut name =
                             path.file_name().and_then(|n| n.to_str()).unwrap_or("").split('.').skip(1).map_while(|n| n.parse::<i32>().ok());
                         let (Some(x), Some(z), Ok(Some(mut r))) = (name.next(), name.next(), Region::open(path, false)) else { continue };
                         let all: Vec<ChunkPos> = r.chunks().map(|c| (x * 32 + c.0, z * 32 + c.1)).collect();
                         // damaged ones are dealt with when they are loaded
-                        let version = |p| r.read(p).ok().flatten()?.version();
-                        let old = all.into_iter().filter_map(version).filter(|v| *v < LAST_CHANGE || *v > DATA_VERSION as i64).count();
-                        found.fetch_add(old, Ordering::Relaxed);
+                        for pos in all {
+                            let Ok(Some(chunk)) = r.read(pos) else { continue };
+                            if chunk.version().is_some_and(|v| v < LAST_CHANGE || v > DATA_VERSION as i64) {
+                                lock(&found).old.push((path.clone(), pos));
+                            } else if *blocks && chunk.unpack().is_ok_and(|n| is_unfinished(&n)) {
+                                lock(&found).unfinished.push((*dim, pos));
+                            }
+                        }
                     }
                 });
             }
         });
-        Ok(found.into_inner())
+        Ok(found.into_inner().unwrap_or_else(|e| e.into_inner()))
     }
     fn pack(data: &Data) -> Result<Ready> {
         Ok(match data {
@@ -495,12 +506,37 @@ fn keep_copy(path: &Path, mut enough: impl FnMut(&Path) -> Result<bool>) -> Resu
     Ok(())
 }
 
+/// Chunks that only vanilla can convert.
+#[derive(Default)]
+pub struct Outdated {
+    /// Saved by versions with another format, with the region file that each is in.
+    pub old: Vec<(PathBuf, ChunkPos)>,
+    /// Converted, but vanilla wants to generate parts of them again when they are loaded.
+    pub unfinished: Vec<(Dim, ChunkPos)>,
+}
+impl Outdated {
+    pub fn count(&self) -> usize {
+        self.old.len() + self.unfinished.len()
+    }
+}
+/// What vanilla notes in such a chunk.
+const RETROGEN: &str = "retrogen";
+/// Whether somebody may have been in the unfinished chunk. Others are as good as new, and get generated again.
+fn was_visited(n: &Nbt) -> bool {
+    let target = n.get(RETROGEN).and_then(|r| r.str("target_status")).map_or("", gourd_data::strip_ns);
+    ["features", "initialize_light", "light", "spawn", "full"].contains(&target) && n.str("status").map(gourd_data::strip_ns) != Some("full")
+}
+fn is_unfinished(chunk: &[u8]) -> bool {
+    // most chunks don't have the word in them at all
+    chunk.windows(RETROGEN.len()).any(|w| w == RETROGEN.as_bytes()) && Nbt::read_file(chunk).is_ok_and(|n| was_visited(&n))
+}
+
 /// The chunk has to be converted by vanilla.
 #[derive(Debug)]
 struct OtherVersion(i64);
 impl std::fmt::Display for OtherVersion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let age = if self.0 < LAST_CHANGE { "an older" } else { "a newer" };
+        let age = if self.0 <= DATA_VERSION as i64 { "an older" } else { "a newer" };
         write!(f, "saved by {age} version of Minecraft (data version {}). It stays on disk as it is, and what happens there is not saved", self.0)
     }
 }
@@ -624,6 +660,7 @@ fn read_chunk(dim: Dim, pos: ChunkPos, mut n: Nbt) -> Result<Option<Chunk>> {
     check_version(&n)?;
     let status = n.str("status").context("no status")?;
     if gourd_data::strip_ns(status) != "full" {
+        ensure!(!was_visited(&n), OtherVersion(n.i64("DataVersion").unwrap_or(0)));
         return Ok(None);
     }
     ensure!((n.i64("xPos"), n.i64("zPos")) == (Some(pos.0 as i64), Some(pos.1 as i64)), "belongs to another position");
@@ -1130,7 +1167,7 @@ mod tests {
         let a = Anvil::open(&t.0).unwrap();
         a.save(c.dim, &c).unwrap();
         a.flush().unwrap();
-        assert_eq!(a.outdated().unwrap(), 0);
+        assert_eq!(a.outdated().unwrap().count(), 0);
         drop(a);
         let path = t.0.join("dimensions/minecraft/overworld/region/r.1.0.mca");
         let mut r = Region::open(&path, false).unwrap().unwrap();
@@ -1140,11 +1177,36 @@ mod tests {
         r.commit().unwrap();
         let before = fs::read(&path).unwrap();
         let a = Anvil::open(&t.0).unwrap();
-        assert_eq!(a.outdated().unwrap(), 1);
+        assert_eq!(a.outdated().unwrap().count(), 1);
         assert!(a.load(c.dim, c.pos).is_err());
         a.save(c.dim, &c).unwrap();
         a.flush().unwrap();
         assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    #[test]
+    fn chunks_that_vanilla_did_not_finish_converting() {
+        let t = Temp::new("retrogen");
+        let half = |target: &str| {
+            compound! {
+                "DataVersion" => DATA_VERSION, "status" => "minecraft:noise_biomes",
+                "retrogen" => compound! { "target_status" => target }
+            }
+        };
+        let path = t.0.join("dimensions/minecraft/overworld/region/r.0.0.mca");
+        let mut r = Region::open(&path, true).unwrap().unwrap();
+        // in the first somebody was, the other was never finished before either
+        r.write((1, 0), Region::pack(&half("minecraft:full").write_file()).unwrap()).unwrap();
+        r.write((2, 0), Region::pack(&half("minecraft:terrain").write_file()).unwrap()).unwrap();
+        r.commit().unwrap();
+        let before = fs::read(&path).unwrap();
+        let a = Anvil::open(&t.0).unwrap();
+        assert_eq!(a.outdated().unwrap().unfinished, [(Dim::Overworld, (1, 0))]);
+        assert!(a.load(Dim::Overworld, (1, 0)).is_err());
+        assert!(a.load(Dim::Overworld, (2, 0)).unwrap().is_none());
+        // it is not replaced with new land
+        a.save(Dim::Overworld, &sample(Dim::Overworld, (1, 0))).unwrap();
+        a.flush().unwrap();
+        assert!(fs::read(&path).unwrap() == before);
     }
 
     /// A mob that walked away while the chunk waited to be written must not come back with it.

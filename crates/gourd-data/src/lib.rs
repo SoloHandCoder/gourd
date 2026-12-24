@@ -3,7 +3,7 @@
 //! Two sources: `tables/*.json` has what only the running official server knows, see `tools/extract`. Everything that is
 //! in Mojang's files is downloaded and prepared once on every computer, see [`setup`] and [`ready`]. Tables are parsed on
 //! first use.
-mod download;
+pub mod download;
 mod extra;
 mod generated;
 mod prepare;
@@ -11,7 +11,7 @@ mod store;
 mod zip;
 pub use extra::*;
 pub use generated::*;
-pub use store::{EULA, FOLDER_VARIABLE, Step, cache_folder, prepared, ready, setup, shared_folder, tidy};
+pub use store::{EULA, FOLDER_VARIABLE, SERVER_SIZE, Step, cache_folder, official_server, prepared, ready, setup, shared_folder, tidy};
 pub use zip::unzip;
 
 /// Hash tables for keys that nobody can choose to make them slow: positions, ids, names from the data. Several times

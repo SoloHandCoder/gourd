@@ -139,7 +139,13 @@ impl Store {
         if let Some(store) = there() {
             return Ok(store);
         }
-        let jar = get(folder, wanted, tell)?;
+        let jar = get(folder, wanted, tell).map_err(|(e, by_hand)| {
+            anyhow!(
+                "Minecraft's own files are missing and can't be downloaded from Mojang: {e:#}. Gourd needs them once. Connect this computer to the \
+                 internet and try again, or download {PAGE} on another one and save it as {} here.",
+                by_hand.display()
+            )
+        })?;
         tell(Step::Preparing);
         let parts = (wanted.prepare)(&jar).map_err(|e| anyhow!("Minecraft's own files can't be prepared: {e:#}"))?;
         drop(jar);
@@ -197,8 +203,21 @@ fn full(p: &Path) -> PathBuf {
     std::path::absolute(p).unwrap_or(p.into())
 }
 
-/// The official server jar: put into the folder by hand, or downloaded.
-fn get(folder: &Path, wanted: &Wanted, tell: &dyn Fn(Step)) -> Result<Vec<u8>> {
+/// How large the official server is.
+pub const SERVER_SIZE: u64 = SERVER.size as u64;
+/// The official server itself, for those who want to run it. It isn't kept.
+pub fn official_server(tell: &dyn Fn(Step)) -> Result<Vec<u8>> {
+    get(&named_folder().unwrap_or_else(|| FOLDER.into()), &SERVER, tell).map_err(|(e, by_hand)| {
+        anyhow!(
+            "The official server can't be downloaded from Mojang: {e:#}. Connect this computer to the internet and try again, or download {PAGE} \
+             on another one and save it as {} here.",
+            by_hand.display()
+        )
+    })
+}
+
+/// The official server jar: put into the folder by hand, or downloaded. An error comes with the place for doing it by hand.
+fn get(folder: &Path, wanted: &Wanted, tell: &dyn Fn(Step)) -> Result<Vec<u8>, (anyhow::Error, PathBuf)> {
     let by_hand = folder.join("server.jar");
     if let Ok(jar) = fs::read(&by_hand) {
         if wanted.check(&jar) {
@@ -213,13 +232,7 @@ fn get(folder: &Path, wanted: &Wanted, tell: &dyn Fn(Step)) -> Result<Vec<u8>> {
             tell(Step::Downloading(p));
         }
     };
-    wanted.download(&percent).map_err(|e| {
-        anyhow!(
-            "Minecraft's own files are missing and can't be downloaded from Mojang: {e:#}. Gourd needs them once. Connect this computer to the \
-             internet and try again, or download {PAGE} on another one and save it as {} here.",
-            full(&by_hand).display()
-        )
-    })
+    wanted.download(&percent).map_err(|e| (e, full(&by_hand)))
 }
 
 /// Puts a file in place in one step, so nobody ever sees half of it.

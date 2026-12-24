@@ -82,7 +82,7 @@ pub struct Server {
 }
 
 /// Waits until the system or Ctrl+C asks the server to end, so that it can save first.
-async fn shutdown_signal() {
+pub(crate) async fn shutdown_signal() {
     let ctrl_c = async {
         if tokio::signal::ctrl_c().await.is_err() {
             std::future::pending::<()>().await;
