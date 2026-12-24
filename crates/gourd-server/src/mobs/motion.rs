@@ -23,7 +23,11 @@ fn cruise(kind: u16) -> f64 {
 }
 
 pub(super) fn tick(k: &mut Brain) {
-    crowd(k);
+    if k.b.kind != e::ARMOR_STAND {
+        crowd(k);
+    } else if crate::devices::stand::floats(k.b) {
+        return;
+    }
     let (b, m) = (&mut *k.b, k.medium);
     let wet = m.water > 0.0;
     match k.def.motion {

@@ -64,6 +64,8 @@ save("damage_types.json", tree("damage_type"))
 save("enchantments.json", tree("enchantment"))
 save("biomes.json", tree("worldgen/biome"))
 save("dimension_types.json", tree("dimension_type"))
+# what jukeboxes, goat horns, paintings and trial spawners know about their registry entries
+save("devices.json", {r: tree(r) for r in ("jukebox_song", "instrument", "painting_variant", "trial_spawner")})
 
 # Animal variants: {registry: {variant: biome, "#biome tag" or null for no condition}}
 variants = {}
@@ -290,7 +292,7 @@ consts("state", "Default block state id of every block.", "u16", [(b["name"], b[
 for m, r, d in [("item", "item", "Item ids"), ("entity", "entity_type", "Entity type ids"), ("sound", "sound_event", "Sound event ids"),
                 ("particle", "particle_type", "Particle ids"), ("menu", "menu", "Menu type ids"), ("effect", "mob_effect", "Mob effect ids"),
                 ("attribute", "attribute", "Attribute ids"), ("component", "data_component_type", "Item data component ids"),
-                ("block_entity", "block_entity_type", "Block entity type ids")]:
+                ("block_entity", "block_entity_type", "Block entity type ids"), ("game_event", "game_event", "Game event ids")]:
     consts(m, d + ".", "u16", [(n, i) for i, n in enumerate(static[r])])
 for m, r in [("biome", "worldgen/biome"), ("damage_type", "damage_type"), ("dimension_type", "dimension_type"), ("enchantment", "enchantment")]:
     consts(m, f"Ids of the synced `{r}` registry.", "u16", [(n, i) for i, n in enumerate(dynamic[r])])

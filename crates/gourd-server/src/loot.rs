@@ -1,4 +1,5 @@
 //! Loot tables: what blocks, mobs and chests give.
+use crate::components::ItemExt;
 use crate::entity::EntityId;
 use crate::mining::can_harvest;
 use crate::server::Server;
@@ -58,6 +59,8 @@ pub struct Context<'a> {
     pub killer: Option<u16>,
     pub size: i32,
     pub baby: bool,
+    /// Data of the broken block.
+    pub data: Option<&'a gourd_world::BlockEntity>,
 }
 impl Context<'_> {
     fn level(&self, name: &Value) -> i32 {
@@ -89,8 +92,8 @@ pub fn drop_block(s: &mut Server, dim: Dim, pos: BlockPos, state: State) {
 fn drop_with(s: &mut Server, dim: Dim, pos: BlockPos, state: State, ctx: Context) {
     let table = block_of(state).loot;
     if !table.is_empty() {
-        for mut i in roll(table, ctx) {
-            crate::containers::keep_contents(s, dim, pos, &mut i);
+        let data = crate::devices::entity(s, dim, pos).cloned();
+        for i in roll(table, Context { data: data.as_ref(), ..ctx }) {
             s.pop_item(dim, pos, i);
         }
     }
@@ -211,7 +214,8 @@ fn give(e: &Value, only: Option<u16>, ctx: &Context, out: &mut Vec<ItemStack>, d
             Value::String(name) => roll_table(&LOOT_TABLES[strip_ns(name)], ctx, out, depth + 1),
             inline => roll_table(inline, ctx, out, depth + 1),
         },
-        _ => {} // empty, and contents that belong to the block entity
+        "dynamic" if e["name"] == "minecraft:sherds" => out.extend(ctx.data.map(crate::devices::sherds).unwrap_or_default()),
+        _ => {} // empty
     }
     modify(&e["modifier"], ctx, out, start);
 }
@@ -399,6 +403,17 @@ fn change(m: &Value, ctx: &Context, i: &mut ItemStack) {
         "enchant_with_levels" => {
             let list = select_enchantments(i, number(&m["levels"]) as i32, &options(&m["options"]));
             put_enchantments(i, list);
+        }
+        "copy_components" => {
+            let names = m["include"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            for c in names.filter_map(|n| id_of("data_component_type", n)) {
+                ctx.data.iter().for_each(|b| crate::devices::copy_to_item(b, c, i));
+            }
+        }
+        "copy_state" => {
+            let names = m["properties"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            let kept = names.filter_map(|n| Some((n.to_owned(), prop(ctx.block, n)?.into()))).collect();
+            i.set_data(component::BLOCK_STATE, gourd_protocol::Nbt::Compound(kept));
         }
         // needs the world: `maps::explore` does the rest
         "exploration_map" => crate::maps::mark_explorer(i, m),

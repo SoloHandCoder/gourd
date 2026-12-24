@@ -195,6 +195,7 @@ pub fn resize(b: &mut Body, m: &mut Mob) {
             b.scale = 1.0 + 0.15 * m.look.size as f64;
             b.attributes.insert("attack_damage", 6.0 + m.look.size as f64);
         }
+        e::ARMOR_STAND if b.nbt.i64("Small") == Some(1) => b.scale = 0.5,
         e::WOLF if m.tame => drop(b.attributes.insert("max_health", 40.0)),
         _ => {}
     }

@@ -82,6 +82,7 @@ impl Server {
             if !same_block(old, state) && !crate::containers::same_container(old, state) {
                 if let Some(be) = self.world_mut(dim).chunk_at_mut(p).and_then(|c| c.block_entities.remove(&p)) {
                     crate::containers::block_removed(self, dim, p, &be);
+                    crate::devices::removed(self, dim, p, old, &be);
                 }
                 // clients draw chests, beds, heads... only where there is a block entity, and machines need theirs too
                 if crate::containers::block_entity(self, dim, p).is_none()
@@ -92,6 +93,7 @@ impl Server {
                 }
             }
             block_changed(self, dim, p, old, state);
+            crate::devices::switched(self, dim, p, old, state);
         }
         old
     }
@@ -108,6 +110,7 @@ impl Server {
             crate::loot::drop_block(self, dim, p, s);
         }
         self.set_block(dim, p, fluid_of(s));
+        crate::devices::vibration::emit_on(self, dim, gourd_data::game_event::BLOCK_DESTROY, center(p), None, s);
     }
     /// Asks for `scheduled_tick` in `delay` ticks, unless one is already waiting for this block.
     pub fn schedule_tick(&mut self, dim: Dim, p: BlockPos, delay: u64) {
@@ -200,6 +203,7 @@ fn run_updates(s: &mut Server, dim: Dim) {
 
 /// Something next to a block that reacts beyond its shape.
 fn neighbour_changed(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
+    crate::devices::neighbour_changed(s, dim, p, st);
     match family(st) {
         Family::Rail => rails::neighbour_changed(s, dim, p, st),
         Family::Sponge => soak(s, dim, p),
@@ -212,6 +216,7 @@ fn appeared(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if info(st).fluid != 0 {
         crate::fluids::schedule(s, dim, p);
     }
+    crate::devices::appeared(s, dim, p, st);
     if matches!(info(st).block, block::CARVED_PUMPKIN | block::JACK_O_LANTERN) {
         crate::golems::pumpkin_placed(s, dim, p);
     }
@@ -333,7 +338,6 @@ fn scheduled_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
         Family::Plain if is(st, block::END_GATEWAY) => crate::portals::gateway_tick(s, dim, p),
         Family::CrackingIce => crack(s, dim, p, st),
         Family::Frogspawn | Family::SnifferEgg => grow::hatch(s, dim, p, st),
-        Family::Plain if tagged!(st, "campfires") => usage::campfire_tick(s, dim, p, st),
         Family::Plain if is(st, block::COMPOSTER) && prop_int(st, "level") == 7 => {
             s.set_block(dim, p, set_int(st, "level", 8));
             s.block_sound(dim, p, sound::BLOCK_COMPOSTER_READY, 1.0, 1.0, None);

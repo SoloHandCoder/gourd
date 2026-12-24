@@ -14,6 +14,9 @@ pub struct Hit {
 }
 
 pub fn body_box(b: &Body) -> Aabb {
+    if let Some((_, area)) = b.block {
+        return area;
+    }
     let (w, h) = (b.ty().width * b.scale / 2.0, b.ty().height * b.scale);
     Aabb { min: [b.pos[0] - w, b.pos[1], b.pos[2] - w], max: [b.pos[0] + w, b.pos[1] + h, b.pos[2] + w] }
 }

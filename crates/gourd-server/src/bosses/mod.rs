@@ -11,7 +11,7 @@ mod wither;
 
 pub use dragon::{Dragon, IDS, aim, parts, target_of};
 pub use fight::Fight;
-pub use wither::{Wither, dangerous, skull_placed, spawn as spawn_wither};
+pub use wither::{Wither, dangerous, skull_placed, spawn as spawn_wither, wants_skull};
 
 use crate::entity::{Body, EntityId, Vec3, distance};
 use crate::mobs::Mob;

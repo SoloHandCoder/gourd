@@ -149,9 +149,9 @@ fn comparator_input(w: &World, p: BlockPos, facing: usize) -> u8 {
     if plain < 15 && conductor(st) {
         let q = offset(q, facing);
         let st = w.get(q);
-        if info(st).is(flag::ANALOG_OUTPUT) {
-            return analog(w, q, st, opposite(facing));
-        }
+        let frame = crate::devices::hanging::output(w, q, facing);
+        let block = info(st).is(flag::ANALOG_OUTPUT).then(|| analog(w, q, st, opposite(facing)));
+        return block.max(frame).unwrap_or(plain);
     }
     plain
 }
@@ -215,7 +215,7 @@ pub fn poll_comparators(s: &mut Server, dim: Dim) {
             return false;
         }
         let q = offset(**p, f.facing as usize);
-        let analog = |q| info(w.get(q)).is(flag::ANALOG_OUTPUT);
+        let analog = |q| info(w.get(q)).is(flag::ANALOG_OUTPUT) || crate::devices::hanging::output(w, q, f.facing as usize).is_some();
         (analog(q) || conductor(w.get(q)) && analog(offset(q, f.facing as usize))) && output(w, **p, st) != comparator_output(w, **p)
     };
     let stale: Vec<BlockPos> = w.redstone.comparators.iter().filter(reads_block).copied().collect();
