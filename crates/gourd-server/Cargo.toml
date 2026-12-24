@@ -31,6 +31,9 @@ base64 = "0.22"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 ureq = "3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["time"] }
+
 [[bin]]
 name = "gourd"
 path = "src/main.rs"

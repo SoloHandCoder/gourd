@@ -61,6 +61,7 @@ pub struct Server {
     pub autosave: bool,
     pub bosses: crate::bosses::Bosses,
     pub timing: Timing,
+    pub(crate) profile: crate::profile::Profile,
     /// Drawn maps, see `maps.rs`.
     pub maps: crate::maps::Maps,
     pub plugins: crate::plugins::Plugins,
@@ -182,6 +183,7 @@ impl Server {
             autosave: true,
             maps: Default::default(),
             timing: Timing::default(),
+            profile: crate::profile::Profile::from_env(),
             plugins: Default::default(),
             sequences: Default::default(),
             bosses: Default::default(),
@@ -240,6 +242,7 @@ impl Server {
     }
 
     pub fn tick(&mut self) {
+        self.profile.begin();
         while let Ok(e) = self.net_rx.try_recv() {
             match e {
                 NetEvent::Join { conn, profile, info } => self.join(conn, profile, info),
@@ -274,35 +277,61 @@ impl Server {
         while let Ok(line) = self.console.try_recv() {
             crate::commands::run(self, crate::commands::Source::Console, line.trim().trim_start_matches('/'));
         }
+        self.profile.mark("packets");
         self.tick += 1;
         crate::commands::functions::tick(self);
+        self.profile.mark("functions");
         if self.ticking.begin() {
             self.game_time += 1;
             self.tick_time();
             crate::weather::tick(self);
+            self.profile.mark("weather");
             crate::blocks::tick(self);
+            self.profile.mark("blocks");
             crate::fluids::tick(self);
+            self.profile.mark("fluids");
             crate::redstone::tick(self);
+            self.profile.mark("redstone");
             crate::command_block::tick(self);
+            self.profile.mark("command_block");
             crate::items::tick(self);
+            self.profile.mark("items");
             crate::mobs::tick(self);
+            self.profile.mark("mobs");
             crate::bosses::tick(self);
+            self.profile.mark("bosses");
             crate::combat::tick(self);
+            self.profile.mark("combat");
             crate::border::tick(self);
+            self.profile.mark("border");
         }
         crate::viewer::tick(self);
+        self.profile.mark("viewer");
         crate::survival::tick(self);
+        self.profile.mark("survival");
         crate::devices::tick(self);
+        self.profile.mark("devices");
         crate::containers::tick(self);
+        self.profile.mark("containers");
         crate::portals::tick(self);
+        self.profile.mark("portals");
         crate::plugins::tick(self);
+        self.profile.mark("plugins");
         crate::bossbar::tick(self);
+        self.profile.mark("bossbar");
         crate::scoreboard::tick(self);
+        self.profile.mark("scoreboard");
         crate::progress::tick(self);
+        self.profile.mark("progress");
         crate::maps::tick(self);
+        self.profile.mark("maps");
         self.tick_players();
+        self.profile.mark("tick_players");
         self.tick_chunks();
+        self.profile.mark("tick_chunks");
         self.track_entities();
+        self.profile.mark("track_entities");
+        self.profile.end(self.tick);
     }
 
     fn shutdown(&mut self) {

@@ -69,6 +69,10 @@ impl Drop for TestServer {
     }
 }
 
+fn varint_len(b: &[u8]) -> usize {
+    b.iter().position(|b| b & 128 == 0).map_or(b.len(), |i| i + 1)
+}
+
 pub struct Bot {
     sock: TcpStream,
     buf: BytesMut,
@@ -232,6 +236,56 @@ impl Bot {
             _ => {}
         }
         Ok(())
+    }
+    /// Handles whatever has arrived without waiting, and tells `f` the id, fields and size on the wire of every packet.
+    /// Only the first bytes of packets over 4 KB are unpacked, which keeps many bots cheap. For load tests.
+    pub fn poll(&mut self, mut f: impl FnMut(i32, &[u8], usize)) -> Result<()> {
+        self.sock.set_nonblocking(true)?;
+        let r = self.poll_inner(&mut f);
+        self.sock.set_nonblocking(false)?;
+        r
+    }
+    fn poll_inner(&mut self, f: &mut impl FnMut(i32, &[u8], usize)) -> Result<()> {
+        let mut tmp = vec![0; 1 << 16];
+        loop {
+            match self.sock.read(&mut tmp) {
+                Ok(0) => bail!("server closed the connection"),
+                Ok(n) => self.buf.extend_from_slice(&tmp[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e.into()),
+            }
+            loop {
+                let mut r = Reader::new(&self.buf);
+                let Ok(n) = r.varint() else { break };
+                let size = self.buf.len() - r.data.len() + n as usize;
+                if self.buf.len() < size {
+                    break;
+                }
+                let big = self.compression.is_some() && r.varint()? > 4096;
+                let body = if big {
+                    let packed = self.buf.split_to(size);
+                    let at = size - (n as usize - (varint_len(&packed[varint_len(&packed)..])));
+                    let mut head = vec![];
+                    flate2::bufread::ZlibDecoder::new(&packed[at..]).take(16).read_to_end(&mut head)?;
+                    head.into()
+                } else {
+                    frame::decode(&mut self.buf, self.compression.is_some())?.context("half a packet")?
+                };
+                let mut r = Reader::new(&body);
+                let id = r.varint()?;
+                let data = body.slice(body.len() - r.data.len()..);
+                if !big {
+                    self.react(id, &data)?;
+                }
+                f(id, &data, size);
+            }
+        }
+        Ok(())
+    }
+    /// Tells the server how many chunks this client wants to see.
+    pub fn set_view(&mut self, chunks: u8) {
+        let p = Packet::new(play_c2s::CLIENT_INFORMATION).string("en_us").u8(chunks).varint(0).bool(true).u8(127);
+        self.send(p.varint(1).bool(false).bool(true).varint(0));
     }
     /// Reads until a packet with this id arrives (5 s at most); others go to `log`.
     pub fn wait(&mut self, id: i32) -> Result<Bytes> {

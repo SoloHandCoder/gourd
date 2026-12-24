@@ -623,6 +623,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "flate2",
  "gourd-data",
  "gourd-protocol",
  "gourd-server",
@@ -695,6 +696,7 @@ dependencies = [
  "md-5",
  "rand",
  "rayon",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

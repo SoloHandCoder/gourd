@@ -38,6 +38,7 @@ pub mod playerdata;
 pub mod plugins;
 pub mod portals;
 pub mod predicate;
+pub mod profile;
 pub mod progress;
 pub mod projectile;
 pub mod rcon;
