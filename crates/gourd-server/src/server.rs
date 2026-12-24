@@ -42,12 +42,29 @@ pub struct Server {
     /// Operators, bans, whitelist.
     pub access: crate::access::Access,
     pub rules: crate::rules::Rules,
+    pub scoreboard: crate::scoreboard::Scoreboard,
     pub bossbars: crate::bossbar::BossBars,
+    /// Functions, predicates, loot tables... of data packs.
+    pub functions: crate::commands::functions::Library,
+    /// Where `/data` keeps things that belong to nothing in the world.
+    pub storages: crate::commands::Storages,
+    /// What command blocks said while they ran.
+    pub(crate) block_output: std::cell::RefCell<Vec<(crate::commands::Source, Text)>>,
+    /// Commands of command blocks, already parsed.
+    pub(crate) parsed: crate::commands::ParsedLines,
+    pub(crate) stopwatches: std::collections::BTreeMap<String, Instant>,
+    pub ticking: crate::tickrate::TickRate,
+    pub clock: crate::tickrate::Clock,
+    /// Where players look when they start at the world's spawn.
+    pub spawn_look: (f32, f32),
+    /// Whether the world is saved from time to time.
+    pub autosave: bool,
     pub bosses: crate::bosses::Bosses,
     pub timing: Timing,
     /// Drawn maps, see `maps.rs`.
     pub maps: crate::maps::Maps,
     pub plugins: crate::plugins::Plugins,
+    pub sequences: crate::sequences::Sequences,
     pub portals: crate::portals::Portals,
     pub net: Arc<NetShared>,
     /// Set to stop after the current tick. Shared with signal handlers and tests.
@@ -86,6 +103,12 @@ impl Timing {
         }
     }
     /// Ticks per second over the last 10 seconds, at most 20.
+    /// How long the last ticks took, fastest first.
+    pub fn sorted(&self) -> Vec<Duration> {
+        let mut all: Vec<Duration> = self.0.iter().map(|t| t.1).collect();
+        all.sort();
+        all
+    }
     pub fn tps(&self) -> f64 {
         let (Some(a), Some(b)) = (self.0.front(), self.0.back()) else { return 20.0 };
         let span = (b.0 - a.0).as_secs_f64();
@@ -138,6 +161,7 @@ impl Server {
             level: level.saved,
             save_queue: vec![],
             generator: level.generator,
+            storages: crate::commands::Storages::new(level.storage.clone()),
             storage: level.storage,
             weather: level.weather,
             spawners: vec![],
@@ -146,11 +170,21 @@ impl Server {
             captured: Default::default(),
             access: crate::access::Access::load(&config),
             rules: crate::rules::Rules { pvp: config.pvp, ..crate::rules::Rules::load(&config) },
+            scoreboard: Default::default(),
             bossbars: Default::default(),
-            bosses: Default::default(),
+            functions: Default::default(),
+            block_output: Default::default(),
+            parsed: Default::default(),
+            stopwatches: Default::default(),
+            ticking: Default::default(),
+            clock: Default::default(),
+            spawn_look: (0.0, 0.0),
+            autosave: true,
             maps: Default::default(),
             timing: Timing::default(),
             plugins: Default::default(),
+            sequences: Default::default(),
+            bosses: Default::default(),
             portals: Default::default(),
             net: net.clone(),
             stop,
@@ -162,10 +196,12 @@ impl Server {
             _runtime: runtime,
             config,
         };
+        server.load_state();
         server.load_fight();
         server.save_level();
         crate::commands::register(&mut server);
         crate::plugins::load_all(&mut server);
+        crate::commands::functions::reload(&mut server);
         let (x, _, z) = server.spawn;
         server.load_chunk_now(Dim::Overworld, (x >> 4, z >> 4));
         if !server.config.rcon_password.is_empty() {
@@ -184,7 +220,13 @@ impl Server {
         while !self.stop.load(Ordering::Relaxed) {
             let start = Instant::now();
             self.tick();
-            next += TICK;
+            self.count_sprint();
+            if self.ticking.sprinting() {
+                self.timing.record(start, start.elapsed());
+                next = Instant::now();
+                continue;
+            }
+            next += self.ticking.length();
             let now = Instant::now();
             self.timing.record(start, now - start);
             if next > now {
@@ -213,6 +255,7 @@ impl Server {
                     }
                     Err(e) => self.reply(src, Text::plain(format!("Could not look up {name}: {e:#}")).color("red")),
                 },
+                NetEvent::Answer { src, text } => self.reply(src, text),
                 NetEvent::Remote { line, reply } => {
                     tracing::info!("Remote console ran /{line}");
                     let _ = reply.send(self.run_captured(line.trim().trim_start_matches('/')));
@@ -232,22 +275,29 @@ impl Server {
             crate::commands::run(self, crate::commands::Source::Console, line.trim().trim_start_matches('/'));
         }
         self.tick += 1;
-        self.game_time += 1;
-        self.tick_time();
-        crate::weather::tick(self);
-        crate::blocks::tick(self);
-        crate::fluids::tick(self);
-        crate::redstone::tick(self);
-        crate::items::tick(self);
-        crate::mobs::tick(self);
-        crate::bosses::tick(self);
-        crate::combat::tick(self);
+        crate::commands::functions::tick(self);
+        if self.ticking.begin() {
+            self.game_time += 1;
+            self.tick_time();
+            crate::weather::tick(self);
+            crate::blocks::tick(self);
+            crate::fluids::tick(self);
+            crate::redstone::tick(self);
+            crate::command_block::tick(self);
+            crate::items::tick(self);
+            crate::mobs::tick(self);
+            crate::bosses::tick(self);
+            crate::combat::tick(self);
+            crate::border::tick(self);
+        }
+        crate::viewer::tick(self);
         crate::survival::tick(self);
         crate::devices::tick(self);
         crate::containers::tick(self);
         crate::portals::tick(self);
         crate::plugins::tick(self);
         crate::bossbar::tick(self);
+        crate::scoreboard::tick(self);
         crate::progress::tick(self);
         crate::maps::tick(self);
         self.tick_players();
@@ -320,6 +370,10 @@ impl Server {
             .i64(rand::random());
         self.broadcast_near(dim, pos, 16.0 * volume.max(1.0) as f64, p, except);
     }
+    /// Shows clients the data of a block entity again.
+    pub fn block_entity_changed(&mut self, dim: Dim, pos: BlockPos) {
+        self.world_mut(dim).changed.insert(pos);
+    }
     /// World event such as block break particles (2001 with the block state id).
     pub fn level_event(&self, dim: Dim, pos: BlockPos, event: i32, data: i32, except: Option<EntityId>) {
         let p = Packet::new(gourd_data::packet::play_s2c::LEVEL_EVENT).i32(event).pos(pos).i32(data).bool(false);
@@ -346,7 +400,9 @@ impl Server {
     }
 
     fn tick_time(&mut self) {
-        self.day_time += self.rules.advance_time as u64;
+        if self.rules.advance_time {
+            self.day_time += self.clock.advance();
+        }
         if self.tick % 20 == 0 {
             self.broadcast(self.time_packet());
         }
@@ -359,10 +415,14 @@ impl Server {
             .varint(1)
             .varint(clock as i32)
             .varlong(self.day_time as i64)
-            .f32(0.0)
-            .f32(self.rules.advance_time as i32 as f32) // speed
+            .f32(self.clock.part)
+            .f32(if self.rules.advance_time && !self.clock.paused { self.clock.rate } else { 0.0 })
     }
     pub fn spawn_packet(&self) -> Packet {
-        Packet::new(gourd_data::packet::play_s2c::SET_DEFAULT_SPAWN_POSITION).string("minecraft:overworld").pos(self.spawn).f32(0.0).f32(0.0)
+        Packet::new(gourd_data::packet::play_s2c::SET_DEFAULT_SPAWN_POSITION)
+            .string("minecraft:overworld")
+            .pos(self.spawn)
+            .f32(self.spawn_look.0)
+            .f32(self.spawn_look.1)
     }
 }

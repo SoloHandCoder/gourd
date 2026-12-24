@@ -68,8 +68,9 @@ fn size(b: &Body) -> (f64, f64) {
 fn target(s: &Server, id: EntityId) -> Option<(Dim, BlockPos)> {
     let b = s.body(id)?;
     let (to, scale) = if b.dim == Dim::Nether { (Dim::Overworld, 8.0) } else { (Dim::Nether, 0.125) };
-    let at = |c: f64| (c * scale).clamp(-BORDER, BORDER).floor() as i32;
-    Some((to, (at(b.pos[0]), b.pos[1].floor() as i32, at(b.pos[2]))))
+    let at = |c: f64| (c * scale).clamp(-BORDER, BORDER);
+    let inside = s.world(to).border.clamp([at(b.pos[0]), b.pos[1], at(b.pos[2])]);
+    Some((to, crate::entity::block_pos(inside)))
 }
 
 /// The portal nearest to `near`, `None` while some chunks are still being looked at.

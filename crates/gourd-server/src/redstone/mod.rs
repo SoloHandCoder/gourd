@@ -143,6 +143,7 @@ fn run_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {
         }
         Kind::Target | Kind::LightningRod => {}
         Kind::Dispenser => dispense::dispense(s, dim, p, st),
+        Kind::Command => crate::command_block::run(s, dim, p, st),
         Kind::Crafter => crate::devices::crafter::craft(s, dim, p, st),
         Kind::Lectern => unturn(s, dim, p, st),
         Kind::Sculk => return crate::devices::sculk::scheduled(s, dim, p, st),
@@ -338,6 +339,7 @@ fn placed(s: &mut Server, dim: Dim, p: BlockPos, st: State, replaced: bool) {
             wire::update(s, dim, p);
             (0..6).for_each(|d| around(s, dim, offset(p, d), id, None));
         }
+        Kind::Command if replaced => crate::command_block::power(s, dim, p, true),
         Kind::Torch | Kind::WallTorch => (0..6).for_each(|d| around(s, dim, offset(p, d), id, None)),
         Kind::Repeater | Kind::Comparator => {
             in_front(s, dim, p, st);
@@ -427,6 +429,7 @@ fn neighbor_changed(s: &mut Server, dim: Dim, p: BlockPos, from: u16) {
     let st = w.get(p);
     let has = |name| prop_on(st, name);
     match facts(st).kind {
+        Kind::Command => crate::command_block::power(s, dim, p, false),
         Kind::Wire => wire::update(s, dim, p),
         Kind::Torch | Kind::WallTorch => diode::check_torch(s, dim, p, st),
         Kind::Repeater => diode::check_repeater(s, dim, p, st),

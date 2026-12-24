@@ -65,6 +65,8 @@ pub struct Player {
     pub trade: Option<crate::mobs::trade::Session>,
     /// Health, hunger, experience, effects: see `survival.rs`.
     pub vitals: crate::survival::Vitals,
+    /// Things shown to this player only, see `viewer.rs`.
+    pub viewer: crate::viewer::Viewer,
     /// Advancements, statistics, known recipes.
     pub progress: crate::progress::Progress,
     /// On the death screen.
@@ -181,6 +183,7 @@ impl Server {
             enchant_seed: rand::random(),
             trade: None,
             vitals: Default::default(),
+            viewer: Default::default(),
             progress: Default::default(),
             dead: false,
             credits: false,
@@ -222,6 +225,9 @@ impl Server {
         p.send(Packet::new(s2c::CHANGE_DIFFICULTY).varint(self.difficulty()).bool(false));
         p.send_abilities();
         p.send(Packet::new(s2c::SET_HELD_SLOT).varint(p.inventory.selected as i32));
+        crate::scoreboard::flush(self);
+        self.scoreboard.full().into_iter().for_each(|k| p.send(k));
+        self.ticking.packets().into_iter().for_each(|k| p.send(k));
         self.players.insert(id, p);
         self.access.known.insert(name.to_lowercase(), Some((&self.players[&id].profile).into()));
         self.update_status();
@@ -248,9 +254,7 @@ impl Server {
     /// Everything a client needs after login or a dimension change, before chunks arrive.
     pub fn send_world_info(&self, id: EntityId) {
         let p = &self.players[&id];
-        p.send(
-            Packet::new(s2c::INITIALIZE_BORDER).f64(0.0).f64(0.0).f64(5.9999968E7).f64(5.9999968E7).varlong(0).varint(29999984).varint(5).varint(15),
-        );
+        p.send(self.world(p.body.dim).border.full());
         p.send(self.time_packet());
         p.send(self.spawn_packet());
         p.send(Packet::new(s2c::GAME_EVENT).u8(13).f32(0.0)); // chunks are coming
@@ -289,6 +293,7 @@ impl Server {
         self.save_player(id);
         let Some(p) = self.players.remove(&id) else { return };
         self.conns.remove(&p.conn.id);
+        crate::scoreboard::clear_sidebar(self, id);
         self.update_status();
         for w in p.body.seen_by.iter().filter_map(|w| self.players.get(w)) {
             w.send(Packet::new(s2c::REMOVE_ENTITIES).varint(1).varint(id));

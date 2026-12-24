@@ -48,7 +48,7 @@ pub(super) fn tick(k: &mut Brain) {
     let mut t = Travel {
         input: k.wish.dir.map(|c| c * speed * k.wish.speed * 0.98),
         jump: k.wish.jump.then(|| b.attribute("jump_strength")),
-        gravity: b.attribute("gravity"),
+        gravity: if b.marked(crate::entity::mark::NO_GRAVITY) { 0.0 } else { b.attribute("gravity") },
         step: b.attribute("step_height"),
         climbs: k.def.climbs,
         ..Travel::default()

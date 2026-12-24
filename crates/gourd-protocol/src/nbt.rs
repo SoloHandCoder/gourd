@@ -47,6 +47,12 @@ impl Nbt {
             _ => None,
         }
     }
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Nbt> {
+        match self {
+            Nbt::Compound(c) => c.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
     /// Sets a key on a compound; does nothing on other values.
     pub fn set(&mut self, key: &str, value: impl Into<Nbt>) {
         if let Nbt::Compound(c) = self {

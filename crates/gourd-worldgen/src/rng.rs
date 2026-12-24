@@ -52,6 +52,27 @@ impl Rng {
         let (lo, hi) = nonzero((lo, hi));
         Self { kind: Kind::Xoro(lo, hi), gauss: None }
     }
+    /// The generator behind a named random sequence, or one that all names share.
+    pub fn sequence(seed: i64, name: Option<&str>) -> Self {
+        let lo = seed as u64 ^ 7640891576956012809;
+        let mut s = (lo, lo.wrapping_add(0x9E3779B97F4A7C15));
+        if let Some(n) = name {
+            let h = u128::from_be_bytes(md5::Md5::digest(n.as_bytes()).into());
+            s = (s.0 ^ (h >> 64) as u64, s.1 ^ h as u64);
+        }
+        Self::xoro_raw(mix(s.0), mix(s.1))
+    }
+    /// Continues where [`Rng::state`] was.
+    pub fn from_state([lo, hi]: [i64; 2]) -> Self {
+        Self::xoro_raw(lo as u64, hi as u64)
+    }
+    /// What to save, for generators that aren't legacy ones.
+    pub fn state(&self) -> [i64; 2] {
+        match self.kind {
+            Kind::Legacy(s) => [s as i64, 0],
+            Kind::Xoro(lo, hi) | Kind::XoroBits(lo, hi) => [lo as i64, hi as i64],
+        }
+    }
     pub fn decoration() -> Self {
         Self { kind: Kind::XoroBits(1, 1), gauss: None }
     }

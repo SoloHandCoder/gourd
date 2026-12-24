@@ -89,7 +89,7 @@ pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32) -
     let (sneaking, dim) = (p.sneaking, p.body.dim);
     let Some(entity) = s.entity(target).filter(|e| e.body.dim == dim && !e.removed && !e.body.passengers.contains(&player)) else { return false };
     if matches!(entity.kind, Kind::Vehicle(_)) {
-        return hand == 0 && !sneaking && mount(s, player, target);
+        return hand == 0 && !sneaking && entity.body.kind != e::COMMAND_BLOCK_MINECART && mount(s, player, target);
     }
     if entity.mob().is_none_or(|m| !m.alive()) {
         return false;

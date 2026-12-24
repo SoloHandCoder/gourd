@@ -197,7 +197,7 @@ fn the_command() {
         run("advancement grant Ann only minecraft:adventure/adventuring_time minecraft:desert").0.starts_with("Granted criterion 'minecraft:desert'")
     );
     assert!(run("advancement grant Ann only story/root nonsense").0.contains("does not contain the criterion 'nonsense'"));
-    assert!(run("advancement grant Ann only story/nonsense").0.contains("Unknown advancement"));
+    assert!(run("advancement grant Ann only story/nonsense").0.contains("Can't find element 'minecraft:story/nonsense'"));
     assert!(run("give @a[advancements={story/mine_stone=true,adventure/adventuring_time={minecraft:desert=true}}] stone").0.starts_with("Gave 1"));
     assert!(!run("give @a[advancements={story/iron_tools=true}] stone").0.starts_with("Gave 1"));
     let (out, got) = run("advancement grant Ann everything");

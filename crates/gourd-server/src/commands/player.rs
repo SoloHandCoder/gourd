@@ -1,147 +1,153 @@
 //! Commands about players and other entities.
-use super::{Commands, Ctx, Outcome};
-use crate::entity::{Body, EntityId, Kind, Vec3};
+use super::world::decimal;
+use super::{Commands, Ctx, Outcome, execute::towards, functions::full};
+use crate::effects::{self, Effect};
+use crate::entity::{Body, EntityId, Vec3};
 use crate::server::Server;
-use crate::survival::{self, Cause};
+use crate::survival::{self, Cause, RespawnPoint};
+use gourd_data::damage_type;
 use gourd_data::packet::play_s2c as s2c;
-use gourd_data::{component, damage_type};
-use gourd_protocol::{ItemStack, Packet, Reader, Text};
+use gourd_protocol::{Packet, Text};
 use gourd_world::Dim;
 
 pub fn register(c: &mut Commands) {
-    c.add("gamemode", 2, "Changes the game mode").on("<mode:gamemode> [targets:players]", |c| {
-        let (mode, targets) = (c.mode("mode").ok_or("Expected a game mode")?, c.targets("targets")?);
-        for &id in &targets {
+    let mode_name = |m: crate::player::GameMode| tr!(&format!("gameMode.{}", m.name()));
+    c.add("gamemode", 2, "Changes the game mode").on("<gamemode:gamemode> [target:players]", move |c| {
+        let mode = c.mode("gamemode");
+        let targets = c.targets("target")?;
+        let mut n = 0;
+        for id in targets {
+            if c.s.players.get(&id).is_none_or(|p| p.gamemode == mode) {
+                continue;
+            }
             c.s.set_gamemode(id, mode);
+            n += 1;
+            if c.src == super::Source::Player(id) {
+                c.done(tr!("commands.gamemode.success.self", mode_name(mode)), 0)?;
+                continue;
+            }
+            if c.s.rules.send_command_feedback {
+                c.s.reply(super::Source::Player(id), tr!("gameMode.changed", mode_name(mode)));
+            }
+            c.done(tr!("commands.gamemode.success.other", c.name(id), mode_name(mode)), 0)?;
         }
-        c.done(format!("Set the game mode of {} to {}", c.names(&targets), mode.name()))
+        Ok(n)
     });
-    c.add("defaultgamemode", 2, "Sets the game mode of new players").on("<mode:gamemode>", |c| {
-        let mode = c.mode("mode").ok_or("Expected a game mode")?;
+    c.add("defaultgamemode", 2, "Sets the game mode of new players").on("<gamemode:gamemode>", move |c| {
+        let mode = c.mode("gamemode");
         c.s.config.gamemode = mode.name().into();
         c.s.config.persist("gamemode", mode.name());
-        c.done(format!("The default game mode is now {}", mode.name()))
+        c.done(tr!("commands.defaultgamemode.success", mode_name(mode)), 0)
     });
     c.add("teleport", 2, "Moves players and entities")
         .on("<destination:entity>", to_entity)
         .on("<targets:entities> <destination:entity>", to_entity)
         .on("<location:vec3>", to_place)
         .on("<targets:entities> <location:vec3> [rotation:rotation]", to_place)
-        .on("<targets:entities> <location:vec3> facing <look_at:vec3>", to_place)
-        .on("<targets:entities> <location:vec3> facing entity <look_at_entity:entity>", to_place)
+        .on("<targets:entities> <location:vec3> facing <facingLocation:vec3>", to_place)
+        .on("<targets:entities> <location:vec3> facing entity <facingEntity:entity> [facingAnchor:anchor]", to_place)
         .alias("tp");
-    c.add("give", 2, "Gives items to players").on("<targets:players> <item:item> [count:int(1..)]", |c| {
-        let (targets, item) = (c.targets("targets")?, c.item("item").ok_or("Expected an item")?);
-        let (count, stack) = (c.int("count").unwrap_or(1), item.max_stack().max(1));
-        if count > stack * 100 {
-            return Err(format!("Can't give more than {} of that at once", stack * 100).into());
-        }
-        for &id in &targets {
-            let mut left = count;
-            while left > 0 {
-                let n = left.min(stack);
-                c.s.give(id, ItemStack { count: n, ..item.clone() });
-                left -= n;
-            }
-        }
-        c.done(format!("Gave {count} {} to {}", super::select::title_case(item.name()), c.names(&targets)))
-    });
-    c.add("clear", 2, "Removes items from inventories").on("[targets:players] [item:items] [max:int(0..)]", clear);
     c.add("effect", 2, "Gives or removes status effects")
-        .on("give <targets:entities> <effect:effects> [seconds:int(1..1000000)] [amplifier:int(0..255)] [hide_particles:bool]", effect)
-        .on("give <targets:entities> <effect:effects> infinite [amplifier:int(0..255)] [hide_particles:bool]", effect)
-        .on("clear [targets:entities] [effect:effects]", |c| {
-            let targets = c.targets("targets")?;
-            let effects = c.ids("effect").map_or(vec![None], |e| e.into_iter().map(Some).collect());
-            for &id in &targets {
-                effects.iter().for_each(|&e| survival::clear_effect(c.s, id, e));
+        .on("give <targets:entities> <effect:effects> [seconds:int(1..1000000)] [amplifier:int(0..255)] [hideParticles:bool]", effect)
+        .on("give <targets:entities> <effect:effects> <infinite> [amplifier:int(0..255)] [hideParticles:bool]", effect)
+        .on("clear [targets:entities]", |c| {
+            let targets = if c.has("targets") { c.targets("targets")? } else { vec![c.entity()?] };
+            let done: Vec<EntityId> = targets.into_iter().filter(|id| effects::clear(c.s, *id, None)).collect();
+            if done.is_empty() {
+                return Err(tr!("commands.effect.clear.everything.failed"));
             }
-            c.done(format!("Removed effects from {}", c.names(&targets)))
+            let (many, who) = c.who(&done);
+            c.done(tr!(&format!("commands.effect.clear.everything.success.{many}"), who), done.len())
+        })
+        .on("clear <targets:entities> <effect:effects>", |c| {
+            let targets = c.targets("targets")?;
+            each_effect(c, targets, "clear.specific", |s, id, e| effects::clear(s, id, Some(e)))
         });
-    c.add("enchant", 2, "Enchants the item in hand").on("<targets:players> <enchantment:enchantment> [level:int(0..)]", enchant);
     c.add("experience", 2, "Changes or shows experience")
-        .on("add <targets:players> <amount:int> [unit:points|levels]", |c| experience(c, true))
-        .on("set <targets:players> <amount:int(0..)> [unit:points|levels]", |c| experience(c, false))
+        .on("add <target:players> <amount:int> [unit:points|levels]", |c| experience(c, true))
+        .on("set <target:players> <amount:int(0..)> [unit:points|levels]", |c| experience(c, false))
         .on("query <target:player> <unit:points|levels>", |c| {
             let id = c.target("target")?;
-            let v = &c.s.players[&id].vitals;
+            let Some(p) = c.s.players.get(&id) else { return Ok(0) };
+            let v = &p.vitals;
             let (n, unit) = if c.word("unit") == Some("levels") {
                 (v.xp_level, "levels")
             } else {
-                ((v.xp_progress * needed(v.xp_level) as f32).round() as i32, "points")
+                ((v.xp_progress * survival::level_cost(v.xp_level) as f32).round() as i32, "points")
             };
-            c.tell(format!("{} has {n} experience {unit}", c.s.name_of(id)))
+            c.tell(tr!(&format!("commands.experience.query.{unit}"), c.name(id), n), n)
         })
         .alias("xp");
     c.add("kill", 2, "Kills players and entities").on("[targets:entities]", |c| {
-        let targets = c.targets("targets")?;
-        let names = c.names(&targets);
-        for id in targets {
+        let targets = if c.has("targets") { c.targets("targets")? } else { vec![c.entity()?] };
+        let (many, who) = c.who(&targets);
+        for &id in &targets {
             let hurt = survival::hurt(c.s, id, f32::MAX, Cause::new(damage_type::GENERIC_KILL));
             // items, arrows and the like have no health
-            if !hurt && let Some(e) = c.s.worlds.iter_mut().find_map(|w| w.entities.get_mut(&id)) {
+            if !hurt && let Some(e) = c.s.entity_mut(id) {
                 e.removed = true;
             }
         }
-        c.done(format!("Killed {names}"))
+        c.done(tr!(&format!("commands.kill.success.{many}"), who), targets.len())
     });
     c.add("damage", 2, "Hurts an entity")
-        .on("<target:entity> <amount:float(0..)> [type:damage_type]", damage)
-        .on("<target:entity> <amount:float(0..)> <type:damage_type> by <attacker:entity>", damage);
-    c.add("spawnpoint", 2, "Sets where players respawn").on("[targets:players] [pos:pos]", |c| {
-        let targets = c.targets("targets")?;
-        let o = c.origin();
+        .on("<target:entity> <amount:float(0..)> [damageType:damage_type]", damage)
+        .on("<target:entity> <amount:float(0..)> <damageType:damage_type> at <location:vec3>", damage)
+        .on("<target:entity> <amount:float(0..)> <damageType:damage_type> by <entity:entity>", damage)
+        .on("<target:entity> <amount:float(0..)> <damageType:damage_type> by <entity:entity> from <cause:entity>", damage);
+    c.add("spawnpoint", 2, "Sets where players respawn").on("[targets:players] [pos:pos] [rotation:rotation]", |c| {
+        let (targets, o) = (c.targets("targets")?, c.origin());
         let pos = c.block_pos("pos").unwrap_or_else(|| crate::entity::block_pos(o.pos));
         if !c.s.world(o.dim).in_height(pos.1) {
-            return Err("That position is out of this world!".into());
+            return Err(tr!("argument.pos.outofworld"));
         }
         for id in &targets {
             if let Some(p) = c.s.players.get_mut(id) {
-                p.vitals.respawn = Some(crate::survival::RespawnPoint { dim: o.dim, pos, forced: true });
+                p.vitals.respawn = Some(RespawnPoint { dim: o.dim, pos, forced: true });
             }
         }
-        c.done(format!("Set the spawn point of {} to {} {} {}", c.names(&targets), pos.0, pos.1, pos.2))
+        let (yaw, pitch) = c.rotation("rotation").unwrap_or((0.0, 0.0));
+        let (many, who) = c.who(&targets);
+        let key = format!("commands.spawnpoint.success.{many}");
+        c.done(tr!(&key, pos.0, pos.1, pos.2, decimal(yaw), decimal(pitch), full(o.dim.name()), who), targets.len())
     });
     c.add("title", 2, "Shows big text on the screen")
         .on("<targets:players> <what:clear|reset>", |c| {
             let reset = c.word("what") == Some("reset");
-            send(c, Packet::new(s2c::CLEAR_TITLES).bool(reset))
+            send(c, Packet::new(s2c::CLEAR_TITLES).bool(reset), if reset { "reset" } else { "cleared" })
         })
-        .on("<targets:players> <what:title|subtitle|actionbar> <text:component>", |c| {
-            let id = match c.word("what") {
-                Some("title") => s2c::SET_TITLE_TEXT,
-                Some("subtitle") => s2c::SET_SUBTITLE_TEXT,
-                _ => s2c::SET_ACTION_BAR_TEXT,
+        .on("<targets:players> <what:title|subtitle|actionbar> <title:component>", |c| {
+            let (id, key) = match c.word("what") {
+                Some("title") => (s2c::SET_TITLE_TEXT, "show.title"),
+                Some("subtitle") => (s2c::SET_SUBTITLE_TEXT, "show.subtitle"),
+                _ => (s2c::SET_ACTION_BAR_TEXT, "show.actionbar"),
             };
-            let text = c.text("text").ok_or("Expected a text")?;
-            send(c, Packet::new(id).text(&text))
+            let text = c.shown_text("title");
+            send(c, Packet::new(id).text(&text), key)
         })
-        .on("<targets:players> times <fade_in:time> <stay:time> <fade_out:time>", |c| {
-            let t = ["fade_in", "stay", "fade_out"].map(|n| c.int(n).unwrap_or(0));
-            send(c, Packet::new(s2c::SET_TITLES_ANIMATION).i32(t[0]).i32(t[1]).i32(t[2]))
+        .on("<targets:players> times <fadeIn:time> <stay:time> <fadeOut:time>", |c| {
+            let t = ["fadeIn", "stay", "fadeOut"].map(|n| c.int(n).unwrap_or(0));
+            send(c, Packet::new(s2c::SET_TITLES_ANIMATION).i32(t[0]).i32(t[1]).i32(t[2]), "times")
         });
     c.add("tellraw", 2, "Sends formatted text to players").on("<targets:players> <message:component>", |c| {
-        let text = c.text("message").ok_or("Expected a text")?;
-        for id in c.targets("targets")? {
-            c.s.reply(super::Source::Player(id), text.clone());
+        let (targets, text) = (c.targets("targets")?, c.shown_text("message"));
+        for id in &targets {
+            c.s.reply(super::Source::Player(*id), text.clone());
         }
-        Ok(())
+        Ok(targets.len() as i32)
     });
 }
 
 /// Sends a packet to every target.
-fn send(c: &mut Ctx, p: Packet) -> Outcome {
+fn send(c: &mut Ctx, p: Packet, key: &str) -> Outcome {
     let (targets, b) = (c.targets("targets")?, p.build());
-    for id in &targets {
-        if let Some(p) = c.s.players.get(id) {
-            p.conn.send_bytes(b.clone());
-        }
-    }
-    c.done(format!("Changed the title of {}", c.names(&targets)))
+    targets.iter().filter_map(|id| c.s.players.get(id)).for_each(|p| p.conn.send_bytes(b.clone()));
+    let (many, who) = c.who(&targets);
+    c.done(tr!(&format!("commands.title.{key}.{many}"), who), targets.len())
 }
 
 /// Moves any entity anywhere.
-fn move_entity(s: &mut Server, id: EntityId, dim: Dim, pos: Vec3, yaw: f32, pitch: f32) {
+pub(super) fn move_entity(s: &mut Server, id: EntityId, dim: Dim, pos: Vec3, yaw: f32, pitch: f32) {
     let Some(b) = s.body_mut(id) else { return };
     let vehicle = b.vehicle.take();
     (b.yaw, b.head_yaw, b.pitch) = (yaw, yaw, pitch);
@@ -160,163 +166,108 @@ fn move_entity(s: &mut Server, id: EntityId, dim: Dim, pos: Vec3, yaw: f32, pitc
         s.world_mut(dim).entities.insert(id, e);
     }
 }
-fn in_world(p: Vec3) -> bool {
+/// Inside of what entities may ever reach.
+pub(super) fn in_world(p: Vec3) -> bool {
     p[0].abs() <= 3e7 && p[2].abs() <= 3e7 && p[1].abs() <= 2e7
 }
+/// Whom `/teleport` moves: whoever runs it if nobody is named.
+fn travellers(c: &Ctx) -> Result<Vec<EntityId>, Text> {
+    if c.has("targets") { c.targets("targets") } else { Ok(vec![c.entity()?]) }
+}
 fn to_entity(c: &mut Ctx) -> Outcome {
-    let (targets, to) = (c.targets("targets")?, c.target("destination")?);
-    let Some(Body { dim, pos, yaw, pitch, .. }) = c.s.body(to).cloned() else { return Err("The destination is gone".into()) };
+    let (targets, to) = (travellers(c)?, c.target("destination")?);
+    let Some(&Body { dim, pos, yaw, pitch, .. }) = c.s.body(to) else { return Ok(0) };
     for &id in &targets {
         move_entity(c.s, id, dim, pos, yaw, pitch);
     }
-    c.done(format!("Teleported {} to {}", c.names(&targets), c.s.name_of(to)))
+    let (many, who) = c.who(&targets);
+    c.done(tr!(&format!("commands.teleport.success.entity.{many}"), who, c.name(to)), targets.len())
 }
 fn to_place(c: &mut Ctx) -> Outcome {
-    let (targets, pos) = (c.targets("targets")?, c.vec3("location").ok_or("Expected a position")?);
+    let (targets, pos) = (travellers(c)?, c.vec3("location").unwrap_or_default());
     if !in_world(pos) {
-        return Err("That position is out of this world!".into());
+        return Err(tr!("commands.teleport.invalidPosition"));
     }
-    let look_at = match c.value("look_at_entity") {
-        Some(_) => c.target("look_at_entity").ok().and_then(|e| c.s.body(e)).map(Body::eye),
-        None => c.vec3("look_at"),
-    };
+    let look_at = facing(c)?;
     let (dim, rotation) = (c.origin().dim, c.rotation("rotation"));
     for &id in &targets {
         let Some(b) = c.s.body(id) else { continue };
-        let (yaw, pitch) = match look_at {
-            Some(at) => {
-                let d = [at[0] - pos[0], at[1] - pos[1], at[2] - pos[2]];
-                ((d[2].atan2(d[0]).to_degrees() - 90.0) as f32, -d[1].atan2(d[0].hypot(d[2])).to_degrees() as f32)
-            }
-            None => rotation.unwrap_or((b.yaw, b.pitch)),
-        };
+        let (yaw, pitch) = look_at.map_or(rotation.unwrap_or((b.yaw, b.pitch)), |at| towards(pos, at));
         move_entity(c.s, id, dim, pos, yaw, pitch);
     }
-    c.done(format!("Teleported {} to {:.2} {:.2} {:.2}", c.names(&targets), pos[0], pos[1], pos[2]))
+    let (many, who) = c.who(&targets);
+    let [x, y, z] = pos.map(|v| format!("{v:.6}"));
+    c.done(tr!(&format!("commands.teleport.success.location.{many}"), who, x, y, z), targets.len())
+}
+/// The point given with `facing`.
+pub(super) fn facing(c: &Ctx) -> Result<Option<Vec3>, Text> {
+    if !c.has("facingEntity") {
+        return Ok(c.vec3("facingLocation"));
+    }
+    let id = c.target("facingEntity")?;
+    Ok(c.s.body(id).map(|b| if c.bool("facingAnchor") == Some(true) { b.eye() } else { b.pos }))
 }
 
-fn clear(c: &mut Ctx) -> Outcome {
-    let targets = c.targets("targets")?;
-    let (items, max) = (c.ids("item"), c.int("max").unwrap_or(i32::MAX));
-    let mut total = 0;
+/// Does something with every effect of an argument for every target; `f` says whether it worked.
+fn each_effect(c: &mut Ctx, targets: Vec<EntityId>, key: &str, f: impl Fn(&mut Server, EntityId, u16) -> bool) -> Outcome {
+    let effects = c.ids("effect").unwrap_or(&[]);
+    if effects.is_empty() {
+        return Err(tr!("commands.effect.no_effects"));
+    }
+    let (mut total, mut done) = (0, vec![]);
     for &id in &targets {
-        let Some(p) = c.s.players.get_mut(&id) else { continue };
-        let mut left = if max == 0 { i32::MAX } else { max };
-        let inv = &mut p.inventory;
-        for stack in inv.slots.iter_mut().chain([&mut inv.cursor]) {
-            if stack.is_empty() || !items.as_ref().is_none_or(|i| i.contains(&stack.id)) {
-                continue;
-            }
-            // a maximum of 0 only counts
-            let n = if max == 0 { stack.count } else { stack.take(left).count };
-            left -= n;
-            total += n;
-        }
-        if max != 0 {
-            c.s.send_inventory(id);
-        }
+        let n = effects.iter().filter(|e| f(c.s, id, **e)).count();
+        total += n;
+        done.extend((n > 0).then_some(id));
     }
-    match (total, max) {
-        (0, _) => Err(format!("No matching items on {}", c.names(&targets)).into()),
-        (n, 0) => c.done(format!("Found {n} matching items on {}", c.names(&targets))),
-        (n, _) => c.done(format!("Removed {n} items from {}", c.names(&targets))),
+    let (many, who) = c.who(if total == 0 { &targets } else { &done });
+    if total == 0 {
+        return Err(tr!(&format!("commands.effect.{key}.failed.{many}"), effects.len(), who));
     }
+    c.done(tr!(&format!("commands.effect.{key}.success.{many}"), total, who), total)
 }
-
 fn effect(c: &mut Ctx) -> Outcome {
-    let (targets, effects) = (c.targets("targets")?, c.ids("effect").ok_or("Expected an effect")?);
-    let ticks = if c.word("infinite").is_some() { -1 } else { c.int("seconds").unwrap_or(30) * 20 };
-    for &id in &targets {
-        effects.iter().for_each(|&e| survival::add_effect(c.s, id, e, c.int("amplifier").unwrap_or(0), ticks));
-    }
-    let name = super::select::title_case(gourd_data::name_of("mob_effect", effects[0]));
-    c.done(format!("Applied {name} to {}", c.names(&targets)))
+    let targets = c.targets("targets")?;
+    let ticks = if c.has("infinite") { -1 } else { c.int("seconds").unwrap_or(30) * 20 };
+    let level = c.int("amplifier").unwrap_or(0);
+    each_effect(c, targets, "give", |s, id, e| survival::is_living(s, id) && effects::add(s, id, Effect::new(e, level, ticks)))
 }
 
-fn enchant(c: &mut Ctx) -> Outcome {
-    let (targets, enchantment, level) = (c.targets("targets")?, c.id("enchantment").ok_or("Expected an enchantment")?, c.int("level").unwrap_or(1));
-    let name = gourd_data::name_of("enchantment", enchantment);
-    let info = &gourd_data::ENCHANTMENTS[name];
-    let max = info["max_level"].as_i64().unwrap_or(1) as i32;
-    if level > max {
-        return Err(format!("{name} only goes up to level {max}").into());
-    }
-    let fits = |item: &ItemStack| match info["supported_items"].as_str() {
-        Some(t) if t.starts_with('#') => gourd_data::in_tag("item", t, item.id),
-        Some(t) => gourd_data::strip_ns(t) == item.name(),
-        None => info["supported_items"].as_array().into_iter().flatten().any(|t| t.as_str().map(gourd_data::strip_ns) == Some(item.name())),
-    };
+fn experience(c: &mut Ctx, add: bool) -> Outcome {
+    let (targets, amount) = (c.targets("target")?, c.int("amount").unwrap_or(0));
+    let unit = c.word("unit").unwrap_or("points");
     let mut done = vec![];
-    for id in targets {
-        let Some(p) = c.s.players.get(&id) else { continue };
-        let (slot, mut item) = (p.inventory.hand_slot(0), p.inventory.held().clone());
-        if item.is_empty() || !fits(&item) {
-            continue;
+    for &id in &targets {
+        let Some(level) = c.s.players.get(&id).map(|p| p.vitals.xp_level) else { continue };
+        match (unit, add) {
+            ("levels", true) => survival::set_xp_level(c.s, id, level.saturating_add(amount).max(0)),
+            ("levels", false) => survival::set_xp_level(c.s, id, amount),
+            (_, true) => survival::add_xp(c.s, id, amount),
+            _ if amount >= survival::level_cost(level) => continue,
+            _ => {
+                if let Some(p) = c.s.players.get_mut(&id) {
+                    p.vitals.xp_progress = amount as f32 / survival::level_cost(level) as f32;
+                }
+                survival::send_all(c.s, id);
+            }
         }
-        let mut all = item.component(component::ENCHANTMENTS).and_then(read_levels).unwrap_or_default();
-        all.retain(|e| e.0 != enchantment as i32);
-        if level > 0 {
-            all.push((enchantment as i32, level));
-        }
-        item.set_component(component::ENCHANTMENTS, Packet::raw().list(all.into_iter(), |p, (e, l)| p.varint(e).varint(l)));
-        c.s.set_slot(id, slot, item);
         done.push(id);
     }
     if done.is_empty() {
-        return Err(format!("Nobody holds an item that supports {name}").into());
+        return Err(tr!("commands.experience.set.points.invalid"));
     }
-    c.done(format!("Applied {} {level} to the item of {}", super::select::title_case(name), c.names(&done)))
-}
-/// (enchantment, level) pairs of an enchantments component.
-fn read_levels(wire: &[u8]) -> Option<Vec<(i32, i32)>> {
-    let mut r = Reader::new(wire);
-    let n = r.len(1000).ok()?;
-    (0..n).map(|_| Some((r.varint().ok()?, r.varint().ok()?))).collect()
-}
-
-/// Points from one level to the next.
-fn needed(level: i32) -> i32 {
-    match level {
-        ..=14 => 7 + level * 2,
-        15..=29 => 37 + (level - 15) * 5,
-        _ => 112 + level.saturating_sub(30).saturating_mul(9),
-    }
-}
-fn experience(c: &mut Ctx, add: bool) -> Outcome {
-    let (targets, amount) = (c.targets("targets")?, c.int("amount").unwrap_or(0));
-    let levels = c.word("unit") == Some("levels");
-    for &id in &targets {
-        if add && !levels {
-            survival::add_xp(c.s, id, amount);
-            continue;
-        }
-        let Some(p) = c.s.players.get_mut(&id) else { continue };
-        let v = &mut p.vitals;
-        if levels {
-            v.xp_level = if add { v.xp_level.saturating_add(amount).max(0) } else { amount };
-        } else if amount >= needed(v.xp_level) {
-            return Err(format!("A player at level {} can have at most {} points", v.xp_level, needed(v.xp_level) - 1).into());
-        } else {
-            v.xp_progress = amount as f32 / needed(v.xp_level) as f32;
-        }
-        survival::send_all(c.s, id);
-    }
-    let (verb, to, unit) = (if add { "Gave" } else { "Set" }, c.names(&targets), if levels { "levels" } else { "points" });
-    c.done(if add { format!("{verb} {amount} experience {unit} to {to}") } else { format!("{verb} the experience {unit} of {to} to {amount}") })
+    let (many, who) = c.who(&done);
+    c.done(tr!(&format!("commands.experience.{}.{unit}.success.{many}", if add { "add" } else { "set" }), amount, who), done.len())
 }
 
 fn damage(c: &mut Ctx) -> Outcome {
     let (target, amount) = (c.target("target")?, c.float("amount").unwrap_or(0.0) as f32);
-    let kind = c.id("type").unwrap_or(damage_type::GENERIC);
-    let cause = match c.value("attacker") {
-        Some(_) => Cause::by(kind, c.target("attacker")?),
-        None => Cause::new(kind),
-    };
-    let name = c.s.name_of(target);
-    let living =
-        c.s.players.contains_key(&target) || c.s.worlds.iter().any(|w| w.entities.get(&target).is_some_and(|e| matches!(e.kind, Kind::Mob(_))));
-    if !living || !survival::hurt(c.s, target, amount, cause) {
-        return Err(Text::plain(format!("{name} can't be hurt by that right now")));
+    let kind = c.id("damageType").unwrap_or(damage_type::GENERIC);
+    // whoever is behind it counts, not the arrow
+    let by = if c.has("cause") { "cause" } else { "entity" };
+    let cause = if c.has(by) { Cause::by(kind, c.target(by)?) } else { Cause::new(kind) };
+    if !survival::is_living(c.s, target) || !survival::hurt(c.s, target, amount, cause) {
+        return Err(tr!("commands.damage.invulnerable"));
     }
-    c.done(format!("Dealt {amount} damage to {name}"))
+    c.done(tr!("commands.damage.success", decimal(amount), c.name(target)), 1)
 }

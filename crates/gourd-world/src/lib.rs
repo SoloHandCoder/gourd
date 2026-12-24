@@ -53,6 +53,11 @@ pub trait Generator: Send + Sync {
         let _ = (dim, what, from, radius);
         None
     }
+    /// The nearest of some biomes within `radius` blocks. May take a while too.
+    fn find_biome(&self, dim: Dim, wanted: &[u16], from: BlockPos, radius: i32) -> Option<(u16, BlockPos)> {
+        let _ = (dim, wanted, from, radius);
+        None
+    }
     /// Like `locate`, but passes over results that `skip` holds for.
     fn locate_except(&self, dim: Dim, what: &str, from: BlockPos, radius: i32, skip: &dyn Fn(BlockPos) -> bool) -> Option<BlockPos> {
         self.locate(dim, what, from, radius).filter(|p| !skip(*p))

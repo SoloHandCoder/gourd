@@ -36,10 +36,24 @@ impl Tree {
                         let f = r.u8().unwrap();
                         (0..f.count_ones()).for_each(|_| assert!(r.i32().is_ok()));
                     }
-                    "time" => assert!(r.u8().unwrap() == 1 && r.i32().unwrap() >= 0),
+                    "double" => {
+                        let f = r.u8().unwrap();
+                        (0..f.count_ones()).for_each(|_| assert!(r.f64().is_ok()));
+                    }
+                    "time" => {
+                        let f = r.u8().unwrap();
+                        (0..f.count_ones()).for_each(|_| assert!(r.i32().is_ok()));
+                    }
                     "entity" => assert!(r.u8().unwrap() < 4),
-                    "vec3" => drop(r.bool().unwrap()),
-                    "resource" | "resource_or_tag" => assert!(!gourd_data::registry(gourd_data::strip_ns(r.string(100).unwrap())).is_empty()),
+                    "score_holder" => assert!(r.u8().unwrap() < 2),
+                    "vec2" | "vec3" => drop(r.bool().unwrap()),
+                    "loot_table" | "loot_modifier" | "loot_predicate" | "slot_source" | "context_int_provider" | "context_float_provider" => {
+                        assert!(r.varint().unwrap() < gourd_data::registry("context_key_set").len() as i32)
+                    }
+                    "resource" | "resource_or_tag" | "resource_key" | "resource_or_tag_key" => {
+                        let registry = gourd_data::strip_ns(r.string(100).unwrap()).to_owned();
+                        assert!(registry.starts_with("worldgen/") || !gourd_data::registry(&registry).is_empty(), "{registry}");
+                    }
                     _ => {}
                 }
             }
@@ -81,6 +95,17 @@ fn suggest(b: &mut Bot, text: &str) -> (i32, i32, Vec<String>) {
     (start, len, (0..n).map(|_| (r.string(300).unwrap().to_owned(), r.bool().unwrap()).0).collect())
 }
 
+/// Nobody else may do anything special.
+fn with_operator_alice() -> TestServer {
+    TestServer::with(
+        |c| c.default_op_level = 0,
+        |s| {
+            let alice = gourd_server::auth::offline_profile("Alice");
+            s.access.ops.push(gourd_server::access::Op { user: (&alice).into(), level: 4, bypasses_player_limit: false });
+        },
+    )
+}
+
 #[test]
 fn commands_do_their_work() {
     let s = TestServer::start(|_| {});
@@ -94,13 +119,13 @@ fn commands_do_their_work() {
     let log = b.wait_block((2, -60, 2)).unwrap();
     assert_eq!(gourd_data::prop(log, "axis"), Some("x"));
     a.command("fill 0 -60 4 2 -60 6 stone outline");
-    a.wait_message("Changed 9 blocks").unwrap();
+    a.wait_message("Successfully filled 9 block").unwrap();
     a.command("fill 0 -60 4 2 -60 6 glass replace stone");
-    a.wait_message("Changed 9 blocks").unwrap();
+    a.wait_message("Successfully filled 9 block").unwrap();
     a.command("clone 0 -60 4 2 -60 6 0 -58 4");
-    a.wait_message("Copied 9 blocks").unwrap();
+    a.wait_message("Successfully cloned 9 block").unwrap();
     a.command("setblock 0 -58 4 glass");
-    a.wait_message("did not change").unwrap();
+    a.wait_message("Could not set the block").unwrap();
     a.command("fill 0 -60 0 1000 0 1000 stone");
     a.wait_message("Too many blocks").unwrap();
     a.command("setblock 100000 0 0 stone");
@@ -127,13 +152,13 @@ fn commands_do_their_work() {
     assert_eq!(a.pos, [5.5, -58.0, 5.5]);
 
     a.command("time set noon");
-    a.wait_message("time to 6000").unwrap();
+    a.wait_message("noon").unwrap();
     a.command("gamerule advance_time false");
-    a.wait_message("advance_time is now false").unwrap();
-    a.command("time query daytime");
-    a.wait_message("The time is 60").unwrap();
+    a.wait_message("advance_time is now set to false").unwrap();
+    a.command("time query day repetition");
+    a.wait_message("0").unwrap();
     a.command("gamerule random_tick_speed -1");
-    a.wait_message("Invalid value").unwrap();
+    a.wait_message("must not be less than").unwrap();
     a.command("difficulty hard");
     b.wait(s2c::CHANGE_DIFFICULTY).unwrap();
 
@@ -161,20 +186,20 @@ fn errors_point_at_the_mistake() {
     let s = TestServer::start(|_| {});
     let mut a = Bot::join(s.addr, "Alice").unwrap();
     for (line, message, at) in [
-        ("give Alice nothing", "Unknown item 'nothing'", "ive Alice "),
-        ("give Alice stone x", "Expected a number", "ice stone "),
-        ("gamemode", "Incomplete command", "gamemode"),
+        ("give Alice nothing", "Unknown item", "ive Alice "),
+        ("give Alice stone x", "Expected integer", "ice stone "),
+        ("gamemode", "Unknown or incomplete command", "gamemode"),
         ("time set noon now", "Incorrect argument", "set noon "),
-        ("tp Alice 1 2", "Expected 3 coordinates", " Alice 1 2"),
+        ("tp Alice 1 2", "Incorrect argument", "p Alice 1 "),
     ] {
         a.command(line);
         a.wait_message(message).unwrap();
         a.wait_message(at).unwrap();
     }
     a.command("nope");
-    a.wait_message("Unknown command 'nope'").unwrap();
+    a.wait_message("Unknown or incomplete command").unwrap();
     a.command("kill Nobody");
-    a.wait_message("No matching player").unwrap();
+    a.wait_message("No player was found").unwrap();
     // hostile input must do no harm
     for line in ["give @a[", "tellraw @a {", "tp ^ ^", "fill ~ ~ ~ ~ ~ ~ é", "\u{1F600} \u{1F600}", "execute", " ", ""] {
         a.command(line);
@@ -185,13 +210,7 @@ fn errors_point_at_the_mistake() {
 
 #[test]
 fn permissions_tree_and_suggestions() {
-    let s = TestServer::with(
-        |c| c.default_op_level = 0,
-        |s| {
-            let alice = gourd_server::auth::offline_profile("Alice");
-            s.access.ops.push(gourd_server::access::Op { user: (&alice).into(), level: 4, bypasses_player_limit: false });
-        },
-    );
+    let s = with_operator_alice();
     let mut a = Bot::join(s.addr, "Alice").unwrap();
     let mut b = Bot::join(s.addr, "Bob").unwrap();
     a.wait_message("Bob").unwrap();
@@ -208,9 +227,9 @@ fn permissions_tree_and_suggestions() {
     assert_eq!((level(&a), level(&b)), (28, 24));
 
     b.command("gamemode creative");
-    b.wait_message("Unknown command").unwrap();
+    b.wait_message("Unknown or incomplete command").unwrap();
     b.command("msg @a hi");
-    b.wait_message("not allowed to use selectors").unwrap();
+    b.wait_message("selector").unwrap();
     a.command("op Bob 2");
     let t = b.wait(s2c::COMMANDS).unwrap();
     assert!(Tree::read(&t).get("gamemode").is_some() && Tree::read(&t).get("op").is_none());
@@ -224,6 +243,96 @@ fn permissions_tree_and_suggestions() {
     a.command("deop Bob");
     let t = b.wait(s2c::COMMANDS).unwrap();
     assert!(Tree::read(&t).get("gamemode").is_none());
+}
+
+#[test]
+fn execute_goes_on_in_the_tree() {
+    let s = TestServer::start(|_| {});
+    let mut a = Bot::join(s.addr, "Alice").unwrap();
+    a.idle(200).unwrap();
+    let t = last_tree(&a);
+    // after a part the client goes on at `execute`, after `run` at any command
+    for path in [
+        "execute as targets at targets run give targets item count",
+        "execute if score target targetObjective matches range as targets",
+        "execute store result score targets objective run data get entity target path",
+        "execute positioned pos rotated rot anchored anchor in dimension on vehicle run execute align axes",
+    ] {
+        assert!(t.get(path).is_some(), "{path}");
+    }
+    let runs = |p: &str| t.get(p).unwrap().flags & 4 != 0;
+    assert!(runs("execute if entity entities") && !runs("execute as targets") && !runs("execute run"));
+    let mut found = |line: &str| suggest(&mut a, line).2;
+    assert_eq!(found("/execute as @a at @s run give Alice diamond_sw"), ["minecraft:diamond_sword"]);
+    assert!(found("/execute as @a at @s ").contains(&"facing".into()));
+    assert_eq!(found("/execute if blo"), ["block", "blocks"]);
+    assert_eq!(found("/execute as @s run execute as @s run gamem"), ["gamemode"]);
+    assert_eq!(found("/execute in the_n"), ["minecraft:the_nether"]);
+    a.command("scoreboard objectives add kills dummy");
+    a.command("scoreboard players set Alice kills 3");
+    assert_eq!(suggest(&mut a, "/execute if score Alice ki").2, ["kills"]);
+    a.command("execute as @a[scores={kills=3}] run say I am @s");
+    a.wait_message("I am Alice").unwrap();
+}
+
+#[test]
+fn scores_bars_and_border_for_everyone() {
+    let s = TestServer::start(|_| {});
+    let mut a = Bot::join(s.addr, "Alice").unwrap();
+    for line in [
+        "scoreboard objectives add deaths deathCount {text:\"Deaths\"}",
+        "scoreboard objectives add fell minecraft.custom:minecraft.deaths",
+        "scoreboard objectives setdisplay sidebar deaths",
+        "bossbar add x:bar \"The Bar\"",
+        "bossbar set x:bar players @a",
+        "team add red",
+        "team modify red color red",
+        "team join red Alice",
+        "worldborder set 500",
+    ] {
+        a.command(line);
+    }
+    let bar = a.wait(s2c::BOSS_EVENT).unwrap();
+    assert!(bar[16] == 0 && bar.windows(7).any(|w| w == b"The Bar"));
+    a.command("bossbar set x:bar value 25");
+    let bar = a.wait(s2c::BOSS_EVENT).unwrap();
+    assert_eq!((bar[16], &bar[17..]), (2, &0.25f32.to_be_bytes()[..]));
+    a.command("worldborder get");
+    a.wait_message("currently 500 block").unwrap();
+    a.command("kill Alice");
+    a.wait_for(|id, d| (id == s2c::SET_SCORE && d.starts_with(b"\x05Alice\x06deaths\x01")).then_some(())).unwrap();
+    a.command("scoreboard players get Alice fell");
+    a.wait_message("Alice has 1 [fell]").unwrap();
+
+    // who comes later hears about all of it
+    let b = Bot::join(s.addr, "Bob").unwrap();
+    let mut b = b;
+    b.idle(300).unwrap();
+    let has = |id: i32, part: &[u8]| b.log.iter().any(|p| p.0 == id && p.1.windows(part.len()).any(|w| w == part));
+    assert!(has(s2c::SET_OBJECTIVE, b"deaths") && !has(s2c::SET_OBJECTIVE, b"fell"));
+    assert!(has(s2c::SET_DISPLAY_OBJECTIVE, b"\x01\x06deaths") && has(s2c::SET_SCORE, b"Alice"));
+    assert!(has(s2c::SET_PLAYER_TEAM, b"red") && has(s2c::INITIALIZE_BORDER, &500f64.to_be_bytes()));
+    assert!(!has(s2c::BOSS_EVENT, b"The Bar"));
+}
+
+#[test]
+fn command_blocks_are_for_operators() {
+    let s = with_operator_alice();
+    let mut a = Bot::join(s.addr, "Alice").unwrap();
+    let mut b = Bot::join(s.addr, "Bob").unwrap();
+    a.wait_message("Bob").unwrap();
+    b.wait_for(|id, d| (id == s2c::LEVEL_CHUNK_WITH_LIGHT && d.starts_with(&[0; 8])).then_some(())).unwrap();
+    a.command("setblock 2 -60 2 command_block");
+    b.wait_block((2, -60, 2)).unwrap();
+    let edit = |b: &mut Bot, line: &str| {
+        let p = Packet::new(play_c2s::SET_COMMAND_BLOCK).pos((2, -60, 2)).string(line);
+        b.send(p.varint(2).u8(1 | 4)); // impulse, tracks output, needs no redstone
+    };
+    edit(&mut b, "say from Bob");
+    b.idle(300).unwrap();
+    edit(&mut a, "say from Alice");
+    a.wait_message("from Alice").unwrap();
+    assert!(!b.log.iter().any(|p| p.0 == s2c::SYSTEM_CHAT && p.1.windows(8).any(|w| w == b"from Bob")));
 }
 
 #[test]
@@ -304,9 +413,9 @@ fn wrong_entities_are_refused() {
     let s = TestServer::start(|_| {});
     let mut a = Bot::join(s.addr, "Alice").unwrap();
     a.command("summon item");
-    a.wait_message("can't be summoned").unwrap();
+    a.wait_message("Unable to summon entity").unwrap();
     a.command("kill @e[type=!player]");
-    a.wait_message("No matching").unwrap();
+    a.wait_message("No entity was found").unwrap();
 }
 
 /// Answers like Mojang's services for the one session it is told about.
@@ -365,9 +474,9 @@ fn online_mode() {
     let info = a.log.iter().find(|p| p.0 == s2c::PLAYER_INFO_UPDATE).unwrap().1.clone();
     assert!(info.windows(8).any(|w| w == b"c2tpbg==") && info.windows(4).any(|w| w == [0x06, 0x9a, 0x79, 0xf4]));
     a.command("op notch");
-    a.wait_message("Made Notch an operator").unwrap();
+    a.wait_message("Made Notch a server operator").unwrap();
     a.command("op missing");
-    a.wait_message("There is no player called 'missing'").unwrap();
+    a.wait_message("That player does not exist").unwrap();
     let e = Bot::join_as(s.addr, "Tester", |_| sessions.send("another".into()).unwrap()).err().unwrap();
     assert!(e.to_string().contains("unverified_username"), "{e}");
     // someone in the middle who swaps the key fails the signature check

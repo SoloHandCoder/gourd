@@ -51,6 +51,11 @@ pub enum NetEvent {
         src: Source,
         line: String,
     },
+    /// The late answer of a command that had to work for a while.
+    Answer {
+        src: Source,
+        text: Text,
+    },
     /// A command from a remote console and where to send its output.
     Remote {
         line: String,
