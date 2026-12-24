@@ -253,6 +253,7 @@ impl Server {
         crate::progress::recipes::send_all(self, id);
         crate::commands::send_tree(self, id);
         crate::survival::send_all(self, id);
+        crate::mobs::restore_vehicle(self, id);
         let mut e = Event::Join { player: id, message: Some(Text::translate("multiplayer.player.joined", [name.into()]).color("yellow")) };
         self.fire(&mut e);
         if let Event::Join { message: Some(m), .. } = e {

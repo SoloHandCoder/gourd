@@ -222,7 +222,10 @@ pub fn save_attributes(b: &Body, n: &mut Nbt) {
         let i = entry(&mut list, k);
         list[i].set("base", *v);
     }
-    for m in &b.living.modifiers {
+    // vanilla doesn't work out again what effects do
+    let effects = b.living.effects.iter().filter_map(|e| e.modifier());
+    let effects = effects.filter(|m| b.ty().attributes.contains_key(gourd_data::name_of("attribute", m.attribute)));
+    for m in b.living.modifiers.iter().cloned().chain(effects) {
         let i = entry(&mut list, gourd_data::name_of("attribute", m.attribute));
         let mut all = list[i].get("modifiers").map_or(vec![], |l| l.as_list().to_vec());
         all.push(compound! { "id" => m.id.as_str(), "amount" => m.amount, "operation" => OPERATIONS[m.op.min(2) as usize] });

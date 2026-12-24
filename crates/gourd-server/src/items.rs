@@ -14,8 +14,19 @@ pub struct ItemEntity {
     pub item: ItemStack,
     /// Ticks until it can be picked up.
     pub delay: u32,
+    /// Negative when it stays longer than usual: added to its age. The lowest value of vanilla means forever.
+    pub credit: i32,
     /// Who threw it away.
     pub thrower: Option<EntityId>,
+}
+
+impl ItemEntity {
+    /// Never picked up, as in vanilla.
+    const NEVER: u32 = i16::MAX as u32;
+    /// Age in the sense of vanilla; it disappears at 6000.
+    pub fn age(&self, b: &Body) -> i32 {
+        if self.credit == i16::MIN as i32 { self.credit } else { b.age as i32 + self.credit }
+    }
 }
 
 impl Server {
@@ -26,7 +37,7 @@ impl Server {
         let mut b = Body::new(entity::ITEM, dim, pos);
         b.vel = vel;
         b.meta.set(metadata::ITEM_ENTITY_DATA_ITEM, |p| p.item(&item));
-        Some(self.spawn(b, Kind::Item(ItemEntity { item, delay, thrower: None })))
+        Some(self.spawn(b, Kind::Item(ItemEntity { item, delay, credit: 0, thrower: None })))
     }
     /// Pops an item out of a block, as broken blocks do.
     pub fn pop_item(&mut self, dim: Dim, pos: gourd_world::BlockPos, item: ItemStack) -> Option<EntityId> {
@@ -85,7 +96,9 @@ fn move_item(s: &mut Server, dim: Dim, id: EntityId) {
     let w = &mut s.worlds[dim as usize];
     let mut e = w.entities.remove(&id).expect("listed just now");
     let Kind::Item(it) = &mut e.kind else { unreachable!() };
-    it.delay = it.delay.saturating_sub(1);
+    if it.delay < ItemEntity::NEVER {
+        it.delay = it.delay.saturating_sub(1);
+    }
     let b = &mut e.body;
     let i = info(w.get(b.block_pos()));
     let depth = if i.fluid_kind() == 0 { 0.0 } else { i.fluid_amount() as f64 / 9.0 - b.pos[1].rem_euclid(1.0) };
@@ -106,7 +119,7 @@ fn move_item(s: &mut Server, dim: Dim, id: EntityId) {
     }
     let safe = component(&it.item, "damage_resistant")["types"].as_str().is_some_and(|t| in_tag("damage_type", t, gourd_data::damage_type::LAVA));
     let burns = i.fluid_kind() == 2 || matches!(i.block, gourd_data::block::FIRE | gourd_data::block::SOUL_FIRE);
-    e.removed |= burns && !safe || b.age > 6000 || b.pos[1] < (dim.min_y() - 64) as f64;
+    e.removed |= burns && !safe || it.age(b) > 6000 || b.pos[1] < (dim.min_y() - 64) as f64;
     let (pos, burnt) = (b.pos, burns && !safe);
     w.entities.insert(id, e);
     if burnt {
@@ -125,7 +138,14 @@ fn merge(s: &mut Server, dim: Dim, cells: &HashMap<(i32, i32, i32), Vec<EntityId
                 let (Some(ea), Some(eb)) = (w.entities.get(a), w.entities.get(b)) else { continue };
                 let (Kind::Item(ia), Kind::Item(ib)) = (&ea.kind, &eb.kind) else { continue };
                 let close = (0..3).all(|i| (ea.body.pos[i] - eb.body.pos[i]).abs() < 0.75);
-                if ea.removed || eb.removed || !close || !ia.item.stacks_with(&ib.item) || ia.item.count + ib.item.count > ia.item.max_stack() {
+                let lasting = [ia, ib].iter().any(|i| i.credit < 0 || i.delay >= ItemEntity::NEVER);
+                if ea.removed
+                    || eb.removed
+                    || !close
+                    || lasting
+                    || !ia.item.stacks_with(&ib.item)
+                    || ia.item.count + ib.item.count > ia.item.max_stack()
+                {
                     continue;
                 }
                 let (count, delay, age) = (ib.item.count, ib.delay, eb.body.age);

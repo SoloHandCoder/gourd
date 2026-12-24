@@ -8,7 +8,7 @@ use crate::stats::{Hit, enchant, enchant_bonus};
 use crate::survival::{Cause, add_effect, hurt, ignite, knockback, submerged};
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{Aabb, State, block_of, component, damage_type, effect, enchantment, entity, info, item, metadata, sound};
-use gourd_protocol::{ItemStack, Packet};
+use gourd_protocol::{ItemStack, Nbt, Packet};
 use gourd_world::{BlockPos, Dim};
 
 /// Who may collect a stuck arrow.
@@ -93,6 +93,9 @@ pub fn spawn(s: &mut Server, kind: u16, dim: Dim, pos: Vec3, vel: Vec3, mut p: P
     }
     let mut b = Body::new(kind, dim, pos);
     b.vel = vel;
+    if let Some(o) = p.owner.and_then(|o| s.body(o)) {
+        b.nbt.set("Owner", crate::mobs::save::from_uuid(o.uuid));
+    }
     aim(&mut b, vel, 1.0);
     if kind == entity::FIREWORK_ROCKET {
         p.fuse = crate::using::rocket_life(&p.item);
@@ -111,14 +114,27 @@ pub(crate) fn from_nbt(b: &mut Body) -> Option<Projectile> {
     let n = &b.nbt;
     let saved = ["item", "Item", "FireworksItem"].iter().find_map(|k| n.get(k)).map(ItemStack::from_nbt);
     let item = saved.filter(|i| !i.is_empty()).unwrap_or_else(|| if wind { ItemStack::EMPTY } else { ItemStack::new(default_item(b.kind), 1) });
-    let fuse = if b.kind == entity::FIREWORK_ROCKET { crate::using::rocket_life(&item) } else { 0 };
+    let fuse = match (b.kind, n.i64("LifeTime")) {
+        (entity::FIREWORK_ROCKET, Some(t)) => (t - n.i64("Life").unwrap_or(0)).clamp(0, i32::MAX as i64) as u32,
+        (entity::FIREWORK_ROCKET, None) => crate::using::rocket_life(&item),
+        _ => 0,
+    };
+    let trident = b.kind == entity::TRIDENT;
+    let weapon = if trident { item.clone() } else { n.get("weapon").map_or(ItemStack::EMPTY, ItemStack::from_nbt) };
+    let state = n.get("inBlockState").and_then(crate::commands::args::state).filter(|_| n.i64("inGround") == Some(1));
+    let stuck = state.map(|state| {
+        let (yaw, pitch) = ((b.yaw as f64).to_radians(), (b.pitch as f64).to_radians());
+        let ahead = [yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()];
+        let at = block_pos(std::array::from_fn(|i| b.pos[i] + ahead[i] * 0.1));
+        (at, state, n.i64("life").unwrap_or(0).max(0) as u32)
+    });
     let power = n.f64("acceleration_power").unwrap_or(0.1);
     let speed = b.vel.iter().map(|v| v * v).sum::<f64>().sqrt();
     let thrown = matches!(b.kind, entity::ARROW | entity::SPECTRAL_ARROW | entity::TRIDENT)
         || speed < 1e-7
         || !(wind || matches!(b.kind, entity::FIREBALL | entity::SMALL_FIREBALL));
     let p = Projectile {
-        damage: n.f64("damage").unwrap_or(2.0) as f32,
+        damage: if trident { 8.0 } else { n.f64("damage").unwrap_or(2.0) as f32 },
         crit: n.i64("crit") == Some(1),
         pickup: match n.i64("pickup") {
             Some(1) => Pickup::Always,
@@ -127,13 +143,68 @@ pub(crate) fn from_nbt(b: &mut Body) -> Option<Projectile> {
         },
         accel: if thrown { [0.0; 3] } else { b.vel.map(|v| v / speed * power) },
         pierce: n.i64("PierceLevel").unwrap_or(0) as i32,
+        knockback: enchant(&weapon, enchantment::PUNCH) as f64,
+        flame: enchant(&weapon, enchantment::FLAME) > 0,
+        loyalty: if trident { enchant(&weapon, enchantment::LOYALTY) } else { 0 },
+        spent: n.i64("DealtDamage") == Some(1),
+        weapon,
+        stuck,
         item,
         fuse,
         ..Default::default()
     };
     aim(b, b.vel, 1.0);
     dress(b, &p);
+    if p.stuck.is_some() {
+        b.meta.set(metadata::ABSTRACT_ARROW_IN_GROUND, |m| m.bool(true));
+    }
     Some(p)
+}
+/// The inverse of `from_nbt`, for saving.
+pub(crate) fn save(b: &Body, p: &Projectile, n: &mut Nbt) {
+    match b.kind {
+        k if is_arrow(k) => {
+            let pickup = match p.pickup {
+                Pickup::Never => 0i8,
+                Pickup::Always => 1,
+                Pickup::Creative => 2,
+            };
+            n.set("pickup", pickup);
+            if k != entity::TRIDENT {
+                n.set("damage", p.damage as f64);
+            }
+            n.set("crit", p.crit);
+            n.set("PierceLevel", p.pierce as i8);
+            n.set("item", p.item.to_nbt());
+            if !p.weapon.is_empty() {
+                n.set("weapon", p.weapon.to_nbt());
+            }
+            n.set("inGround", p.stuck.is_some());
+            match p.stuck {
+                Some((_, state, ticks)) => {
+                    n.set("inBlockState", gourd_world::anvil::state_nbt(state));
+                    n.set("life", ticks as i16);
+                }
+                None => n.remove("inBlockState"),
+            }
+            if k == entity::TRIDENT {
+                n.set("DealtDamage", p.spent);
+            }
+        }
+        entity::FIREWORK_ROCKET => {
+            n.set("FireworksItem", p.item.to_nbt());
+            n.set("Life", 0);
+            n.set("LifeTime", p.fuse as i32);
+        }
+        _ => {
+            if !p.item.is_empty() {
+                n.set("Item", p.item.to_nbt());
+            }
+            if is_fireball(b.kind) && p.accel != [0.0; 3] {
+                n.set("acceleration_power", p.accel.iter().map(|a| a * a).sum::<f64>().sqrt());
+            }
+        }
+    }
 }
 /// Shows clients what a projectile looks like.
 fn dress(b: &mut Body, p: &Projectile) {
@@ -252,8 +323,20 @@ fn tick_one(s: &mut Server, dim: Dim, id: EntityId) {
     let Kind::Projectile(p) = &e.kind else { return };
     let mut p = (**p).clone();
     let (kind, blue) = (e.body.kind, crate::bosses::dangerous(&e.body));
-    if e.body.pos[1] < (dim.min_y() - 64) as f64 || e.body.age > 6000 || !s.world(dim).loaded(e.body.block_pos()) {
+    let away = !s.world(dim).loaded(e.body.block_pos());
+    if e.body.pos[1] < (dim.min_y() - 64) as f64 || e.body.age > 6000 && kind != entity::TRIDENT || away && kind != entity::TRIDENT {
         return remove(s, dim, id);
+    }
+    if kind == entity::TRIDENT {
+        if away {
+            return; // its chunk is on the way
+        }
+        // whoever threw it may have left and come back since
+        if p.owner.is_none_or(|o| s.body(o).is_none())
+            && let Some(uuid) = s.body(id).and_then(owner)
+        {
+            p.owner = s.players.values().find(|p| p.profile.uuid == uuid).map(|p| p.body.id);
+        }
     }
     match kind {
         entity::FISHING_BOBBER => return tick_bobber(s, dim, id, p),
@@ -300,6 +383,7 @@ fn tick_one(s: &mut Server, dim: Dim, id: EntityId) {
     };
     let w = s.world(dim);
     let b = &w.entities[&id].body;
+    let gravity = if b.marked(crate::entity::mark::NO_GRAVITY) { 0.0 } else { gravity };
     let (from, age) = (b.pos, b.age);
     let wet = submerged(w, from, 1);
     let drag = if !wet || kind == entity::TRIDENT {
@@ -605,11 +689,16 @@ fn splash(s: &mut Server, dim: Dim, p: &Projectile, pos: Vec3) {
     }
 }
 
+/// Who shot it, also when they aren't here.
+fn owner(b: &Body) -> Option<uuid::Uuid> {
+    b.nbt.get("Owner").and_then(crate::mobs::save::uuid)
+}
 /// Gives a stuck arrow to a player standing on it.
 fn collect(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile) -> bool {
     let Some(pos) = s.body(id).map(|b| b.pos) else { return false };
+    let owner = s.body(id).and_then(owner);
     let allowed = |q: &crate::player::Player| match p.pickup {
-        Pickup::Always => p.owner.is_none_or(|o| p.item.id != item::TRIDENT || o == q.body.id),
+        Pickup::Always => p.item.id != item::TRIDENT || owner.is_none_or(|o| o == q.profile.uuid),
         Pickup::Creative => q.creative(),
         Pickup::Never => false,
     };

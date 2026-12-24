@@ -17,6 +17,16 @@ pub struct FallingBlock {
     pub damage: (f32, f32),
 }
 
+impl FallingBlock {
+    pub(crate) fn save(&self, n: &mut gourd_protocol::Nbt) {
+        n.set("BlockState", gourd_world::anvil::state_nbt(self.state));
+        n.set("Time", self.age as i32);
+        n.set("HurtEntities", self.damage.0 > 0.0);
+        n.set("FallHurtAmount", self.damage.0);
+        n.set("FallHurtMax", self.damage.1 as i32);
+    }
+}
+
 fn free(s: State) -> bool {
     info(s).is(flag::AIR | flag::REPLACEABLE) || matches!(family(s), Family::Fire | Family::SoulFire | Family::Liquid)
 }

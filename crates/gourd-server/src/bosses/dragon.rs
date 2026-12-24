@@ -306,12 +306,13 @@ impl Dragon {
     pub(super) fn tick(&mut self, s: &mut Server, id: EntityId) {
         let Some(b) = s.body(id) else { return };
         (self.pos, self.vel, self.yaw) = (b.pos, b.vel, wrap(b.yaw));
+        let still = b.marked(crate::entity::mark::NO_AI);
         let (dim, max) = (b.dim, s.mob(id).map_or(200.0, |m| m.max));
         let Some(h) = health(s, id) else { return };
         fight::update(s, id, h, max);
         if h <= 0.0 {
             self.die(s, id, dim);
-        } else {
+        } else if !still {
             self.heal(s, id, dim, h, max);
             self.history.push_front((self.pos[1], self.yaw));
             self.history.truncate(64);

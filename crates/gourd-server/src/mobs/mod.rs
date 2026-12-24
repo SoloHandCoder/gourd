@@ -21,10 +21,10 @@ pub use crate::xp::spawn as drop_xp;
 pub use acts::{Act, died, on_hurt};
 pub use interact::{interact, use_item, use_item_on_block, use_spawn_egg};
 pub use looks::Look;
-pub use save::{bring_to_life, change, describe, spawn_nbt};
+pub use save::{change, describe, spawn_nbt};
 pub use spawning::Habitat;
 pub use spawning::{populate, sky_darkness};
-pub use vehicle::{Vehicle, attack as attack_vehicle, dismount, mount, move_vehicle, paddle};
+pub use vehicle::{Vehicle, attack as attack_vehicle, dismount, mount, move_vehicle, paddle, restore as restore_vehicle};
 
 use crate::entity::{Body, Entity, EntityId, Kind, Vec3};
 use crate::server::Server;

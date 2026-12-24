@@ -127,6 +127,9 @@ impl Server {
         let block = gourd_data::info(w.get(p)).block;
         if w.scheduled.insert((p, block)) {
             w.ticks.entry(due).or_default().push((p, block));
+            if let Some(c) = w.chunk_at_mut(p) {
+                c.dirty = true; // the block may stay as it is until then
+            }
         }
     }
     /// Plays a block sound at the centre of a block for everyone except `except`.

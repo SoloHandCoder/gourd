@@ -27,6 +27,8 @@ pub struct Offer {
     pub xp: i32,
     /// How strongly reputation and demand change the price.
     pub factor: f32,
+    /// As it was stored, with things we don't use.
+    pub stored: Option<Nbt>,
 }
 #[derive(Clone, Debug)]
 pub struct Villager {
@@ -173,6 +175,7 @@ fn offer(t: &Value) -> Option<Offer> {
         max_uses: t["max_uses"].as_i64().unwrap_or(4) as i32,
         xp: t["xp"].as_i64().unwrap_or(1) as i32,
         factor: t["reputation_discount"].as_f64().unwrap_or(0.0) as f32,
+        stored: None,
     })
 }
 
@@ -183,13 +186,16 @@ impl Offer {
         self.uses < self.max_uses && enough(&input[0], &self.wants) && enough(&input[1], &self.also)
     }
     pub fn to_nbt(&self) -> Nbt {
-        let mut n = compound! {
-            "buy" => self.wants.to_nbt(), "sell" => self.gives.to_nbt(), "uses" => self.uses, "maxUses" => self.max_uses,
-            "xp" => self.xp, "priceMultiplier" => self.factor, "rewardExp" => true, "demand" => 0, "specialPrice" => 0,
-        };
+        let mut n = self.stored.clone().unwrap_or(compound! { "rewardExp" => true, "demand" => 0, "specialPrice" => 0 });
+        n.set("buy", self.wants.to_nbt());
+        n.set("sell", self.gives.to_nbt());
         if !self.also.is_empty() {
             n.set("buyB", self.also.to_nbt());
         }
+        for (key, v) in [("uses", self.uses), ("maxUses", self.max_uses), ("xp", self.xp)] {
+            n.set(key, v);
+        }
+        n.set("priceMultiplier", self.factor);
         n
     }
     pub fn from_nbt(n: &Nbt) -> Option<Self> {
@@ -201,6 +207,7 @@ impl Offer {
             max_uses: n.i64("maxUses").unwrap_or(4) as i32,
             xp: n.i64("xp").unwrap_or(1) as i32,
             factor: n.f64("priceMultiplier").unwrap_or(0.0) as f32,
+            stored: Some(n.clone()),
         })
     }
 }
@@ -489,9 +496,15 @@ mod tests {
             assert!(v.offers.len() >= 7, "{p}: {}", v.offers.len());
             for o in &v.offers {
                 assert!(!o.wants.is_empty() && !o.gives.is_empty(), "{p}: {o:?}");
-                assert_eq!(Offer::from_nbt(&o.to_nbt()).as_ref(), Some(o));
+                let back = Offer::from_nbt(&o.to_nbt()).unwrap();
+                assert_eq!(&Offer { stored: None, ..back }, o);
             }
         }
+        // what only vanilla uses stays
+        let o = Villager::wandering().offers.remove(0).to_nbt();
+        let mut changed = o.clone();
+        changed.set("demand", 7);
+        assert_eq!((o.i64("demand"), Offer::from_nbt(&changed).unwrap().to_nbt()), (Some(0), changed));
         assert!(Villager::wandering().offers.len() >= 5);
     }
 }
