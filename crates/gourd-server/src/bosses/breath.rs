@@ -3,10 +3,10 @@ use crate::effects::{self, Effect};
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos, distance};
 use crate::server::Server;
 use crate::survival::Cause;
+use gourd_data::fast::HashMap;
 use gourd_data::{damage_type, effect, entity, item, metadata as md, particle, sound};
 use gourd_protocol::ItemStack;
 use gourd_world::Dim;
-use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default)]
 pub struct Cloud {

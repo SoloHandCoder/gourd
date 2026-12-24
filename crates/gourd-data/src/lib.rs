@@ -6,8 +6,15 @@ mod generated;
 pub use extra::*;
 pub use generated::*;
 
+/// Hash tables for keys that nobody can choose to make them slow: positions, ids, names from the data. Several times
+/// faster than the standard ones; use those for text from clients. The order is not random: don't pick "any" by it.
+pub mod fast {
+    pub type HashMap<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBuildHasher>;
+    pub type HashSet<K> = std::collections::HashSet<K, rustc_hash::FxBuildHasher>;
+}
+
+use crate::fast::HashMap;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::sync::LazyLock;
 
 /// A block state id, as used on the wire.
@@ -185,7 +192,7 @@ fn leak(v: &Value) -> &'static str {
 
 static TABLE: LazyLock<Blocks> = LazyLock::new(|| {
     let root: Value = serde_json::from_str(include_str!("../../../data/blocks.json")).expect("blocks.json");
-    let mut t = Blocks { blocks: vec![], states: vec![], shapes: vec![], names: HashMap::new() };
+    let mut t = Blocks { blocks: vec![], states: vec![], shapes: vec![], names: HashMap::default() };
     for s in root["shapes"].as_array().unwrap() {
         let n: Vec<f64> = s.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         t.shapes.push(n.chunks(6).map(|c| Aabb { min: [c[0], c[1], c[2]], max: [c[3], c[4], c[5]] }).collect());
@@ -289,7 +296,7 @@ pub fn map_color(state: State) -> u8 {
 pub fn instrument(state: State) -> &'static str {
     static T: LazyLock<HashMap<u16, &'static str>> = LazyLock::new(|| {
         let v: Value = serde_json::from_str(include_str!("../../../data/instruments.json")).expect("instruments.json");
-        let mut m = HashMap::new();
+        let mut m = HashMap::default();
         for (instrument, names) in v.as_object().unwrap() {
             let instrument: &'static str = Box::leak(instrument.clone().into_boxed_str());
             m.extend(names.as_array().unwrap().iter().filter_map(|n| Some((block_by_name(n.as_str()?)?.id, instrument))));
@@ -375,7 +382,7 @@ struct Registries {
     synced: Vec<&'static str>,
 }
 static REGISTRIES: LazyLock<Registries> = LazyLock::new(|| {
-    let mut r = Registries { all: HashMap::new(), synced: vec![] };
+    let mut r = Registries { all: HashMap::default(), synced: vec![] };
     for kind in ["static", "dynamic"] {
         for (k, v) in REGISTRIES_JSON[kind].as_object().unwrap() {
             let key: &'static str = Box::leak(k.clone().into_boxed_str());
@@ -418,7 +425,18 @@ pub fn tag(registry: &str, tag: &str) -> &'static [u16] {
     TAGS.get(registry).and_then(|t| t.get(tag)).map_or(&[], |v| v)
 }
 pub fn in_tag(registry: &str, tag: &str, id: u16) -> bool {
-    self::tag(registry, tag).contains(&id)
+    /// One bit per id: some tags are long and asked about for every block or mob.
+    static BITS: LazyLock<HashMap<&str, HashMap<&str, Vec<u64>>>> = LazyLock::new(|| {
+        let bits = |ids: &Vec<u16>| {
+            let mut b = vec![0u64; ids.iter().max().map_or(0, |m| *m as usize / 64 + 1)];
+            ids.iter().for_each(|i| b[*i as usize / 64] |= 1 << (i % 64));
+            b
+        };
+        TAGS.iter().map(|(r, tags)| (&r[..], tags.iter().map(|(t, ids)| (&t[..], bits(ids))).collect())).collect()
+    });
+    let tag = strip_ns(tag.strip_prefix('#').unwrap_or(tag));
+    let bits = BITS.get(registry).and_then(|t| t.get(tag));
+    bits.and_then(|b| b.get(id as usize / 64)).is_some_and(|w| w >> (id % 64) & 1 == 1)
 }
 pub fn block_in_tag(state: State, tag: &str) -> bool {
     in_tag("block", tag, info(state).block)
@@ -431,6 +449,8 @@ pub struct Entity {
     pub class: &'static str,
     /// Class hierarchy, most specific first.
     pub supers: Vec<&'static str>,
+    /// Has `Mob` among them.
+    pub mob: bool,
     pub width: f64,
     pub height: f64,
     pub eye: f64,
@@ -454,6 +474,7 @@ static ENTITIES: LazyLock<Vec<Entity>> = LazyLock::new(|| {
             name: leak(&e["name"]),
             class: leak(&e["class"]),
             supers: e["supers"].as_array().unwrap().iter().map(leak).collect(),
+            mob: e["supers"].as_array().unwrap().iter().any(|s| s == "Mob"),
             width: e["width"].as_f64().unwrap(),
             height: e["height"].as_f64().unwrap(),
             eye: e["eye"].as_f64().unwrap(),
@@ -464,7 +485,7 @@ static ENTITIES: LazyLock<Vec<Entity>> = LazyLock::new(|| {
             loot: leak(&e["loot"]),
             attributes: e["attributes"]
                 .as_object()
-                .map_or_else(HashMap::new, |o| o.iter().map(|(k, v)| (&*Box::leak(k.clone().into_boxed_str()), v.as_f64().unwrap())).collect()),
+                .map_or_else(HashMap::default, |o| o.iter().map(|(k, v)| (&*Box::leak(k.clone().into_boxed_str()), v.as_f64().unwrap())).collect()),
         })
         .collect()
 });
@@ -487,7 +508,7 @@ pub fn max_stack(id: u16) -> u8 {
 /// The block an item places, if any (same name, or the few exceptions like seeds and redstone).
 pub fn block_for_item(item: u16) -> Option<&'static Block> {
     static T: LazyLock<HashMap<u16, u16>> = LazyLock::new(|| {
-        let mut m = HashMap::new();
+        let mut m = HashMap::default();
         for b in blocks().iter().filter(|b| b.item != 0) {
             // wall variants share the item of the floor block; prefer the block with the item's own name
             if name_of("item", b.item) == b.name || !m.contains_key(&b.item) {

@@ -115,7 +115,7 @@ fn mend(s: &mut Server, id: EntityId, points: i32) -> i32 {
 /// Joins equal orbs lying together so big piles stay cheap.
 fn merge(s: &mut Server, dim: Dim, orbs: &[EntityId]) {
     let w = s.world_mut(dim);
-    let mut seen = std::collections::HashMap::new();
+    let mut seen = gourd_data::fast::HashMap::default();
     for id in orbs {
         let Some(e) = w.entities.get(id).filter(|e| !e.removed) else { continue };
         let Kind::Xp { value, count } = e.kind else { continue };

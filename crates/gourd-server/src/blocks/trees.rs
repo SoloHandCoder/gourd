@@ -104,7 +104,7 @@ impl<'a> Canvas<'a> {
         let Canvas { w, wood, mut leaves, .. } = self;
         leaves.retain(|p, _| !wood.contains_key(p));
         let mut edge: Vec<BlockPos> = wood.keys().copied().collect();
-        let mut done = std::collections::HashSet::new();
+        let mut done = gourd_data::fast::HashSet::default();
         for d in 1..7 {
             let mut next = vec![];
             for n in edge.iter().flat_map(|p| (0..6).map(|f| offset(*p, f))) {

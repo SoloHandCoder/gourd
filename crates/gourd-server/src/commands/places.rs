@@ -164,16 +164,20 @@ fn poi(s: State) -> Option<&'static str> {
 /// The nearest one in loaded chunks.
 fn nearest_poi(s: &Server, dim: Dim, from: Vec3, kinds: &[u16]) -> Found {
     let wanted = |b: State| poi(b).filter(|n| gourd_data::id_of("point_of_interest_type", n).is_some_and(|id| kinds.contains(&id)));
-    let mut known = std::collections::HashMap::new();
+    let known = std::cell::RefCell::new(gourd_data::fast::HashMap::default());
+    let known = |b: State| *known.borrow_mut().entry(b).or_insert_with(|| wanted(b));
     let mut best: Option<(f64, BlockPos, &'static str)> = None;
     let center = ((from[0] as i32) >> 4, (from[2] as i32) >> 4);
     for c in s.world(dim).chunks.values().filter(|c| (c.pos.0 - center.0).abs() <= 16 && (c.pos.1 - center.1).abs() <= 16) {
         for (i, section) in c.sections.iter().enumerate() {
-            let Cells::Dense(cells) = &section.states else { continue };
+            let cells = &section.states;
+            if matches!(cells, Cells::Uniform(_)) || !cells.may_have(|b| known(b).is_some()) {
+                continue;
+            }
             let mut last = (0, None);
-            for (n, &b) in cells.iter().enumerate() {
+            for (n, b) in cells.iter().enumerate() {
                 if b != last.0 {
-                    last = (b, *known.entry(b).or_insert_with(|| wanted(b)));
+                    last = (b, known(b));
                 }
                 let Some(kind) = last.1 else { continue };
                 let (x, y, z) = (n as i32 & 15, n as i32 >> 8, n as i32 >> 4 & 15);
@@ -206,6 +210,7 @@ fn fill_biome(c: &mut Ctx) -> Outcome {
     let mut n = 0;
     let world = c.s.world_mut(dim);
     for at in a.chunks() {
+        world.encoded.remove(&at);
         let Some(chunk) = world.chunks.get_mut(&at) else { continue };
         let within = |min: i32, max: i32, c: i32| (min.max(c * 16)..=max.min(c * 16 + 15)).step_by(4);
         for x in within(a.min.0, a.max.0, at.0) {

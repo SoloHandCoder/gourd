@@ -5,11 +5,11 @@ use crate::events::Event;
 use crate::inventory::Inventory;
 use crate::net::{ClientInfo, Conn, write_profile};
 use crate::server::Server;
+use gourd_data::fast::HashSet;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{entity, metadata};
 use gourd_protocol::{ItemStack, Packet, Text};
 use gourd_world::{ChunkPos, Dim};
-use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -105,6 +105,10 @@ pub fn disconnect_packet(t: &Text) -> Packet {
 }
 
 impl Player {
+    /// Has moved to another chunk or still waits for some.
+    pub(crate) fn wants_chunks(&self) -> bool {
+        !self.wanted.is_empty() || self.chunk_center != Some((self.body.dim, self.body.chunk(), self.view_distance))
+    }
     pub fn send(&self, p: Packet) {
         self.conn.send(p);
     }
@@ -198,7 +202,7 @@ impl Server {
             warnings: Default::default(),
             saved: gourd_protocol::Nbt::Compound(vec![]),
             view_distance: self.config.view_distance,
-            chunks: HashSet::new(),
+            chunks: HashSet::default(),
             wanted: vec![],
             chunk_center: None,
             batches_in_flight: 0,

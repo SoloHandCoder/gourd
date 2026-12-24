@@ -8,6 +8,7 @@ use crate::physics;
 use crate::player::{GameMode, Player};
 use crate::server::Server;
 use ::uuid::Uuid;
+use gourd_data::fast::HashMap;
 use gourd_data::{
     Aabb, DEVICES, DISPENSE_BEHAVIORS, State, block, effect, entity as e, game_event as g, id_of, info, item, metadata as md, prop, prop_on, sound,
     strip_ns, with,
@@ -15,7 +16,6 @@ use gourd_data::{
 use gourd_protocol::{ItemStack, Nbt, compound};
 use gourd_world::{BlockEntity, BlockPos, Dim};
 use rand::random_range;
-use std::collections::HashMap;
 use std::sync::LazyLock;
 
 fn list(n: Option<&Nbt>) -> Vec<Uuid> {

@@ -9,11 +9,11 @@ use crate::physics;
 use crate::player::GameMode;
 use crate::server::Server;
 use crate::world::World;
+use gourd_data::fast::HashMap;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{State, block_in_tag, game_event as g, id_of, in_tag, info, name_of, particle};
 use gourd_protocol::{Nbt, Packet, compound};
 use gourd_world::{BlockPos, Dim};
-use std::collections::HashMap;
 
 /// The largest range of any listener.
 const FARTHEST: f64 = 16.0;
@@ -303,7 +303,7 @@ fn footsteps(s: &mut Server, dim: Dim) {
         _ => None,
     });
     let mut noises = vec![];
-    let mut steps = HashMap::new();
+    let mut steps = HashMap::default();
     let audible = |b: &Body| ears.iter().any(|e| distance(*e, b.pos) <= FARTHEST + 2.0);
     for (b, walks) in players.chain(others).filter(|(b, _)| audible(b)) {
         let wet = info(w.get(b.block_pos())).fluid_kind() == 1;

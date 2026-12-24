@@ -12,6 +12,7 @@ use crate::structure::{Beard, Extras};
 use gourd_data::{BIOMES, State, info, state, strip_ns};
 use gourd_world::chunk::Cells;
 use gourd_world::{BlockPos, ChunkPos, Dim};
+use rayon::prelude::*;
 use std::sync::Arc;
 
 enum Biomes {
@@ -143,7 +144,7 @@ impl Terrain {
         let below = (y - bottom) / RISE;
         let height = (below + (top - 1 - y) / RISE + 1) as usize;
         let y0 = (y - below * RISE) & !3;
-        for ring in 0..=radius / STEP {
+        let search = |ring: i32| {
             // two whole sides of a square and what is left of the others
             let (far, long, short) = (ring * STEP, (ring * 2 + 1) as usize, (ring * 2 - 1).max(0) as usize);
             let side = |x: i32, z: i32, nx: usize, nz: usize| Vol {
@@ -170,11 +171,13 @@ impl Terrain {
                     }
                 }
             }
-            if let Some((_, b, p)) = best {
-                return Some((b, p));
-            }
-        }
-        None
+            best.map(|(_, b, p)| (b, p))
+        };
+        // commands in functions have to wait for the answer, and a biome that isn't there takes the longest; nearby ones
+        // are found before other threads are awake
+        const NEAR: i32 = 8;
+        let rings = radius / STEP;
+        (0..=rings.min(NEAR)).find_map(search).or_else(|| (NEAR + 1..rings + 1).into_par_iter().with_max_len(1).find_map_first(search))
     }
     /// The climate of a column: temperature, vegetation, continents, erosion, ridges.
     pub fn climate(&self, x: i32, z: i32, s: &mut Scratch) -> [f32; 5] {
@@ -321,7 +324,7 @@ impl Terrain {
         for b in &biomes {
             match b {
                 Cells::Uniform(b) => kinds.push(*b),
-                Cells::Dense(d) => kinds.extend(d.iter().step_by(1)),
+                b => kinds.extend(b.iter()),
             }
             kinds.sort_unstable();
             kinds.dedup();

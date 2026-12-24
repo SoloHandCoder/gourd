@@ -1,18 +1,18 @@
 //! Being alive: health, damage, hunger, breath, fire, experience, death and respawning.
+use crate::blocks::family::tagged;
 use crate::effects::{self, Effect};
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos};
 use crate::events::Event;
 use crate::server::Server;
 use crate::stats::{Hit, attribute, enchant, enchant_bonus, max_health};
 use crate::world::World;
+use gourd_data::fast::HashMap;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{
-    DAMAGE_TYPES, State, attribute as attr, block, block_in_tag, block_of, damage_type, effect, enchantment, flag, id_of, in_tag, info, item,
-    metadata, name_of, sound,
+    DAMAGE_TYPES, State, attribute as attr, block, block_of, damage_type, effect, enchantment, id_of, in_tag, info, item, metadata, name_of, sound,
 };
 use gourd_protocol::{ItemStack, Packet, Text};
 use gourd_world::{BlockPos, Dim};
-use std::collections::HashMap;
 
 /// A personal spawn point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,7 +79,7 @@ impl Default for Vitals {
             respawn: None,
             sleeping: None,
             using: None,
-            cooldowns: HashMap::new(),
+            cooldowns: HashMap::default(),
             swing: 100,
             gliding: None,
             fishing: None,
@@ -729,7 +729,7 @@ fn around(w: &World, b: &Body) -> Around {
                     block::POWDER_SNOW => a.powder_snow = true,
                     _ => {}
                 }
-                a.soft |= block_in_tag(state, "fall_damage_resetting") || block_in_tag(state, "climbable");
+                a.soft |= tagged!(state, "fall_damage_resetting") || tagged!(state, "climbable");
             }
         }
     }
@@ -750,7 +750,7 @@ fn around(w: &World, b: &Body) -> Around {
     let eye = b.eye();
     let state = w.get(block_pos(eye));
     a.drowning = info(state).block != block::BUBBLE_COLUMN && submerged(w, eye, 1);
-    a.choking = info(state).is(flag::SUFFOCATING) && !gourd_data::shape(info(state).collision).is_empty();
+    a.choking = crate::physics::chokes(w, b);
     a
 }
 
@@ -767,8 +767,13 @@ pub fn ignite(s: &mut Server, id: EntityId, ticks: i32) {
 }
 
 pub fn tick(s: &mut Server) {
-    let mobs = s.worlds.iter().flat_map(|w| w.entities.iter()).filter(|(_, e)| matches!(e.kind, Kind::Mob(_)) && !e.removed);
-    let ids: Vec<EntityId> = s.players.keys().copied().chain(mobs.map(|(i, _)| *i)).collect();
+    let mut ids: Vec<EntityId> = s.players.keys().copied().collect();
+    for w in &mut s.worlds {
+        ids.extend(w.ask(|w, id, e| match &e.kind {
+            Kind::Mob(m) if m.health > 0.0 && !calm(w, &mut e.body) => Some(id),
+            _ => None,
+        }));
+    }
     for id in ids {
         if health(s, id).is_some_and(|h| h > 0.0) {
             effects::tick(s, id);
@@ -783,6 +788,35 @@ pub fn tick(s: &mut Server) {
 }
 
 /// Fire, fluids, breath, cold and blocks that hurt.
+/// `tick_surroundings` for a mob that has nothing to fear where it is, which is nearly all of them. False if it does.
+fn calm(w: &World, b: &mut Body) -> bool {
+    let l = &b.living;
+    if l.fire > 0 || l.frozen > 0 || !l.effects.is_empty() || b.pos[1] < (w.dim.min_y() - 64) as f64 {
+        return false;
+    }
+    let plain = crate::physics::look_around(w, b);
+    let a = if plain { Around::default() } else { around(w, b) };
+    let below = if plain { 0 } else { w.get(block_pos([b.pos[0], b.pos[1] - 0.2, b.pos[2]])) };
+    let harmed = a.lava || a.fire > 0.0 || a.campfire > 0.0 || a.cactus || a.berries || a.powder_snow || a.choking;
+    let falls = b.on_ground && b.fall_distance > 0.0 && !a.water && !a.soft;
+    if harmed || falls || b.on_ground && info(below).block == block::MAGMA_BLOCK {
+        return false;
+    }
+    if a.drowning && !in_tag("entity_type", "can_breathe_under_water", b.kind) {
+        return false;
+    }
+    if a.water || a.soft {
+        b.fall_distance = 0.0;
+    }
+    let l = &mut b.living;
+    l.hurt_time = (l.hurt_time - 1).max(0);
+    l.air = (l.air + 4).min(300);
+    let air = l.air;
+    b.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 0, false);
+    b.meta.set(metadata::ENTITY_DATA_AIR_SUPPLY_ID, |p| p.varint(air));
+    b.meta.set(metadata::ENTITY_DATA_TICKS_FROZEN, |p| p.varint(0));
+    true
+}
 fn tick_surroundings(s: &mut Server, id: EntityId) {
     let Some(b) = s.body(id) else { return };
     let ty = b.ty();

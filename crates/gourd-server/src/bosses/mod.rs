@@ -17,10 +17,10 @@ use crate::entity::{Body, EntityId, Vec3, distance};
 use crate::mobs::Mob;
 use crate::server::Server;
 use crate::survival::Cause;
+use gourd_data::fast::HashMap;
 use gourd_data::{Aabb, entity};
 use gourd_protocol::Nbt;
 use gourd_world::Dim;
-use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]

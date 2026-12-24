@@ -4,11 +4,11 @@ use crate::providers::Heights;
 use crate::rng::Rng;
 use crate::template::Bounds;
 use crate::terrain::{Base, blocks_motion, motion_blocking};
+use gourd_data::fast::HashMap;
 use gourd_data::{State, block_in_tag, flag, info, state};
 use gourd_protocol::Nbt;
 use gourd_world::chunk::{BlockEntity, Cells};
 use gourd_world::{BlockPos, ChunkPos};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Directions are numbered like block faces: down, up, north, south, west, east.
@@ -137,7 +137,7 @@ impl<'a> Region<'a> {
                 b.extras.heights.as_ref().map_or([b.surface, b.floor, b.motion, b.motion], |h| **h)
             })),
             bases,
-            entities: HashMap::new(),
+            entities: HashMap::default(),
             mobs: vec![],
             flows: vec![],
             record: None,

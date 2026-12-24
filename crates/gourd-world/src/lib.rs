@@ -44,6 +44,8 @@ impl Dim {
 /// Makes new chunks. Called from worker threads, must be deterministic for a seed.
 pub trait Generator: Send + Sync {
     fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk;
+    /// So many players may walk into new terrain at once.
+    fn expect(&self, _dim: Dim, _players: usize) {}
     /// Where new players appear in the overworld.
     fn spawn(&self) -> BlockPos;
     /// The nearest structure with this name, or of this `#tag`, that generation puts within `radius` chunks of `from`

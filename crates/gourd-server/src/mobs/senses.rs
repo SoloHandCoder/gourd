@@ -1,11 +1,12 @@
 //! Who is where: a snapshot of players and mobs taken once per tick, so mobs can look at each other while they move.
 use super::table::Kinds;
 use crate::entity::{Body, EntityId, Kind, Vec3, distance};
+use crate::near::Crowd;
 use crate::player::GameMode;
 use crate::server::Server;
 use gourd_data::entity::PLAYER;
+use gourd_data::fast::{HashMap, HashSet};
 use gourd_world::ChunkPos;
-use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
@@ -63,15 +64,24 @@ pub struct Senses {
     /// Indices into `all`.
     pub players: Vec<u32>,
     /// Mobs close enough to a player to be simulated.
-    pub active: Vec<EntityId>,
+    pub active: HashSet<EntityId>,
     /// Merchants with an open window.
     pub trading: Vec<EntityId>,
+    crowd: Crowd,
 }
 
 impl Senses {
-    pub fn new(s: &Server, world: usize, reach: i32) -> Self {
-        let w = &s.worlds[world];
-        let mut out = Self { all: vec![], by_id: HashMap::new(), cells: HashMap::new(), players: vec![], active: vec![], trading: vec![] };
+    pub fn new(s: &mut Server, world: usize, reach: i32) -> Self {
+        let w = &mut s.worlds[world];
+        let mut out = Self {
+            all: vec![],
+            by_id: HashMap::default(),
+            cells: HashMap::default(),
+            players: vec![],
+            active: HashSet::default(),
+            trading: vec![],
+            crowd: Crowd::default(),
+        };
         for p in s.players.values().filter(|p| p.body.dim == w.dim && p.gamemode != GameMode::Spectator && !p.dead) {
             out.players.push(out.all.len() as u32);
             out.all.push(Snap {
@@ -86,14 +96,15 @@ impl Senses {
             return out;
         }
         out.trading = s.players.values().filter_map(|p| Some(p.trade.as_ref()?.merchant)).collect();
-        let centers: Vec<ChunkPos> = out.players.iter().map(|i| chunk(out.all[*i as usize].pos)).collect();
+        w.near.update(out.players().map(|p| chunk(p.pos)), reach);
+        out.crowd = Crowd::new(out.players().map(|p| p.pos));
         for e in w.entities.values() {
             let Kind::Mob(m) = &e.kind else { continue };
             let c = e.body.chunk();
-            if e.removed || !centers.iter().any(|p| (p.0 - c.0).abs() <= reach && (p.1 - c.1).abs() <= reach) || !w.chunks.contains_key(&c) {
+            if e.removed || !w.near.contains(c) || !w.chunks.contains_key(&c) {
                 continue;
             }
-            out.active.push(e.body.id);
+            out.active.insert(e.body.id);
             if m.alive() {
                 out.all.push(Snap { baby: m.baby(), in_love: m.love > 0, tame: m.tame, ..Snap::of(&e.body) });
             }
@@ -131,7 +142,7 @@ impl Senses {
     }
     /// Distance to the closest player of any game mode.
     pub fn player_distance(&self, pos: Vec3) -> f64 {
-        self.players().map(|p| distance(p.pos, pos)).fold(f64::INFINITY, f64::min)
+        self.crowd.distance(pos)
     }
     pub fn nearest_player(&self, pos: Vec3, r: f64, f: impl Fn(&Snap) -> bool) -> Option<&Snap> {
         self.players().filter(|s| distance(s.pos, pos) <= r && f(s)).min_by(|a, b| distance(a.pos, pos).total_cmp(&distance(b.pos, pos)))

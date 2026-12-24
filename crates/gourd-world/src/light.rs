@@ -6,8 +6,8 @@
 //! it and remembers brighter cells at the rim, which then spread again.
 use crate::chunk::{Cells, Light};
 use crate::{BlockPos, Chunk, ChunkPos};
+use gourd_data::fast::HashMap;
 use gourd_data::{State, flag, info, shape};
-use std::collections::HashMap;
 use std::sync::LazyLock;
 
 /// What light needs to know about a block state.
@@ -30,7 +30,7 @@ struct Tables {
 
 static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     let mut t = Tables { states: vec![], faces: vec![[[0; 4]; 6]] };
-    let mut seen = HashMap::from([(0, 0)]);
+    let mut seen: HashMap<u16, u16> = [(0, 0)].into_iter().collect();
     for s in 0..gourd_data::state_count() as State {
         let i = info(s);
         let mut index = 0;
@@ -348,10 +348,8 @@ pub fn prepare(c: &mut Chunk) {
                 emitters.push((cell(16 + (i as i32 & 15), s as i32 * 16 + (i as i32 >> 8), 16 + (i as i32 >> 4 & 15)), e));
             }
         };
-        match &section.states {
-            Cells::Uniform(v) if TABLES.of(*v).emission == 0 => {}
-            Cells::Uniform(v) => (0..4096).for_each(|i| check(i, *v)),
-            Cells::Dense(d) => d.iter().enumerate().for_each(|(i, v)| check(i, *v)),
+        if section.states.may_have(|v| TABLES.of(v).emission > 0) {
+            section.states.iter().enumerate().for_each(|(i, v)| check(i, v));
         }
     }
     let mut g = Grid::new([None, None, None, None, Some(c), None, None, None, None]);
@@ -453,7 +451,7 @@ mod tests {
     /// Hilly stone with caves and random blocks, 3x3 chunks.
     fn random_world(r: &mut Rng) -> World {
         let p = palette();
-        let mut w = World::new();
+        let mut w = World::default();
         for i in 0..9 {
             let mut c = Chunk::new(Dim::Overworld, (i % 3 - 1, i / 3 - 1));
             for xz in 0..256 {
@@ -492,7 +490,7 @@ mod tests {
             let grid = (0..64).map(|i| ((i % 8) as f64 / 8.0 + 0.03, (i / 8) as f64 / 8.0 + 0.03));
             grid.into_iter().all(|(u, v)| covered(a, face, u, v) || covered(b, face ^ 1, u, v))
         };
-        let mut light: HashMap<BlockPos, u8> = HashMap::new();
+        let mut light: HashMap<BlockPos, u8> = HashMap::default();
         let mut todo = vec![];
         for c in w.values() {
             for xz in 0..256 {
@@ -536,7 +534,7 @@ mod tests {
         }
     }
     fn load(w: World) -> World {
-        let mut out = World::new();
+        let mut out = World::default();
         for mut c in w.into_values() {
             prepare(&mut c);
             let pos = c.pos;
@@ -555,7 +553,7 @@ mod tests {
             check(&w);
             for batch in [1, 5, 200, 2000] {
                 // all blocks are set before any light is updated, as in a tick
-                let mut changed: HashMap<ChunkPos, Vec<Change>> = HashMap::new();
+                let mut changed: HashMap<ChunkPos, Vec<Change>> = HashMap::default();
                 for _ in 0..batch {
                     let b = (r.next(48) - 16, -63 + r.next(36), r.next(48) - 16);
                     let c = w.get_mut(&(b.0 >> 4, b.2 >> 4)).unwrap();
@@ -603,7 +601,7 @@ mod tests {
         let mut r = Rng(3);
         let world = random_world(&mut r);
         let t = Instant::now();
-        let mut out = World::new();
+        let mut out = World::default();
         for (p, mut c) in world {
             prepare(&mut c);
             out.insert(p, c);

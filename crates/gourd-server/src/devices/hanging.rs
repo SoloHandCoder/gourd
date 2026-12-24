@@ -7,10 +7,10 @@ use crate::physics::{is_free, overlaps};
 use crate::server::Server;
 use crate::survival::Cause;
 use crate::world::World;
+use gourd_data::fast::HashMap;
 use gourd_data::{Aabb, DEVICES, block_of, component, entity as e, flag, id_of, info, item, metadata as md, name_of, sound, tag};
 use gourd_protocol::{ItemStack, Nbt, compound};
 use gourd_world::{BlockPos, Dim};
-use std::collections::HashMap;
 
 /// Ticks between looks at whether the wall is still there.
 const CHECK: u64 = 100;

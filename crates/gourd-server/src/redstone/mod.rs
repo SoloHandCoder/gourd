@@ -9,7 +9,7 @@ mod diode;
 mod dispense;
 mod piston;
 mod sensors;
-mod signal;
+pub(crate) mod signal;
 #[cfg(test)]
 mod tests;
 mod tnt;
@@ -24,10 +24,11 @@ use crate::blocks::{center, offset};
 use crate::entity::EntityId;
 use crate::server::Server;
 use crate::world::World;
+use gourd_data::fast::{HashMap, HashSet};
 use gourd_data::{Block, State, block, block_of, flag, id_of, info, prop, prop_int, prop_on, sound, with};
 use gourd_world::{BlockPos, Dim};
 use signal::{DOWN, Kind, UP, facts, powered};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 /// Redstone's own data of a world, in `World::redstone`.
 #[derive(Default)]

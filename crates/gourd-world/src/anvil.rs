@@ -8,9 +8,10 @@ use crate::{BlockEntity, Chunk, ChunkPos, Dim, Storage};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use flate2::Compression;
 use flate2::read::{GzDecoder, GzEncoder};
-use gourd_data::{DATA_VERSION, State, state_count};
+use gourd_data::fast::HashMap;
+use gourd_data::{DATA_VERSION, State};
 use gourd_protocol::{Nbt, compound};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,8 @@ use std::thread::JoinHandle;
 const MAX_OPEN: usize = 128;
 /// Chunks written between two commits, if there is no pause earlier.
 const COMMIT_EVERY: usize = 256;
+/// Chunks that may wait to be written before more threads help; each takes some 60 KB until then.
+const BACKLOG: usize = 1000;
 /// Marks light computed by our engine. Vanilla drops the key when it saves, so chunks it touched get new light.
 /// Change the number when the light rules change.
 const LIGHT_KEY: (&str, i32) = ("gourd_light", 1);
@@ -59,6 +62,12 @@ enum Data {
     File(Arc<Nbt>),
     Text(Arc<str>),
 }
+/// Encoded and compressed data, which takes much longer than writing it.
+enum Ready {
+    /// A chunk and its entities, if those are known.
+    Chunk(Vec<u8>, Option<Option<Vec<u8>>>),
+    File(Vec<u8>),
+}
 struct Job {
     data: Data,
     /// Still in `Queue::order`; false while it is being written.
@@ -70,6 +79,8 @@ struct Queue {
     jobs: HashMap<Key, Job>,
     /// Could not be written; tried again with the next `flush`.
     failed: Vec<Key>,
+    /// Somebody waits for all of it.
+    flushing: bool,
     /// Nothing is being written and everything is committed.
     idle: bool,
     stop: bool,
@@ -170,8 +181,7 @@ impl Shared {
         let packed = lock(&r).read(pos)?;
         packed.map(|p| Nbt::read_file(&p.unpack()?)).transpose()
     }
-    fn write_chunk(&self, path: &Path, pos: ChunkPos, n: &Nbt) -> Result<()> {
-        let packed = Region::pack(&n.write_file())?;
+    fn write_chunk(&self, path: &Path, pos: ChunkPos, packed: Vec<u8>) -> Result<()> {
         let r = self.region(path, true)?.context("no region")?;
         lock(&r).write(pos, packed)
     }
@@ -202,29 +212,43 @@ impl Shared {
             }
         }
     }
-    fn write(&self, key: &Key, data: &Data) -> Result<()> {
-        match (key, data) {
-            (Key::Chunk(dim, pos), Data::Chunk(c)) => {
-                self.write_chunk(&self.region_path(*dim, "region", *pos), *pos, &write_chunk(c))?;
-                let path = self.region_path(*dim, "entities", *pos);
-                if c.entities_live {
-                    // the stored ones are the best we have
-                } else if !c.entities.is_empty() {
-                    let n = compound! {
-                        "DataVersion" => DATA_VERSION, "Position" => vec![pos.0, pos.1], "Entities" => c.entities.clone()
-                    };
-                    self.write_chunk(&path, *pos, &n)?;
-                } else if let Some(r) = self.region(&path, false)? {
-                    lock(&r).remove(*pos);
-                }
+    fn pack(data: &Data) -> Result<Ready> {
+        Ok(match data {
+            Data::Chunk(c) => {
+                let entities = || compound! { "DataVersion" => DATA_VERSION, "Position" => vec![c.pos.0, c.pos.1], "Entities" => c.entities.clone() };
+                let pack = |n: Nbt| Region::pack(&n.write_file());
+                // without knowing them, the stored ones are the best we have
+                let entities = (!c.entities_live).then(|| (!c.entities.is_empty()).then(|| pack(entities())).transpose()).transpose()?;
+                Ready::Chunk(pack(write_chunk(c))?, entities)
             }
-            (Key::File(name), Data::File(n)) => {
+            Data::File(n) => {
                 let mut gz = vec![];
                 GzEncoder::new(&n.write_file()[..], Compression::default()).read_to_end(&mut gz)?;
-                let path = self.dir.join(name);
-                replace_file(&path, &gz, Some(&path.with_file_name(old_name(name))))?;
+                Ready::File(gz)
             }
-            (Key::File(name), Data::Text(t)) => replace_file(&self.dir.join(name), t.as_bytes(), None)?,
+            Data::Text(t) => Ready::File(t.as_bytes().to_vec()),
+        })
+    }
+    fn write(&self, key: &Key, data: &Data, ready: Ready) -> Result<()> {
+        match (key, ready) {
+            (Key::Chunk(dim, pos), Ready::Chunk(chunk, entities)) => {
+                self.write_chunk(&self.region_path(*dim, "region", *pos), *pos, chunk)?;
+                let path = self.region_path(*dim, "entities", *pos);
+                match entities {
+                    Some(Some(e)) => self.write_chunk(&path, *pos, e)?,
+                    Some(None) => {
+                        if let Some(r) = self.region(&path, false)? {
+                            lock(&r).remove(*pos);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            (Key::File(name), Ready::File(bytes)) => {
+                let path = self.dir.join(name);
+                let old = path.with_file_name(old_name(name));
+                replace_file(&path, &bytes, matches!(data, Data::File(_)).then_some(&old))?;
+            }
             _ => bail!("mismatched job"),
         }
         Ok(())
@@ -238,7 +262,7 @@ impl Shared {
         let mut since_commit = 0;
         let mut q = lock(&self.queue);
         loop {
-            let Some(key) = q.order.pop_front() else {
+            if q.order.is_empty() {
                 if !q.idle {
                     drop(q);
                     if let Err(e) = self.commit() {
@@ -256,30 +280,49 @@ impl Shared {
                     q = self.changed.wait(q).unwrap_or_else(|e| e.into_inner());
                 }
                 continue;
+            }
+            // one after the other while people play, on all cores when somebody waits or it is more than one can manage
+            let threads = if q.flushing || q.order.len() > BACKLOG { std::thread::available_parallelism().map_or(1, |n| n.get()) } else { 1 };
+            let many = q.order.len().min(if threads > 1 { threads * 16 } else { 1 });
+            let keys: Vec<Key> = q.order.drain(..many).collect();
+            let take = |key: Key| {
+                let job = q.jobs.get_mut(&key)?;
+                job.waiting = false;
+                Some((key, job.data.clone()))
             };
-            let Some(job) = q.jobs.get_mut(&key) else { continue };
-            job.waiting = false;
-            let data = job.data.clone();
+            let jobs: Vec<(Key, Data)> = keys.into_iter().filter_map(take).collect();
             drop(q);
-            let mut result = self.write(&key, &data);
-            since_commit += 1;
-            if since_commit >= COMMIT_EVERY {
-                since_commit = 0;
-                result = result.and(self.commit());
+            let pack = |jobs: &[(Key, Data)]| jobs.iter().map(|(_, d)| Self::pack(d)).collect::<Vec<_>>();
+            let ready: Vec<Result<Ready>> = std::thread::scope(|s| {
+                let mut parts = jobs.chunks(jobs.len().div_ceil(threads).max(1));
+                let own = parts.next().unwrap_or_default();
+                let others: Vec<_> = parts.map(|p| s.spawn(move || pack(p))).collect();
+                let mut all = pack(own);
+                others.into_iter().for_each(|t| all.extend(t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))));
+                all
+            });
+            for ((key, data), ready) in jobs.into_iter().zip(ready) {
+                let mut result = ready.and_then(|r| self.write(&key, &data, r));
+                since_commit += 1;
+                if since_commit >= COMMIT_EVERY {
+                    since_commit = 0;
+                    result = result.and(self.commit());
+                }
+                let mut q = lock(&self.queue);
+                // a newer version may have arrived meanwhile
+                let current = q.jobs.get(&key).is_some_and(|j| !j.waiting);
+                match result {
+                    Err(e) => {
+                        tracing::error!("could not save {key:?}: {e:#}");
+                        if current {
+                            q.failed.push(key);
+                        }
+                    }
+                    Ok(()) if current => drop(q.jobs.remove(&key)),
+                    Ok(()) => {}
+                }
             }
             q = lock(&self.queue);
-            // a newer version may have arrived meanwhile
-            let current = q.jobs.get(&key).is_some_and(|j| !j.waiting);
-            match result {
-                Err(e) => {
-                    tracing::error!("could not save {key:?}: {e:#}");
-                    if current {
-                        q.failed.push(key);
-                    }
-                }
-                Ok(()) if current => drop(q.jobs.remove(&key)),
-                Ok(()) => {}
-            }
         }
     }
 }
@@ -367,10 +410,12 @@ impl Storage for Anvil {
                 q.idle = false;
             }
         }
+        q.flushing = true;
         self.shared.changed.notify_all();
         while !q.idle {
             q = self.shared.changed.wait(q).unwrap_or_else(|e| e.into_inner());
         }
+        q.flushing = false;
         ensure!(q.failed.is_empty(), "{} chunks or files could not be saved", q.failed.len());
         Ok(())
     }
@@ -575,24 +620,11 @@ fn read_cells(n: &Nbt, min_bits: u32, mut value: impl FnMut(&Nbt) -> u16) -> Res
     Ok(Cells::Dense(out))
 }
 fn write_cells(c: &Cells, min_bits: u32, value: impl Fn(u16) -> Nbt) -> Nbt {
-    let d = match c {
-        Cells::Uniform(v) => return compound! { "palette" => vec![value(*v)] },
-        Cells::Dense(d) => d,
-    };
-    const NONE: u16 = u16::MAX;
-    let mut index = vec![NONE; state_count()];
-    let mut palette = vec![];
-    let ids: Vec<u16> = d
-        .iter()
-        .map(|v| {
-            let slot = &mut index[*v as usize];
-            if *slot == NONE {
-                *slot = palette.len() as u16;
-                palette.push(value(*v));
-            }
-            *slot
-        })
-        .collect();
+    if let Cells::Uniform(v) = c {
+        return compound! { "palette" => vec![value(*v)] };
+    }
+    let mut ids = [0; 4096];
+    let palette: Vec<Nbt> = c.indexed(&mut ids).into_iter().map(value).collect();
     if palette.len() == 1 {
         return compound! { "palette" => palette };
     }

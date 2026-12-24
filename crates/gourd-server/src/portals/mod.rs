@@ -13,11 +13,11 @@ use crate::entity::{Body, EntityId, Vec3};
 use crate::player::GameMode;
 use crate::server::Server;
 use crate::world::World;
+use gourd_data::fast::{HashMap, HashSet};
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{State, block, entity, info};
 use gourd_protocol::Packet;
-use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, chunk::Cells};
-use std::collections::{HashMap, HashSet};
+use gourd_world::{BlockPos, Chunk, ChunkPos, Dim};
 use std::sync::{Arc, mpsc};
 
 /// How long the area around a used portal stays loaded.
@@ -93,7 +93,7 @@ pub struct Portals {
 impl Default for Portals {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { scanning: HashSet::new(), asking: HashSet::new(), resting: HashMap::new(), tx, rx }
+        Self { scanning: HashSet::default(), asking: HashSet::default(), resting: HashMap::default(), tx, rx }
     }
 }
 
@@ -104,8 +104,10 @@ pub fn is_nether_portal(s: State) -> bool {
 pub fn scan(c: &Chunk) -> Vec<BlockPos> {
     let mut out = vec![];
     for (i, s) in c.sections.iter().enumerate() {
-        let Cells::Dense(d) = &s.states else { continue };
-        for (j, _) in d.iter().enumerate().filter(|(_, s)| is_nether_portal(**s)) {
+        if !s.states.may_have(is_nether_portal) {
+            continue;
+        }
+        for (j, _) in s.states.iter().enumerate().filter(|(_, s)| is_nether_portal(*s)) {
             let (x, y, z) = (j as i32 & 15, j as i32 >> 8, j as i32 >> 4 & 15);
             out.push((c.pos.0 * 16 + x, c.dim.min_y() + i as i32 * 16 + y, c.pos.1 * 16 + z));
         }
@@ -150,8 +152,11 @@ impl Server {
 
 /// The portal a body touches, also between where it was and is.
 fn touched(w: &World, b: &Body) -> Option<(Portal, BlockPos)> {
-    let now = crate::physics::body_box(b);
     let from = b.portal.last.unwrap_or(b.pos);
+    if from == b.pos && crate::physics::is_plain(w, b) {
+        return None;
+    }
+    let now = crate::physics::body_box(b);
     let step: Vec3 = std::array::from_fn(|i| from[i] - b.pos[i]);
     let far = step.iter().fold(0.0f64, |m, c| m.max(c.abs()));
     let steps = if far < 10.0 { (far / 0.4) as i32 } else { 0 };
@@ -256,14 +261,16 @@ pub fn tick(s: &mut Server) {
     let mut again = vec![];
     let mut soon = vec![];
     for w in &mut s.worlds {
-        let mut entities = std::mem::take(&mut w.entities);
-        for (id, e) in entities.iter_mut().filter(|(_, e)| !e.removed && usable(&e.body)) {
-            due.extend(contact(w, &mut e.body, &s.portals.resting, 0).map(|p| (*id, p)));
-            if e.body.portal.cooldown < 0 {
-                again.push(*id);
-            }
+        let resting = &s.portals.resting;
+        let felt = w.ask(|w, id, e| {
+            let hit = usable(&e.body).then(|| contact(w, &mut e.body, resting, 0))?;
+            let rests = e.body.portal.cooldown < 0;
+            (hit.is_some() || rests).then_some((id, hit, rests))
+        });
+        for (id, hit, rests) in felt {
+            due.extend(hit.map(|p| (id, p)));
+            again.extend(rests.then_some(id));
         }
-        w.entities = entities;
     }
     let (slow, fast) = (s.rules.players_nether_portal_default_delay, s.rules.players_nether_portal_creative_delay);
     for (id, p) in &mut s.players {
@@ -406,7 +413,7 @@ fn spectator(s: &Server, id: EntityId) -> bool {
 /// Runs `f` in the background with the storage; the world folder must not stay open after the server stops.
 fn background(s: &Server, f: impl FnOnce(Arc<dyn gourd_world::Storage>, mpsc::Sender<Found>) + Send + 'static) {
     let (storage, tx) = (Arc::downgrade(&s.storage), s.portals.tx.clone());
-    rayon::spawn(move || {
+    crate::jobs::slow(move || {
         if let Some(storage) = storage.upgrade() {
             f(storage, tx);
         }

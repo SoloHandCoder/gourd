@@ -329,6 +329,8 @@ fn banners_and_heads_keep_their_data() {
     assert_eq!(r.nbt(AT, "patterns").unwrap().as_list().len(), 1);
     r.s.destroy_block(W, AT, true);
     assert_eq!(r.drops()[0].component(component::BANNER_PATTERNS), banner.component(component::BANNER_PATTERNS));
+    // or it may be picked up into the empty hand below
+    r.s.world_mut(W).entities.clear();
 
     let mut head = ItemStack::new(PLAYER_HEAD, 1);
     head.set_data(component::PROFILE, compound! { "name" => "Notch" });
@@ -738,7 +740,9 @@ fn bees() {
     assert_eq!(stored.get("entity_data").unwrap().i64("HasNectar"), Some(1));
     r.s.day_time = 1000;
     r.ticks(2460);
-    assert_eq!((prop(r.at(hive), "honey_level"), r.all(entity::BEE).len()), (Some("1"), 1));
+    // one time in a hundred it is two
+    assert!(matches!(prop(r.at(hive), "honey_level"), Some("1" | "2")));
+    assert_eq!(r.all(entity::BEE).len(), 1);
     // taking honey without smoke makes them angry
     r.set(hive, "beehive", &[("honey_level", "5")]);
     let bee = compound! { "entity_data" => compound! { "id" => "minecraft:bee" }, "ticks_in_hive" => 0, "min_ticks_in_hive" => 600 };

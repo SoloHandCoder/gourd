@@ -134,14 +134,14 @@ impl Perlin {
                 let fz = pz.floor();
                 let rz = (pz - fz) as f32;
                 let az = fade(rz);
-                let mut last = i32::MIN;
-                let mut c = Corners::default();
-                for (o, &(fy, ay, ry)) in rows.next().unwrap().iter_mut().zip(&ys) {
-                    if fy != last {
-                        c = self.corners(x0, x1, fy, fz as i32, rx, rz);
-                        last = fy;
+                let mut row = rows.next().unwrap();
+                for run in ys.chunk_by(|a, b| a.0 == b.0) {
+                    let c = self.corners(x0, x1, run[0].0, fz as i32, rx, rz);
+                    let (now, rest) = row.split_at_mut(run.len());
+                    for (o, &(_, ay, ry)) in now.iter_mut().zip(run) {
+                        *o += amp * Self::blend(&c, ax, ay, az, ry);
                     }
-                    *o += amp * Self::blend(&c, ax, ay, az, ry);
+                    row = rest;
                 }
             }
         }

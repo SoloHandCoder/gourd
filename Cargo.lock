@@ -695,6 +695,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "flate2",
  "gourd-data",
  "gourd-protocol",
  "gourd-server",
@@ -708,6 +709,7 @@ dependencies = [
 name = "gourd-data"
 version = "0.1.0"
 dependencies = [
+ "rustc-hash",
  "serde_json",
 ]
 
@@ -774,10 +776,12 @@ dependencies = [
  "rand_core 0.6.4",
  "rayon",
  "rsa",
+ "rustix",
  "serde",
  "serde_json",
  "sha1",
  "sha2",
+ "smallvec",
  "socket2",
  "tokio",
  "toml",
@@ -810,6 +814,7 @@ dependencies = [
  "gourd-protocol",
  "gourd-world",
  "md-5",
+ "rayon",
  "serde_json",
  "sha2",
  "tracing",
@@ -2024,6 +2029,7 @@ dependencies = [
  "once_cell",
  "postcard",
  "pulley-interpreter",
+ "rayon",
  "rustix",
  "serde",
  "serde_derive",

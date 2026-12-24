@@ -1,49 +1,72 @@
 //! What players, mobs, items and projectiles have in common, and showing them to clients.
+use crate::net::Conn;
 use crate::server::Server;
 use bytes::Bytes;
+use gourd_data::fast::{HashMap, HashSet};
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{Entity as EntityType, entity_type};
 use gourd_protocol::{ItemStack, Packet, Reader};
 use gourd_world::{BlockPos, ChunkPos, Dim};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use rayon::prelude::*;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicI32, Ordering};
 use uuid::Uuid;
 
 pub type EntityId = i32;
 pub type Vec3 = [f64; 3];
 
-/// Entity metadata: index -> (serializer, value). Use the `gourd_data::metadata` constants.
+/// Entity metadata: a serializer and value per index. Use the `gourd_data::metadata` constants.
 #[derive(Clone, Debug, Default)]
 pub struct Metadata {
-    values: BTreeMap<u8, (u8, Vec<u8>)>,
-    dirty: BTreeSet<u8>,
+    fields: Vec<Option<Field>>,
+    dirty: bool,
+}
+#[derive(Clone, Debug)]
+struct Field {
+    serializer: u8,
+    /// Nearly always short, and compared each tick.
+    value: smallvec::SmallVec<[u8; 16]>,
+    dirty: bool,
 }
 impl Metadata {
     /// `meta.set(metadata::ENTITY_DATA_POSE, |p| p.varint(5))`
     pub fn set(&mut self, (index, serializer): (u8, u8), value: impl FnOnce(Packet) -> Packet) {
-        let v = (serializer, value(Packet::raw()).buf);
-        if self.values.get(&index) != Some(&v) {
-            self.values.insert(index, v);
-            self.dirty.insert(index);
+        thread_local!(static SPARE: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(vec![]) });
+        // most values are set to what they are already, every tick for every mob: that shouldn't allocate
+        let mut p = Packet::raw();
+        p.buf = SPARE.take();
+        p.buf.clear();
+        let new = value(p).buf;
+        let i = index as usize;
+        if self.fields.len() <= i {
+            self.fields.resize(i + 1, None);
         }
+        if !self.fields[i].as_ref().is_some_and(|f| f.serializer == serializer && f.value[..] == new[..]) {
+            self.fields[i] = Some(Field { serializer, value: new[..].into(), dirty: true });
+            self.dirty = true;
+        }
+        SPARE.set(new);
     }
     pub fn get(&self, (index, _): (u8, u8)) -> Option<Reader<'_>> {
-        self.values.get(&index).map(|v| Reader::new(&v.1))
+        self.fields.get(index as usize)?.as_ref().map(|f| Reader::new(&f.value))
     }
     /// All fields that were ever set.
     pub fn fields(&self) -> impl Iterator<Item = (u8, u8)> {
-        self.values.iter().map(|(i, v)| (*i, v.0))
+        self.known().map(|(i, f)| (i, f.serializer))
+    }
+    fn known(&self) -> impl Iterator<Item = (u8, &Field)> {
+        self.fields.iter().enumerate().filter_map(|(i, f)| Some((i as u8, f.as_ref()?)))
     }
     /// Sets or clears one bit of a byte field such as the shared flags.
     pub fn set_bit(&mut self, field: (u8, u8), bit: u8, on: bool) {
         let old = self.get(field).and_then(|mut r| r.u8().ok()).unwrap_or(0);
         self.set(field, |p| p.u8(if on { old | 1 << bit } else { old & !(1 << bit) }));
     }
-    fn packet<'a>(&'a self, id: EntityId, keys: impl Iterator<Item = &'a u8>) -> Packet {
+    /// Everything, or just what changed.
+    fn packet(&self, id: EntityId, all: bool) -> Packet {
         let mut p = Packet::new(s2c::SET_ENTITY_DATA).varint(id);
-        for k in keys {
-            let (s, v) = &self.values[k];
-            p = p.u8(*k).varint(*s as i32).bytes(v);
+        for (i, f) in self.known().filter(|(_, f)| all || f.dirty) {
+            p = p.u8(i).varint(f.serializer as i32).bytes(&f.value);
         }
         p.u8(255)
     }
@@ -94,6 +117,8 @@ pub struct Body {
     pub vehicle: Option<EntityId>,
     pub passengers: Vec<EntityId>,
     pub portal: crate::portals::Contact,
+    /// The box in which there was nothing special and when, see [`crate::physics::look_around`].
+    pub plain: Option<(gourd_data::Aabb, u64)>,
     /// Players that currently see this entity.
     pub seen_by: HashSet<EntityId>,
     sent: Sent,
@@ -180,7 +205,8 @@ impl Body {
             vehicle: None,
             passengers: vec![],
             portal: Default::default(),
-            seen_by: HashSet::new(),
+            plain: None,
+            seen_by: HashSet::default(),
             sent: Sent { pos, ..Default::default() },
         }
     }
@@ -244,8 +270,8 @@ impl Body {
                 .varint(self.data)
                 .build(),
         ];
-        if !self.meta.values.is_empty() {
-            out.push(self.meta.packet(self.id, self.meta.values.keys()).build());
+        if !self.meta.fields.is_empty() {
+            out.push(self.meta.packet(self.id, true).build());
         }
         let own: Vec<u16> = self
             .attributes
@@ -290,7 +316,7 @@ impl Body {
     /// Has changes that can't wait for the update interval.
     fn urgent(&self) -> bool {
         self.push
-            || !self.meta.dirty.is_empty()
+            || self.meta.dirty
             || self.sent.passengers != self.passengers
             || self.sent.riding != self.vehicle.is_some()
             || self.sent.holder != self.leash.map_or(0, |l| l.holder)
@@ -362,9 +388,10 @@ impl Body {
             self.sent.vel = self.vel;
             out.push(motion(self.vel));
         }
-        if !self.meta.dirty.is_empty() {
-            own.push(self.meta.packet(id, self.meta.dirty.iter()).build());
-            self.meta.dirty.clear();
+        if self.meta.dirty {
+            own.push(self.meta.packet(id, false).build());
+            self.meta.dirty = false;
+            self.meta.fields.iter_mut().flatten().for_each(|f| f.dirty = false);
         }
         if self.equipment != self.sent.equipment || self.gear != self.sent.gear {
             let old = self.sent.equipment.iter().chain(&self.sent.gear);
@@ -374,6 +401,69 @@ impl Body {
             self.sent.gear = self.gear.clone();
         }
         (out, own)
+    }
+}
+
+/// A player who may see entities, reduced to what every entity has to look at.
+#[derive(Clone, Copy)]
+struct Viewer {
+    id: EntityId,
+    x: f64,
+    z: f64,
+    range: f64,
+}
+type Boarded = Vec<(EntityId, Conn)>;
+/// The viewers of a dimension by place: for every cell of 64 blocks those who may see something there.
+#[derive(Default)]
+struct Audience(HashMap<(i32, i32), Vec<Viewer>>);
+impl Audience {
+    fn cell(c: f64) -> i32 {
+        (c / 64.0).floor() as i32
+    }
+    fn add(&mut self, v: Viewer) {
+        let around = |c: f64| Self::cell(c - v.range)..=Self::cell(c + v.range);
+        around(v.x).flat_map(|x| around(v.z).map(move |z| (x, z))).for_each(|c| self.0.entry(c).or_default().push(v));
+    }
+    fn at(&self, p: Vec3) -> &[Viewer] {
+        self.0.get(&(Self::cell(p[0]), Self::cell(p[2]))).map_or(&[], |v| v)
+    }
+}
+
+impl Body {
+    /// Updates which of the players in its dimension see it and sends them what changed.
+    fn show(&mut self, viewers: &[Viewer], conns: &HashMap<EntityId, Conn>, quiet: bool, boarded: &mut Boarded) {
+        let range = self.ty().range as f64 * 16.0;
+        let ([x, _, z], id) = (self.pos, self.id);
+        let sees = |v: &&Viewer| {
+            let (dx, dz, r) = (v.x - x, v.z - z, range.min(v.range));
+            dx * dx + dz * dz <= r * r && v.id != id
+        };
+        let sees: Vec<EntityId> = viewers.iter().filter(sees).map(|v| v.id).collect();
+        if sees.len() != self.seen_by.len() || !sees.iter().all(|v| self.seen_by.contains(v)) {
+            self.seen_by.retain(|v| {
+                let stays = sees.contains(v);
+                if !stays && let Some(c) = conns.get(v) {
+                    c.send(Packet::new(s2c::REMOVE_ENTITIES).varint(1).varint(id));
+                }
+                stays
+            });
+        }
+        let (out, own) = if quiet && !self.urgent() { Default::default() } else { self.changes() };
+        if !out.is_empty() || !own.is_empty() {
+            for c in self.seen_by.iter().filter_map(|v| conns.get(v)) {
+                out.iter().chain(&own).for_each(|p| c.send_bytes(p.clone()));
+            }
+            if let Some(c) = conns.get(&id) {
+                own.iter().for_each(|p| c.send_bytes(p.clone()));
+            }
+        }
+        if sees.len() > self.seen_by.len() {
+            let packets = self.spawn_packets();
+            for c in sees.iter().filter(|v| self.seen_by.insert(**v)).filter_map(|v| conns.get(v)) {
+                packets.iter().for_each(|p| c.send_bytes(p.clone()));
+                boarded.extend(self.vehicle.map(|id| (id, c.clone())));
+            }
+        }
     }
 }
 
@@ -484,61 +574,37 @@ impl Server {
                 e.body.seen_by.iter().filter_map(|v| self.players.get(v)).for_each(|v| v.conn.send_bytes(p.clone()));
             }
         }
-        struct Viewer {
-            id: EntityId,
-            dim: Dim,
-            pos: Vec3,
-            range: f64,
-            conn: crate::net::Conn,
+        let conns: HashMap<EntityId, Conn> = self.players.iter().map(|(id, p)| (*id, p.conn.clone())).collect();
+        let mut viewers: [Audience; 3] = Default::default();
+        for p in self.players.values() {
+            let range = p.view_distance as f64 * 16.0;
+            viewers[p.body.dim as usize].add(Viewer { id: p.body.id, x: p.body.pos[0], z: p.body.pos[2], range });
         }
-        let viewers: Vec<Viewer> = self
-            .players
-            .values()
-            .map(|p| Viewer { id: p.body.id, dim: p.body.dim, pos: p.body.pos, range: p.view_distance as f64 * 16.0, conn: p.conn.clone() })
-            .collect();
-        let players = &mut self.players;
         // passengers that appeared for someone: their vehicle must be announced again
-        let mut boarded: Vec<(EntityId, crate::net::Conn)> = vec![];
-        let mut update = |b: &mut Body, hidden: bool, quiet: bool| {
-            let range = b.ty().range as f64 * 16.0;
-            for v in &viewers {
-                let (dx, dz) = (v.pos[0] - b.pos[0], v.pos[2] - b.pos[2]);
-                let r = range.min(v.range);
-                let sees = !hidden && v.id != b.id && v.dim == b.dim && dx * dx + dz * dz <= r * r;
-                if !sees && b.seen_by.remove(&v.id) {
-                    v.conn.send(Packet::new(s2c::REMOVE_ENTITIES).varint(1).varint(b.id));
-                }
-            }
-            b.seen_by.retain(|id| viewers.iter().any(|v| v.id == *id));
-            let (out, own) = if quiet && !b.urgent() { Default::default() } else { b.changes() };
-            for v in &viewers {
-                if b.seen_by.contains(&v.id) {
-                    out.iter().chain(&own).for_each(|p| v.conn.send_bytes(p.clone()));
-                } else if v.id == b.id {
-                    own.iter().for_each(|p| v.conn.send_bytes(p.clone()));
-                }
-            }
-            for v in &viewers {
-                let (dx, dz) = (v.pos[0] - b.pos[0], v.pos[2] - b.pos[2]);
-                let r = range.min(v.range);
-                let sees = !hidden && v.id != b.id && v.dim == b.dim && dx * dx + dz * dz <= r * r;
-                if sees && b.seen_by.insert(v.id) {
-                    b.spawn_packets().into_iter().for_each(|p| v.conn.send_bytes(p));
-                    boarded.extend(b.vehicle.map(|id| (id, v.conn.clone())));
-                }
-            }
-        };
-        for p in players.values_mut() {
+        let mut boarded: Boarded = vec![];
+        for p in self.players.values_mut() {
             // the body stays for the falling over animation
             let hidden = p.dead && p.vitals.death_time > 20 || p.credits;
-            update(&mut p.body, hidden, false);
+            let around = if hidden { &[] } else { viewers[p.body.dim as usize].at(p.body.pos) };
+            p.body.show(around, &conns, false, &mut boarded);
         }
         for w in &mut self.worlds {
-            for e in w.entities.values_mut() {
-                e.body.age += 1;
-                // mobs move every tick but clients only need a position every few
-                let quiet = matches!(e.kind, Kind::Mob(_)) && (e.body.age as i32 + e.body.id) % e.body.ty().interval.max(1) != 0;
-                update(&mut e.body, false, quiet);
+            let around = &viewers[w.dim as usize];
+            let run = |all: &mut [&mut Entity]| {
+                let mut boarded = vec![];
+                for e in all {
+                    e.body.age += 1;
+                    // mobs move every tick but clients only need a position every few
+                    let quiet = matches!(e.kind, Kind::Mob(_)) && (e.body.age as i32 + e.body.id) % e.body.ty().interval.max(1) != 0;
+                    e.body.show(around.at(e.body.pos), &conns, quiet, &mut boarded);
+                }
+                boarded
+            };
+            let mut all: Vec<&mut Entity> = w.entities.values_mut().collect();
+            if all.len() < 512 {
+                boarded.extend(run(&mut all));
+            } else {
+                boarded.extend(all.par_chunks_mut(256).flat_map_iter(run).collect::<Vec<_>>());
             }
         }
         for (vehicle, conn) in boarded {

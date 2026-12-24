@@ -39,10 +39,10 @@ mod tree;
 use data::WG;
 use decorate::{AROUND, Decorations};
 use density::{Scratch, Vol};
+use gourd_data::fast::HashMap;
 use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator, StructureArea};
 use region::Diff;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use structure::{Beard, Structures};
 use terrain::{Base, Terrain};
@@ -74,23 +74,29 @@ struct World {
 /// Remembers recent chunks. Threads that need the same one wait for each other instead of making it twice.
 struct Cache<T> {
     map: Mutex<HashMap<ChunkPos, (u64, Arc<OnceLock<Arc<T>>>)>>,
-    size: usize,
+    size: AtomicUsize,
+}
+/// Bases and diffs to remember, for a number of players. A finished chunk needs 25 bases and 9 diffs, nearly all of which
+/// the next row of chunks needs as well: with fewer, everything is made again for every row.
+fn sizes(players: usize) -> (usize, usize) {
+    (300 + 100 * players, 520 + 80 * players)
 }
 
 impl<T> Cache<T> {
     fn new(size: usize) -> Self {
-        Self { map: Mutex::default(), size }
+        Self { map: Mutex::default(), size: size.into() }
     }
     fn get(&self, pos: ChunkPos, make: impl FnOnce() -> T) -> Arc<T> {
         static CLOCK: AtomicU64 = AtomicU64::new(0);
         let now = CLOCK.fetch_add(1, Ordering::Relaxed);
         let slot = {
             let mut m = self.map.lock().unwrap_or_else(|e| e.into_inner());
-            if m.len() >= self.size && !m.contains_key(&pos) {
-                // drop the older half at once, so that this happens rarely
+            let size = self.size.load(Ordering::Relaxed);
+            if m.len() >= size && !m.contains_key(&pos) {
+                // drop a quarter at once, so that this happens rarely
                 let mut ages: Vec<u64> = m.values().map(|e| e.0).collect();
-                let middle = ages.len() / 4;
-                let limit = *ages.select_nth_unstable(middle).1;
+                let old = ages.len() - size / 4 * 3;
+                let limit = *ages.select_nth_unstable(old).1;
                 m.retain(|_, e| e.0 > limit);
             }
             let e = m.entry(pos).or_default();
@@ -161,8 +167,8 @@ impl NormalGenerator {
             terrain: Terrain::new(d, seed),
             decorations: OnceLock::new(),
             structures: OnceLock::new(),
-            bases: Cache::new(400),
-            diffs: Cache::new(600),
+            bases: Cache::new(sizes(1).0),
+            diffs: Cache::new(sizes(1).1),
         });
         Self { dims }
     }
@@ -182,6 +188,11 @@ impl NormalGenerator {
 }
 
 impl Generator for NormalGenerator {
+    fn expect(&self, dim: Dim, players: usize) {
+        let (w, (bases, diffs)) = (&self.dims[dim as usize], sizes(players.max(1)));
+        w.bases.size.store(bases, Ordering::Relaxed);
+        w.diffs.size.store(diffs, Ordering::Relaxed);
+    }
     fn find_biome(&self, dim: Dim, wanted: &[u16], from: BlockPos, radius: i32) -> Option<(u16, BlockPos)> {
         self.dims[dim as usize].terrain.find_biome(wanted, from, radius)
     }

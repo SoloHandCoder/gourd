@@ -7,10 +7,11 @@ use crate::region::{DOWN, SOUTH, STEP, add};
 use crate::rng::Rng;
 use crate::structure::{Context, Part, Piece, Plan, Site};
 use crate::template::{Bounds, Joint, Options, Pose, Process, Template, Turn, turn};
+use gourd_data::fast::HashMap;
 use gourd_world::BlockPos;
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -280,7 +281,7 @@ impl Jigsaw {
     fn assemble(&self, c: &Context, r: &mut Rng) -> Option<Vec<Laid>> {
         let (l, t, at) = (self, c.t, c.chunk);
         let origin = (at.0 * 16, l.height.get(r), at.1 * 16);
-        let mut names = HashMap::new();
+        let mut names = HashMap::default();
         let mut alias_random = Rng::legacy(t.seed).positional().at(origin.0, origin.1, origin.2);
         l.aliases.iter().for_each(|a| a.resolve(&mut alias_random, &mut names));
         let pool = |name: &str| self.pools.get(names.get(name).unwrap_or(&name));

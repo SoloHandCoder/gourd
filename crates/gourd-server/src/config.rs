@@ -90,6 +90,10 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Size from which packets are compressed.
+    pub fn compression(&self) -> Option<usize> {
+        usize::try_from(self.compression_threshold).ok()
+    }
     pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = path.as_ref();
         let dir = path.parent().unwrap_or(Path::new("")).to_owned();

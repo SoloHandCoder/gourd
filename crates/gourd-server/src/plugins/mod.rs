@@ -9,6 +9,7 @@
 //!
 //! - `mod.rs`: loading, unloading, calling, timers
 //! - `instance.rs`: the sandbox
+//! - `compiled.rs`: keeps their machine code for the next start
 //! - `bridge.rs`: server events to plugin events and back
 //! - `api.rs`: answers what plugins ask for about the game
 //! - `io.rs`: answers everything else, also for workers: `files.rs`, `sockets.rs`, `ciphers.rs`
@@ -22,6 +23,7 @@ mod api;
 mod bridge;
 mod ciphers;
 pub mod cli;
+mod compiled;
 pub(crate) mod connections;
 mod files;
 mod instance;
@@ -501,7 +503,7 @@ pub fn load(s: &mut Server, path: &Path) -> Result<String> {
 }
 /// Same for a plugin in memory; `path` only identifies it.
 pub fn load_bytes(s: &mut Server, path: &Path, wasm: &[u8]) -> Result<String> {
-    let module = instance::compile(wasm)?;
+    let module = instance::compile(wasm, s.config.persistent())?;
     let mut instance = Box::new(Instance::new(&module, instance::MEMORY_LIMIT)?);
     let info: PluginInfo = decode(&call_instance(s, &mut instance, &encode(&Call::Info))?).map_err(|e| anyhow!(e))?;
     let name = info.name.clone();

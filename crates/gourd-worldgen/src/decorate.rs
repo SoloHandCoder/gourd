@@ -7,10 +7,11 @@ use crate::placement::{Loader, Placed};
 use crate::region::{Diff, Region, UP, above, below};
 use crate::rng::Rng;
 use crate::terrain::{Base, Terrain, motion_blocking};
+use gourd_data::fast::HashMap;
 use gourd_data::{BIOMES, State, block_in_tag, block_of, flag, info, prop, state, strip_ns, with};
 use gourd_world::chunk::Cells;
 use gourd_world::{BlockPos, Chunk, Section};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// All features of a dimension.
@@ -42,7 +43,7 @@ fn feature_names(biome: u16) -> Vec<Vec<&'static str>> {
 /// Orders features so that every biome's own order is kept. A node is (step, number of first appearance).
 fn sort(biomes: &[Vec<Vec<&'static str>>]) -> Vec<Vec<&'static str>> {
     type Node = (usize, usize);
-    let mut numbers: HashMap<&str, usize> = HashMap::new();
+    let mut numbers: HashMap<&str, usize> = HashMap::default();
     let mut names = vec![];
     let mut next: BTreeMap<Node, BTreeSet<Node>> = BTreeMap::new();
     for steps in biomes {

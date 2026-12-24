@@ -5,8 +5,8 @@
 use crate::data::WG;
 use crate::noise::{Blended, Simplex, Stack};
 use crate::rng::{Positional, Rng};
+use gourd_data::fast::HashMap;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -182,13 +182,40 @@ pub struct Graph {
     legacy: bool,
 }
 
+const NOWHERE: ([i32; 3], f32) = ([i32::MIN; 3], 0.0);
 type Memo = Vec<(Vol, Rc<Vec<f32>>)>;
 
 /// Remembers results while one chunk is generated.
 #[derive(Default)]
 pub struct Scratch {
     volumes: HashMap<Id, Memo>,
-    points: HashMap<Id, ([i32; 3], f32)>,
+    /// The last single point of every function.
+    points: Vec<([i32; 3], f32)>,
+    /// Where single points are being asked for.
+    bounds: Option<Vol>,
+    corners: Vec<Option<Corners>>,
+}
+
+/// The corners of cells that single points are interpolated between. Those not needed yet are NaN.
+struct Corners {
+    /// The first corner, in cells.
+    min: [i32; 3],
+    size: [i32; 3],
+    values: Vec<f32>,
+}
+impl Corners {
+    /// Index of the lowest corner of a cell, if the grid has all of them.
+    fn find(&self, c: [i32; 3]) -> Option<usize> {
+        let o: [i32; 3] = std::array::from_fn(|a| c[a] - self.min[a]);
+        (0..3).all(|a| o[a] >= 0 && o[a] + 1 < self.size[a]).then(|| ((o[0] * self.size[2] + o[2]) * self.size[1] + o[1]) as usize)
+    }
+}
+/// The entry of a function in a list that grows as needed.
+fn slot<T: Clone>(list: &mut Vec<T>, id: Id, empty: T) -> &mut T {
+    if list.len() <= id as usize {
+        list.resize(id as usize + 1, empty);
+    }
+    &mut list[id as usize]
 }
 
 fn num(j: &Value) -> f32 {
@@ -198,7 +225,7 @@ fn num(j: &Value) -> f32 {
 impl Graph {
     pub fn new(seed: i64, legacy: bool) -> Self {
         let random = if legacy { Rng::legacy(seed) } else { Rng::xoro(seed) }.positional();
-        Self { nodes: vec![], ids: HashMap::new(), noises: HashMap::new(), random, seed, legacy }
+        Self { nodes: vec![], ids: HashMap::default(), noises: HashMap::default(), random, seed, legacy }
     }
     pub fn noise(&mut self, name: &str) -> Arc<Stack> {
         if let Some(n) = self.noises.get(name) {
@@ -559,6 +586,7 @@ impl Graph {
             }
             // sampling single points costs about twice as much as a volume
             if n * 3 < pick.len() && self.axes(id) & Y != 0 {
+                let outer = s.bounds.replace(*v);
                 let mut i = 0;
                 for x in 0..v.size[0] {
                     for z in 0..v.size[2] {
@@ -570,6 +598,7 @@ impl Graph {
                         }
                     }
                 }
+                s.bounds = outer;
             } else {
                 let r = self.sample(id, v, s);
                 for ((o, p), r) in out.iter_mut().zip(pick).zip(r.iter()) {
@@ -648,6 +677,51 @@ impl Graph {
         out
     }
 
+    /// `upscale` for a single point. Others close by need the same corners.
+    fn between(&self, input: Id, cell: [i32; 3], p: [i32; 3], s: &mut Scratch) -> f32 {
+        let t: [i32; 3] = std::array::from_fn(|a| p[a].rem_euclid(cell[a]));
+        let low: [i32; 3] = std::array::from_fn(|a| p[a].div_euclid(cell[a]));
+        while s.corners.len() <= input as usize {
+            s.corners.push(None);
+        }
+        let known = |s: &Scratch| s.corners[input as usize].as_ref().and_then(|c| c.find(low));
+        let mut first = known(s);
+        if first.is_none()
+            && let Some(v) = &s.bounds
+        {
+            let min: [i32; 3] = std::array::from_fn(|a| v.min[a].div_euclid(cell[a]));
+            let size: [i32; 3] = std::array::from_fn(|a| (v.min[a] + (v.size[a] as i32 - 1) * v.step[a]).div_euclid(cell[a]) - min[a] + 2);
+            s.corners[input as usize] = Some(Corners { min, size, values: vec![f32::NAN; size.iter().product::<i32>() as usize] });
+            first = known(s);
+        }
+        // bits: x, y, z
+        let mut corner = |i: usize| {
+            let up: [i32; 3] = std::array::from_fn(|a| (i >> a & 1 == 1 && t[a] != 0) as i32);
+            let place = first.map(|first| {
+                let c = s.corners[input as usize].as_ref().unwrap();
+                first + ((up[0] * c.size[2] + up[2]) * c.size[1] + up[1]) as usize
+            });
+            if let Some(v) = place.map(|i| s.corners[input as usize].as_ref().unwrap().values[i])
+                && !v.is_nan()
+            {
+                return v;
+            }
+            let v = self.at(input, std::array::from_fn(|a| (low[a] + up[a]) * cell[a]), s);
+            if let (Some(i), Some(c)) = (place, &mut s.corners[input as usize]) {
+                c.values[i] = v;
+            }
+            v
+        };
+        let mix = |a: f32, b: f32, t: f32| a * (1.0 - t) + b * t;
+        let (tx, tz) = (t[0] as f32 / cell[0] as f32, t[2] as f32 / cell[2] as f32);
+        let mut level = |y: usize| {
+            let (near, far) = (mix(corner(y), corner(y | 1), tx), mix(corner(y | 4), corner(y | 5), tx));
+            mix(near, far, tz)
+        };
+        let (y0, y1) = (level(0), level(2));
+        y0 + (y1 - y0) * (1.0 / cell[1] as f32) * t[1] as f32
+    }
+
     fn top_surface(&self, density: Id, upper: f32, lower: i32, cell: i32, p: [i32; 3], s: &mut Scratch) -> f32 {
         let mut y = (upper / cell as f32).floor() as i32 * cell;
         while y > lower {
@@ -668,14 +742,13 @@ impl Graph {
         if e.axes & Y == 0 {
             p[1] = 0;
         }
-        if let Some((q, v)) = s.points.get(&id)
-            && *q == p
-        {
-            return *v;
+        let (q, v) = *slot(&mut s.points, id, NOWHERE);
+        if q == p {
+            return v;
         }
         let found = s.volumes.get(&id).and_then(|m| m.iter().find_map(|(v, r)| v.find(p).map(|i| r[i])));
         let r = found.unwrap_or_else(|| self.eval_at(&e.node, p, s));
-        s.points.insert(id, (p, r));
+        s.points[id as usize] = (p, r);
         r
     }
     fn eval_at(&self, node: &Node, p: [i32; 3], s: &mut Scratch) -> f32 {
@@ -729,7 +802,7 @@ impl Graph {
                 let u = self.at(*upper, p, s);
                 self.top_surface(*density, u, *lower, *cell, p, s)
             }
-            Node::Upscale { input, cell } => self.upscale(*input, *cell, &Vol::blocks([1; 3], p), s)[0],
+            Node::Upscale { input, cell } => self.between(*input, *cell, p, s),
             Node::Slice { axis, at, input } => {
                 let mut p = p;
                 p[*axis] = *at;

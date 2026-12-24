@@ -4,9 +4,9 @@ use crate::entity::EntityId;
 use crate::net::{ConnId, NetEvent, NetShared};
 use crate::player::{GameMode, Player};
 use crate::world::World;
+use gourd_data::fast::HashMap;
 use gourd_protocol::{Packet, Text};
 use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator, Storage};
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -61,6 +61,7 @@ pub struct Server {
     pub autosave: bool,
     pub bosses: crate::bosses::Bosses,
     pub timing: Timing,
+    pub(crate) profile: crate::profile::Profile,
     /// Drawn maps, see `maps.rs`.
     pub maps: crate::maps::Maps,
     pub plugins: crate::plugins::Plugins,
@@ -69,6 +70,8 @@ pub struct Server {
     pub net: Arc<NetShared>,
     /// Set to stop after the current tick. Shared with signal handlers and tests.
     pub stop: Arc<AtomicBool>,
+    /// Chunks that are still waiting to be loaded are no longer needed.
+    pub(crate) closing: Arc<AtomicBool>,
     pub addr: std::net::SocketAddr,
     pub(crate) chunk_tx: mpsc::Sender<Chunk>,
     pub(crate) chunk_rx: mpsc::Receiver<Chunk>,
@@ -120,6 +123,17 @@ impl Timing {
     }
 }
 
+/// Makes tables that would otherwise hold up the tick in which the first player joins.
+fn warm() {
+    use std::sync::LazyLock as L;
+    L::force(&crate::net::REGISTRY_PACKETS);
+    L::force(&crate::progress::TREE);
+    L::force(&crate::crafting::JOIN_PACKET);
+    L::force(&crate::crafting::SHOWN_AS);
+    L::force(&crate::mobs::table::DEFS);
+    L::force(&crate::physics::SPECIAL);
+}
+
 impl Server {
     /// Binds the port and prepares the world.
     pub fn start(mut config: Config) -> anyhow::Result<Server> {
@@ -151,8 +165,8 @@ impl Server {
         });
         let mut server = Server {
             worlds: Dim::ALL.map(World::new),
-            players: HashMap::new(),
-            conns: HashMap::new(),
+            players: HashMap::default(),
+            conns: HashMap::default(),
             tick: 0,
             game_time: level.game_time,
             day_time: level.day_time,
@@ -182,12 +196,14 @@ impl Server {
             autosave: true,
             maps: Default::default(),
             timing: Timing::default(),
+            profile: crate::profile::Profile::from_env(),
             plugins: Default::default(),
             sequences: Default::default(),
             bosses: Default::default(),
             portals: Default::default(),
             net: net.clone(),
             stop,
+            closing: Default::default(),
             addr,
             chunk_tx,
             chunk_rx,
@@ -210,6 +226,7 @@ impl Server {
             server._runtime.spawn(crate::rcon::listen(listener, net.clone()));
         }
         server._runtime.spawn(crate::net::listen(listener, net));
+        std::thread::spawn(warm);
         tracing::info!("Gourd for Minecraft {} listening on {addr}", gourd_data::VERSION);
         Ok(server)
     }
@@ -244,6 +261,7 @@ impl Server {
     }
 
     pub fn tick(&mut self) {
+        self.profile.begin();
         while let Ok(e) = self.net_rx.try_recv() {
             match e {
                 NetEvent::Join { conn, profile, info } => self.join(conn, profile, info),
@@ -280,35 +298,61 @@ impl Server {
         while let Ok(line) = self.console.try_recv() {
             crate::commands::run(self, crate::commands::Source::Console, line.trim().trim_start_matches('/'));
         }
+        self.profile.mark("packets");
         self.tick += 1;
         crate::commands::functions::tick(self);
+        self.profile.mark("functions");
         if self.ticking.begin() {
             self.game_time += 1;
             self.tick_time();
             crate::weather::tick(self);
+            self.profile.mark("weather");
             crate::blocks::tick(self);
+            self.profile.mark("blocks");
             crate::fluids::tick(self);
+            self.profile.mark("fluids");
             crate::redstone::tick(self);
+            self.profile.mark("redstone");
             crate::command_block::tick(self);
+            self.profile.mark("command_block");
             crate::items::tick(self);
+            self.profile.mark("items");
             crate::mobs::tick(self);
+            self.profile.mark("mobs");
             crate::bosses::tick(self);
+            self.profile.mark("bosses");
             crate::combat::tick(self);
+            self.profile.mark("combat");
             crate::border::tick(self);
+            self.profile.mark("border");
         }
         crate::viewer::tick(self);
+        self.profile.mark("viewer");
         crate::survival::tick(self);
+        self.profile.mark("survival");
         crate::devices::tick(self);
+        self.profile.mark("devices");
         crate::containers::tick(self);
+        self.profile.mark("containers");
         crate::portals::tick(self);
+        self.profile.mark("portals");
         crate::plugins::tick(self);
+        self.profile.mark("plugins");
         crate::bossbar::tick(self);
+        self.profile.mark("bossbar");
         crate::scoreboard::tick(self);
+        self.profile.mark("scoreboard");
         crate::progress::tick(self);
+        self.profile.mark("progress");
         crate::maps::tick(self);
+        self.profile.mark("maps");
         self.tick_players();
+        self.profile.mark("tick_players");
         self.tick_chunks();
+        self.profile.mark("tick_chunks");
         self.track_entities();
+        self.profile.mark("track_entities");
+        self.profile.end(self.tick, &self.worlds);
     }
 
     fn shutdown(&mut self) {
@@ -324,10 +368,10 @@ impl Server {
         // let the network threads flush
         std::thread::sleep(Duration::from_millis(200));
         // chunk loaders hold on to the world folder
-        while self.worlds.iter().any(|w| !w.pending.is_empty())
-            && let Ok(c) = self.chunk_rx.recv_timeout(Duration::from_secs(10))
-        {
-            self.world_mut(c.dim).pending.remove(&c.pos);
+        self.closing.store(true, Ordering::Relaxed);
+        let start = Instant::now();
+        while Arc::strong_count(&self.closing) > 1 && start.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 

@@ -4,9 +4,10 @@ use super::{queue, quiet, shapes};
 use crate::blocks::{FACE_NAMES, offset};
 use crate::server::Server;
 use crate::world::World;
+use gourd_data::fast::{HashMap, HashSet};
 use gourd_data::{State, block, flag, info, prop, state, with};
 use gourd_world::{BlockPos, Dim};
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::BinaryHeap;
 
 const SIDES: [usize; 4] = [2, 3, 4, 5];
 
@@ -42,7 +43,7 @@ fn receivers(w: &World, p: BlockPos) -> impl Iterator<Item = BlockPos> + '_ {
 /// New powers of the wires that change when the wire at `start` is re-evaluated, in spreading order.
 /// Works like light: wires that may have lived off a lost source go dark first, then what is left spreads again.
 fn spread(w: &World, start: BlockPos) -> Vec<(BlockPos, u8)> {
-    let mut new: HashMap<BlockPos, u8> = HashMap::new();
+    let mut new: HashMap<BlockPos, u8> = HashMap::default();
     let mut order = vec![];
     let old = |p: BlockPos| facts(w.get(p)).power;
     let target = |new: &HashMap<BlockPos, u8>, p: BlockPos| {
@@ -95,7 +96,7 @@ pub fn update(s: &mut Server, dim: Dim, start: BlockPos) {
         shapes(s, dim, p, old, new);
     }
     let w = s.world(dim);
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut around = vec![];
     for (p, _) in changed {
         for a in std::iter::once(p).chain((0..6).map(|d| offset(p, d))) {

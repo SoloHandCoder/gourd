@@ -17,13 +17,14 @@ mod tests;
 pub mod trees;
 pub mod usage;
 
+use crate::near::{Nearby, pieces};
 use crate::server::Server;
 use crate::world::World;
 use family::{Family, family, tagged};
 use gourd_data::{State, block, flag, info, prop_int, prop_on, sound, state};
-use gourd_world::{BlockPos, ChunkPos, Dim, chunk::Cells};
+use gourd_world::{BlockPos, ChunkPos, Dim};
 use shape::*;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 /// Offsets of the six faces: down up north south west east.
 pub const FACES: [BlockPos; 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
@@ -50,20 +51,27 @@ pub fn roll(n: i32) -> i32 {
     rand::random_range(0..n.max(1))
 }
 
+/// Most sections a dimension has.
+const SECTIONS: usize = 24;
+
 /// Book-keeping of a world's block updates.
 #[derive(Default)]
 pub struct Updates {
     /// Blocks to tell about a neighbour: (block, face of it that changed).
     queue: VecDeque<(BlockPos, usize)>,
     running: bool,
-    /// Randomly ticking blocks per section of the chunks near players, with the tick they were last used.
-    random: HashMap<ChunkPos, (u64, Vec<u16>)>,
+    /// Randomly ticking blocks per section of the chunks near players.
+    random: Nearby<[u16; SECTIONS]>,
 }
 impl Updates {
+    /// The blocks of a chunk are not the ones that were counted.
+    pub fn forget(&mut self, c: ChunkPos) {
+        self.random.forget(c);
+    }
     pub fn count_random(&mut self, p: BlockPos, dim: Dim, old: State, new: State) {
         let (a, b) = (info(old).is(flag::RANDOM_TICKS), info(new).is(flag::RANDOM_TICKS));
         if a != b
-            && let Some((_, counts)) = self.random.get_mut(&(p.0 >> 4, p.2 >> 4))
+            && let Some(counts) = self.random.known.get_mut(&(p.0 >> 4, p.2 >> 4))
             && let Some(n) = counts.get_mut(((p.1 - dim.min_y()) >> 4) as usize)
         {
             *n = if b { *n + 1 } else { n.saturating_sub(1) };
@@ -246,7 +254,7 @@ fn appeared(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
 /// A sponge takes up to 64 blocks of water within 6 steps.
 fn soak(s: &mut Server, dim: Dim, p: BlockPos) {
     let mut queue = VecDeque::from([(p, 0)]);
-    let mut seen = std::collections::HashSet::from([p]);
+    let mut seen: gourd_data::fast::HashSet<BlockPos> = [p].into_iter().collect();
     let mut taken = 0;
     while let Some((q, depth)) = queue.pop_front() {
         for f in 0..6 {
@@ -368,64 +376,54 @@ pub fn melt(s: &mut Server, dim: Dim, p: BlockPos) {
 /// Picks random blocks in the chunks around players and lets them grow, spread, melt...
 fn random_ticks(s: &mut Server, dim: Dim) {
     let range = s.config.simulation_distance;
-    let mut near: Vec<ChunkPos> = vec![];
-    for p in s.players.values().filter(|p| p.body.dim == dim) {
-        let (cx, cz) = p.body.chunk();
-        near.extend((-range..=range).flat_map(|x| (-range..=range).map(move |z| (cx + x, cz + z))));
-    }
-    if near.is_empty() {
-        return;
-    }
-    near.sort_unstable();
-    near.dedup();
-    tick_chunks(s, dim, &near);
+    let centers: Vec<ChunkPos> = s.players.values().filter(|p| p.body.dim == dim).map(|p| p.body.chunk()).collect();
+    tick_chunks(s, dim, centers, range);
 }
-fn tick_chunks(s: &mut Server, dim: Dim, near: &[ChunkPos]) {
+fn tick_chunks(s: &mut Server, dim: Dim, centers: Vec<ChunkPos>, range: i32) {
     let speed = s.rules.random_tick_speed.clamp(0, 4096);
-    let now = s.game_time;
-    let World { chunks, updates, .. } = s.world_mut(dim);
-    let mut picked = vec![];
-    let mut seed: u64 = rand::random::<u64>() | 1;
-    for &c in near {
-        let Some(chunk) = chunks.get(&c) else { continue };
-        let (used, counts) = updates.random.entry(c).or_insert_with(|| (now, count_random_blocks(chunk)));
-        *used = now;
-        for (i, n) in counts.iter().enumerate() {
-            if *n == 0 {
-                continue;
-            }
-            let section = &chunk.sections[i].states;
-            for _ in 0..speed {
-                // xorshift: much faster than a cryptographic generator
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                let at = (seed >> 40) as usize & 4095;
-                let st = section.get(at);
-                if info(st).is(flag::RANDOM_TICKS) {
+    let check = s.game_time.is_multiple_of(100);
+    let World { chunks, updates: Updates { random, .. }, .. } = s.world_mut(dim);
+    let new = random.update(centers.into_iter(), range, check, chunks, count_random_blocks);
+    random.known.extend(new);
+    let mut all: Vec<_> = random.known.iter().collect();
+    let picked = pieces(&mut all, 1024, |all| {
+        let mut picked = vec![];
+        let mut seed: u64 = rand::random::<u64>() | 1;
+        // xorshift: much faster than a cryptographic generator
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as usize & 4095
+        };
+        for (c, counts) in all {
+            for (i, n) in counts.iter().enumerate().filter(|(_, n)| **n > 0) {
+                for _ in 0..speed {
+                    // whether a random block is one that ticks is known without looking; most sections stay untouched
+                    if next() >= *n as usize {
+                        continue;
+                    }
+                    let Some(section) = chunks.get(c).and_then(|c| c.sections.get(i)) else { break };
+                    let found = (0..1 << 16).map(|_| next()).map(|at| (at, section.states.get(at))).find(|(_, st)| info(*st).is(flag::RANDOM_TICKS));
+                    let Some((at, st)) = found else { break };
                     let (x, y, z) = ((at & 15) as i32, (at >> 8) as i32, (at >> 4 & 15) as i32);
                     picked.push(((c.0 * 16 + x, dim.min_y() + i as i32 * 16 + y, c.1 * 16 + z), st));
                 }
             }
         }
-    }
-    updates.random.retain(|_, (used, _)| *used == now);
+        picked
+    });
     for (p, st) in picked {
         if s.block(dim, p) == st {
             random_tick(s, dim, p, st);
         }
     }
 }
-fn count_random_blocks(c: &gourd_world::Chunk) -> Vec<u16> {
-    c.sections
-        .iter()
-        .map(|s| match &s.states {
-            Cells::Uniform(v) => info(*v).is(flag::RANDOM_TICKS) as u16 * 4096,
-            Cells::Dense(d) => d.iter().filter(|v| info(**v).is(flag::RANDOM_TICKS)).count() as u16,
-        })
-        .collect()
+fn count_random_blocks(c: &gourd_world::Chunk) -> [u16; SECTIONS] {
+    let ticks = |v| info(v).is(flag::RANDOM_TICKS);
+    let count = |c: &gourd_world::chunk::Cells| if c.may_have(ticks) { c.columns(ticks).iter().map(|n| *n as u16).sum() } else { 0 };
+    std::array::from_fn(|i| c.sections.get(i).map_or(0, |s| count(&s.states)))
 }
-
 fn random_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if gourd_data::oxidized(info(st).block).is_some() {
         return oxidize(s, dim, p, st);

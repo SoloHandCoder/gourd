@@ -138,7 +138,7 @@ pub fn tag_table(tag: &str) -> Box<[bool]> {
 /// Can `plant` stand on `below`, as far as the kind of block goes?
 pub fn supports(plant: State, below: State) -> bool {
     static TABLE: LazyLock<Vec<&'static [bool]>> = LazyLock::new(|| {
-        let mut sets = std::collections::HashMap::<String, &'static [bool]>::new();
+        let mut sets = gourd_data::fast::HashMap::<String, &'static [bool]>::default();
         let tag = |b: &gourd_data::Block| match b.class {
             "AzaleaBlock" => "supports_azalea".into(),
             "BambooSaplingBlock" | "BambooStalkBlock" => "supports_bamboo".into(),

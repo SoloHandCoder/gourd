@@ -4,10 +4,18 @@ use anyhow::Result;
 use gourd_data::component;
 
 /// Changes to an item's default components. Values are kept in wire form, keyed by `gourd_data::component` ids.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Components {
     pub added: Vec<(u16, Vec<u8>)>,
     pub removed: Vec<u16>,
+}
+impl PartialEq for Components {
+    #[inline]
+    fn eq(&self, o: &Self) -> bool {
+        // every slot of every inventory and mob is compared each tick and hardly any item has components
+        let none = |c: &Self| c.added.is_empty() && c.removed.is_empty();
+        if none(self) { none(o) } else { self.added == o.added && self.removed == o.removed }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
