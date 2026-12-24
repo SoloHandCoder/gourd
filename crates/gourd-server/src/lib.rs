@@ -53,6 +53,7 @@ pub mod scoreboard;
 pub mod sequences;
 pub mod server;
 pub mod sleep;
+pub mod spear;
 pub mod stats;
 pub mod survival;
 pub mod tickrate;

@@ -161,16 +161,6 @@ pub fn burden(s: &mut Server, target: EntityId, weapon: &ItemStack) {
         crate::survival::add_effect(s, target, effect::SLOWNESS, 3, rand::random_range(30..=20 + bane * 10));
     }
 }
-/// Thrust with a spear: hits whatever is in line.
-pub fn stab(s: &mut Server, attacker: EntityId) {
-    let Some(p) = s.players.get(&attacker).filter(|p| component(p.inventory.held(), "piercing_weapon").is_object()) else { return };
-    let (dim, eye, look) = (p.body.dim, p.body.eye(), p.body.look().map(|c| c * 4.5));
-    let wall = raycast_solid(s.world(dim), eye, look).map_or(f64::INFINITY, |(_, _, at)| distance(at, eye) / 4.5);
-    if let Some((_, target)) = crate::projectile::first_hit(s, dim, eye, look, |e| e == attacker).filter(|h| h.0 < wall) {
-        player_attack(s, attacker, target);
-        crate::progress::trigger(s, attacker, "spear_mobs", crate::progress::Facts { number: 1, ..Default::default() });
-    }
-}
 /// Bonus of a falling mace.
 fn smash_damage(fallen: f32) -> f32 {
     match fallen {

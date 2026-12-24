@@ -158,6 +158,10 @@ pub fn move_vehicle(s: &mut Server, player: EntityId, pos: Vec3, yaw: f32, pitch
         return p.send(b.pos.into_iter().fold(k, Packet::f64).f32(b.yaw).f32(b.pitch));
     }
     let living = crate::survival::is_living(s, id);
+    let from = s.body(id).map_or(pos, |b| b.pos);
+    if let Some(p) = s.players.get_mut(&player) {
+        p.vitals.last_step = std::array::from_fn(|i| pos[i] - from[i]);
+    }
     let Some(b) = s.body_mut(id) else { return };
     // velocity would be sent back to the rider's client, which adds it to its own
     b.vel = [0.0; 3];

@@ -3,6 +3,7 @@ use super::acts::{convert, cry, event, spawn_child};
 use super::table::def;
 use super::{looks, mount, spawn_with, spawning, trade, vehicle};
 use crate::blocks::offset;
+use crate::components::ItemExt;
 use crate::entity::{Body, EntityId, Kind, Vec3};
 use crate::player::GameMode;
 use crate::progress::Facts;
@@ -94,8 +95,17 @@ pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32) -
     if entity.mob().is_none_or(|m| !m.alive()) {
         return false;
     }
+    if use_egg_on(s, target, &c) || name(s, target, &c) {
+        return true;
+    }
+    if let Some(taken) = super::gifts::offer(s, target, player, hand, &c.held) {
+        if taken {
+            c.consume(s, None);
+        }
+        return true;
+    }
     // each of these returns true if it did something
-    if use_egg_on(s, target, &c) || name(s, target, &c) || tool(s, target, &c) || pet(s, target, &c) || feed(s, target, &c) || gear(s, target, &c) {
+    if tool(s, target, &c) || pet(s, target, &c) || feed(s, target, &c) || gear(s, target, &c) {
         return true;
     }
     let Some(entity) = s.entity_mut(target).filter(|_| hand == 0) else { return false };
@@ -147,7 +157,7 @@ pub(super) fn text(n: &Nbt) -> Text {
 
 /// Shears, buckets, dyes, flint and steel...
 fn tool(s: &mut Server, target: EntityId, c: &Click) -> bool {
-    if c.held.id == item::SHEARS && shear(s, target) {
+    if c.held.id == item::SHEARS && (shear(s, target) || super::gifts::undress(s, target, c.player)) {
         c.wear(s);
         return true;
     }
@@ -155,6 +165,7 @@ fn tool(s: &mut Server, target: EntityId, c: &Click) -> bool {
     let (kind, dim, pos) = (entity.body.kind, entity.body.dim, entity.body.pos);
     let caught = id_of("item", &format!("{}_bucket", entity.body.ty().name));
     let weak = crate::effects::has(&entity.body, effect::WEAKNESS);
+    let worn_armor = entity.body.gear[0].damage() > 0;
     let Some(m) = entity.mob_mut() else { return false };
     let baby = m.baby();
     match (c.held.id, kind) {
@@ -184,6 +195,18 @@ fn tool(s: &mut Server, target: EntityId, c: &Click) -> bool {
             crate::effects::clear(s, target, Some(effect::WEAKNESS));
             survival::add_effect(s, target, effect::STRENGTH, (s.difficulty() - 1).clamp(0, 2), ticks);
             event(s, target, 16);
+            c.consume(s, None);
+        }
+        (item::BRUSH, e::ARMADILLO) if !baby => {
+            let scutes = crate::loot::roll("brush/armadillo", crate::loot::Context { tool: Some(&c.held), entity: Some(kind), ..Default::default() });
+            scutes.into_iter().for_each(|i| _ = s.drop_item(dim, [pos[0], pos[1] + 0.3, pos[2]], [0.0, 0.1, 0.0], i, 10));
+            cry(s, target, sound::ENTITY_ARMADILLO_BRUSH, 1.0);
+            s.wear_equipment(c.player, c.hand as usize & 1, 16);
+        }
+        (item::ARMADILLO_SCUTE, e::WOLF) if m.tame && m.owner == Some(c.uuid) && m.sitting && worn_armor => {
+            let armor = &mut entity.body.gear[0];
+            armor.set_damage((armor.damage() - armor.max_damage() / 8).max(0));
+            cry(s, target, sound::ITEM_WOLF_ARMOR_REPAIR, 1.0);
             c.consume(s, None);
         }
         (item::IRON_INGOT, e::IRON_GOLEM) if m.health < m.max => {

@@ -129,6 +129,8 @@ fn one_work_station_feeds_one_villager() {
     // without the loom it is unemployed again, and with a new one somebody finds work
     t.set(at, "air", &[]);
     assert!(t.until(400, |s| employed(s) == 0));
+    // they may have strolled far away by now
+    ids.iter().enumerate().for_each(|(i, v)| t.s.body_mut(*v).unwrap().pos = [me[0] + 2.0 + i as f64, FLOOR, me[2] + 2.0]);
     t.set(at, "lectern", &[]);
     assert!(t.until(2500, |s| ids.iter().any(|i| s.mob(*i).unwrap().villager.as_ref().unwrap().profession == job("librarian"))));
     // who sold something stays what it is
@@ -204,29 +206,33 @@ fn trading_counts_and_murder_is_remembered() {
 #[test]
 fn well_fed_villagers_with_a_free_bed_have_a_child() {
     let mut t = Sim::new(|_| {});
+    // no night, no zombies
+    (t.s.rules.advance_time, t.s.rules.spawn_mobs) = (false, false);
     let me = t.pos(t.me);
     let (x, z) = (me[0] as i32 + 4, me[2] as i32);
     let ids = [t.spawn(e::VILLAGER, me[0] + 3.0, me[2] + 1.5), t.spawn(e::VILLAGER, me[0] + 8.0, me[2] + 1.5)];
-    let bread = |t: &mut Sim| {
-        for i in ids {
-            let p = t.pos(i);
-            t.s.drop_item(D, p, [0.0; 3], ItemStack::new(item::BREAD, 3), 0);
-        }
-    };
     let babies = |s: &Server| s.world(D).entities.values().filter(|x| x.body.kind == e::VILLAGER && x.mob().unwrap().age < 0).count();
     let carried =
         |s: &Server| ids.iter().map(|i| s.mob(*i).unwrap().villager.as_ref().unwrap().life.bag.iter().map(|b| b.count).sum::<i32>()).sum::<i32>();
     (0..2).for_each(|i| t.bed((x + 2 * i, -60, z - 5)));
     assert!(t.until(1500, |s| ids.iter().all(|i| s.mob(*i).unwrap().villager.as_ref().unwrap().life.bed.is_some())));
-    bread(&mut t);
-    assert!(t.until(200, |s| carried(s) == 6), "they pick it up");
+    // three each, and one on the ground for whoever comes first
+    ids.iter().for_each(|i| t.change(*i, |v| v.life.bag = vec![ItemStack::new(item::BREAD, 3)]));
+    let p = t.pos(ids[0]);
+    let loaf = t.s.drop_item(D, p, [0.0; 3], ItemStack::new(item::BREAD, 1), 0).unwrap();
+    for _ in 0..20 {
+        let p = t.pos(ids[0]);
+        t.s.body_mut(loaf).into_iter().for_each(|b| b.pos = p);
+        t.ticks(1);
+    }
+    assert_eq!(carried(&t.s), 7, "they pick it up");
     t.ticks(1500);
-    assert_eq!((babies(&t.s), carried(&t.s)), (0, 6), "two beds are enough for two only");
+    assert_eq!((babies(&t.s), carried(&t.s)), (0, 7), "two beds are enough for two only");
     t.bed((x + 4, -60, z - 5));
     assert!(t.until(6000, |s| babies(s) == 1));
     let child = t.s.world(D).entities.values().find(|x| x.mob().is_some_and(|m| m.age < 0)).unwrap();
     assert!(child.mob().unwrap().villager.as_ref().unwrap().life.bed.is_some());
-    assert_eq!(carried(&t.s), 0, "three loaves each");
+    assert_eq!(carried(&t.s), 1, "three loaves each");
     assert!(ids.iter().all(|i| t.mob(*i).age > 0));
 }
 

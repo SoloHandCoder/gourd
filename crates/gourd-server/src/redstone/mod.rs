@@ -691,6 +691,7 @@ fn play_note(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if is_head_instrument(prop(st, "instrument").unwrap_or("")) || info(s.block(dim, offset(p, UP))).is(flag::AIR) {
         block_event(s, dim, p, 0, 0);
         crate::devices::vibration::emit(s, dim, gourd_data::game_event::NOTE_BLOCK_PLAY, center(p), None);
+        crate::mobs::hear(s, dim, p);
     }
 }
 fn note_sound(s: &mut Server, dim: Dim, p: BlockPos, st: State) -> bool {

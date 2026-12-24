@@ -61,7 +61,9 @@ pub struct Vitals {
     grounded: bool,
     /// Last reported movement per tick, and the ticks since then.
     pub last_step: Vec3,
-    still: u32,
+    /// Who a charge with a spear hit, and when.
+    pub stabbed: Vec<(EntityId, u64)>,
+    pub still: u32,
     /// Ticks left of a riptide spin.
     pub spin: u32,
     sent: (f32, i32, bool),
@@ -97,6 +99,7 @@ impl Default for Vitals {
             food_timer: 0,
             grounded: true,
             last_step: [0.0; 3],
+            stabbed: vec![],
             still: 0,
             spin: 0,
             sent: (-1.0, 0, false),
@@ -308,7 +311,7 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
         amount -= l.last_hurt;
     }
     l.last_hurt = full;
-    let amount = reduce(s, target, amount, cause);
+    let amount = if crate::mobs::armoured(s, target, amount, cause) { 0.0 } else { reduce(s, target, amount, cause) };
     let b = s.body_mut(target).unwrap();
     let absorbed = amount.min(b.living.absorption);
     b.living.absorption -= absorbed;

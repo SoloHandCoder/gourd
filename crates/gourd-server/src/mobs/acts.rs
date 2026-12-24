@@ -1,6 +1,6 @@
 //! What mobs do to others, carried out after all of them decided.
 use super::table::{Shot, Target, def};
-use super::{Look, drop_xp, fangs, looks, raid, spawn_mob, spawn_with, village};
+use super::{Look, drop_xp, fangs, gifts, looks, raid, spawn_mob, spawn_with, village};
 use crate::contain::Culprit;
 use crate::entity::{EntityId, Kind, Vec3, distance};
 use crate::physics;
@@ -35,6 +35,8 @@ pub enum Act {
     Village,
     Work,
     GiveUp,
+    /// What kept it busy is over.
+    Done,
     /// Entity event shown by clients.
     Event(u8),
     /// Its own noise: sound id and volume.
@@ -103,6 +105,7 @@ fn act(s: &mut Server, id: EntityId, a: Act) {
         Act::Breed(with) => breed(s, id, with),
         Act::Village => village::think(s, id),
         Act::Work => village::work(s, id),
+        Act::Done => gifts::done(s, id),
         Act::GiveUp => village::give_up(s, id),
         Act::Event(n) => event(s, id, n),
         Act::Sound(sound, volume) => cry(s, id, sound, volume),
@@ -325,6 +328,7 @@ fn mix(a: u8, b: u8) -> u8 {
 }
 
 pub fn convert(s: &mut Server, id: EntityId, into: u16) {
+    gifts::spill(s, id);
     super::dismount(s, id);
     for rider in s.body(id).map_or(vec![], |b| b.passengers.clone()) {
         super::dismount(s, rider);
@@ -386,6 +390,9 @@ fn buck(s: &mut Server, id: EntityId) {
 /// Called by `survival::hurt` after a mob lost health: it gets angry or runs.
 pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
     let by_player = cause.attacker.is_some_and(|a| s.players.contains_key(&a));
+    if cause.attacker.is_some() {
+        gifts::disturbed(s, id, by_player);
+    }
     // creative players are not worth fighting
     let foe = cause.attacker.filter(|a| *a != id && s.players.get(a).is_none_or(|p| p.can_be_hurt()));
     let owner = foe.and_then(|f| s.players.get(&f)).map(|p| p.profile.uuid);
@@ -517,6 +524,12 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
     }
     let killer = cause.attacker.and_then(|a| s.players.get(&a)).map(|p| p.profile.uuid);
     raid::died(s, id, killer);
+    if drops {
+        gifts::spill(s, id);
+    }
+    if let Some(killer) = cause.attacker.filter(|a| s.players.contains_key(a)) {
+        gifts::thank(s, dim, id, killer);
+    }
     super::dismount(s, id);
     for p in s.body(id).map_or(vec![], |b| b.passengers.clone()) {
         super::dismount(s, p);

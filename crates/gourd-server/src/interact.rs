@@ -76,7 +76,7 @@ impl Server {
             }
             6 => crate::survival::release_item(self, id),
             7 => crate::using::stop(self, id),
-            9 => crate::combat::stab(self, id),
+            9 => crate::spear::stab(self, id),
             8 => {
                 p.vitals.using = None;
                 let (a, b) = (p.inventory.hand_slot(0), p.inventory.hand_slot(1));

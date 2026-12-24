@@ -6,6 +6,7 @@
 mod acts;
 mod ai;
 mod fangs;
+mod gifts;
 mod interact;
 mod looks;
 mod motion;
@@ -23,6 +24,7 @@ pub mod village;
 
 pub use crate::xp::spawn as drop_xp;
 pub use acts::{Act, died, forgive, on_hurt};
+pub use gifts::{armoured, hear};
 pub use interact::{equip, gear_slot, interact, shear, use_item, use_item_on_block, use_spawn_egg};
 pub use looks::Look;
 pub use save::{change, describe, spawn_nbt};
@@ -236,6 +238,7 @@ pub fn tick(s: &mut Server) {
     vehicle::tick(s);
     village::tick(s);
     raid::tick(s);
+    gifts::tick(s);
     fangs::tick(s);
     s.profile.mark("vehicles");
     spawning::tick(s);

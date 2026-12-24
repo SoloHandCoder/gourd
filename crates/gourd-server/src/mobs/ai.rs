@@ -31,6 +31,10 @@ pub struct Ai {
     pub panic: i32,
     /// Where something outside the goals sends it.
     pub errand: Option<Vec3>,
+    /// Ticks it stands still for: a piglin with gold, a sulfur cube with a burning fuse.
+    pub busy: i32,
+    /// Ticks until it picks something up again.
+    pub rest: i32,
     pub(super) look: Option<Focus>,
     look_time: i32,
     silence: i32,
@@ -174,6 +178,13 @@ impl Brain<'_> {
             }
         }
         self.m.anger = (self.m.anger - 1).max(0);
+        self.m.ai.rest = (self.m.ai.rest - 1).max(0);
+        if self.m.ai.busy > 0 {
+            self.m.ai.busy -= 1;
+            if self.m.ai.busy == 0 {
+                self.act(Act::Done);
+            }
+        }
         self.m.ai.panic = (self.m.ai.panic - 1).max(0);
         let (now_10, now_20, now_100) = (self.each(10), self.each(20), self.each(100));
         let hates_water = matches!(self.b.kind, e::ENDERMAN | e::BLAZE | e::SNOW_GOLEM | e::STRIDER);
@@ -306,6 +317,13 @@ impl Brain<'_> {
         match t {
             // set as soon as it happens, see `on_hurt`
             Target::Revenge(_) => None,
+            // gold calms piglins
+            Target::Players if self.b.kind == e::PIGLIN => {
+                if self.m.ai.busy > 0 {
+                    return None;
+                }
+                self.s.nearest_player(pos, range, |p| p.prey && !p.gilded && self.difficulty > 0 && visible(p)).map(|p| p.id)
+            }
             Target::Players => player(),
             Target::AngryPlayers if self.m.anger == 0 => None,
             Target::AngryPlayers if self.s.universal_anger && self.m.grudge.is_none() => player(),
@@ -336,6 +354,10 @@ impl Brain<'_> {
     // ---- goals
 
     fn think(&mut self) {
+        let full = self.b.kind == e::SULFUR_CUBE && !self.b.gear[0].is_empty();
+        if self.m.ai.busy > 0 || full {
+            return;
+        }
         if let Some(l) = self.b.leash.filter(|_| self.m.ai.panic == 0 && self.m.target.is_none())
             && distance(l.at, self.b.pos) > 2.5
         {
