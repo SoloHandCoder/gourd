@@ -145,6 +145,17 @@ impl Worker {
     pub fn listen_udp(self, port: u16) -> Result<UdpSocket> {
         UdpSocket::open(port)
     }
+    /// Opens a UDP port on one address of this computer, if it shouldn't be the one the server uses. `0.0.0.0` means all of
+    /// them. The owner has to allow the port in the same way.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(worker: Worker) -> Result {
+    /// let socket = worker.listen_udp_at("192.168.1.5:24454".parse()?)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn listen_udp_at(self, address: std::net::SocketAddr) -> Result<UdpSocket> {
+        UdpSocket::open_at(address)
+    }
     /// Opens a TCP port. The owner must allow it.
     /// ```no_run
     /// # use gourd_plugin::*;

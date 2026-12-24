@@ -695,6 +695,8 @@ pub enum Request {
         entry: u32,
         f: u32,
     },
+    /// `Option<EntityRef>`: through whose eyes a spectator looks.
+    Spectating(EntityRef),
 }
 
 /// What can be done with someone who is joining, before they are a player.

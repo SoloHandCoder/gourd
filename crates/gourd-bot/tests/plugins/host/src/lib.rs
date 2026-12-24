@@ -107,6 +107,11 @@ fn main(server: &mut Setup) -> Result {
                     fetch(&format!("{url}/redirect")).send(|a| broadcast(a.map_or_else(|e| format!("no: {}", e.message()), |a| a.text())))
                 });
             }
+            "translated" => {
+                let button = text("&a[yes]").command("/yes");
+                ctx.reply(format!("&c{}", translated("mod.ask", "%s asks: %s").arg("&lBob").arg(button)));
+            }
+            "spectating" => return Ok(ctx.reply(ctx.player()?.spectating().map_or("own eyes".into(), |e| e.display_name()))),
             "clock" => check!(clock() > Duration::ZERO),
             _ => return Err("what?".into()),
         }
@@ -205,6 +210,11 @@ fn work(worker: Worker, udp: bool) -> Result {
                 let r = match what.as_str() {
                     "udp" => worker.listen_udp(4000).map(drop),
                     "any" => worker.listen_udp(0).map(drop),
+                    "here" => worker.listen_udp_at("127.0.0.1:0".parse()?).and_then(|s| {
+                        check!(s.address()?.to_string().starts_with("127.0.0.1:"));
+                        Ok(s.close())
+                    }),
+                    "elsewhere" => worker.listen_udp_at("192.0.2.1:0".parse()?).map(drop),
                     "tcp" => worker.listen_tcp(4000).map(drop),
                     "connect" => worker.connect_tcp("example.com:80").map(drop),
                     "spoof" => worker.listen_udp(0).and_then(|s| s.send("127.0.0.1:9".parse()?, b"x")),

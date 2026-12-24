@@ -211,6 +211,10 @@ impl Player {
     pub fn is_dead(&self) -> bool {
         self.stats().dead
     }
+    /// Whose eyes they look through as a spectator, after clicking someone. `None` if it's their own.
+    pub fn spectating(&self) -> Option<Entity> {
+        ask::<Option<_>>(Request::Spectating(self.0.0)).map(Entity)
+    }
     pub fn can_fly(&self) -> bool {
         self.stats().can_fly
     }

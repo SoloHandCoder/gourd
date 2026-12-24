@@ -20,7 +20,26 @@ pub struct Text {
 pub fn text(s: impl Display) -> Text {
     Text { text: s.to_string(), extras: Default::default() }
 }
+/// Text that a client mod shows in the language of the player. `key` is the name of the text in the mod, and `fallback` is shown
+/// to everyone whose client doesn't know it. Put `%s` into it where the [`arg`](Text::arg)s belong.
+/// ```no_run
+/// # use gourd_plugin::*;
+/// # fn f(player: Player) {
+/// player.message(format!("&c{}", translated("mymod.too_old", "Please install version %s of MyMod").arg("&l2.1")));
+/// # }
+/// ```
+pub fn translated(key: &str, fallback: &str) -> Text {
+    text(fallback).with("translate", key)
+}
 impl Text {
+    /// Fills the next `%s` of a [`translated`] text. It may have colours and be a [`Text`] itself.
+    pub fn arg(mut self, a: impl Display) -> Self {
+        let with = self.extras.entry("with").or_insert_with(|| serde_json::json!([]));
+        if let Some(l) = with.as_array_mut() {
+            l.push(a.to_string().into());
+        }
+        self
+    }
     fn with(mut self, key: &str, v: impl Display) -> Self {
         self.extras.insert(key.into(), v.to_string().into());
         self
@@ -49,7 +68,12 @@ impl Text {
 impl Display for Text {
     // Private-use characters mark the part; the server strips them from anything players type.
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "\u{E000}{}\u{E001}{}\u{E002}", serde_json::Value::Object(self.extras.clone()), self.text)
+        // The marks of texts inside of this one are escaped, so that the first E001 is ours.
+        let mut json = serde_json::Value::Object(self.extras.clone()).to_string();
+        for c in ['\u{E000}', '\u{E001}', '\u{E002}', '\u{E003}'] {
+            json = json.replace(c, &format!("\\u{:04x}", c as u32));
+        }
+        write!(f, "\u{E000}{json}\u{E001}{}\u{E002}", self.text)
     }
 }
 

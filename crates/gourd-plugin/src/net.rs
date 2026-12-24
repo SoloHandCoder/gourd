@@ -92,7 +92,13 @@ fn address(id: u32) -> Result<SocketAddr> {
 pub struct UdpSocket(u32);
 impl UdpSocket {
     pub(crate) fn open(port: u16) -> Result<Self> {
-        let id = io_as(&Io::UdpListen(port))?;
+        Self::opened(&Io::UdpListen(port))
+    }
+    pub(crate) fn open_at(address: SocketAddr) -> Result<Self> {
+        Self::opened(&Io::UdpListenAt(address))
+    }
+    fn opened(how: &Io) -> Result<Self> {
+        let id = io_as(how)?;
         rt(|r| r.net.udp.insert(id, Slot::default()));
         Ok(Self(id))
     }

@@ -502,3 +502,21 @@ fn translator_cost() {
         );
     }
 }
+
+#[test]
+fn translations_and_foreign_eyes() {
+    let Some((_f, s)) = host("translated", "", "listen = [\"udp:0\"]") else { return };
+    let mut a = Bot::join(s.addr, "Alice").unwrap();
+    ask(&mut a, "h translated", "Bob asks: [yes]");
+    ask(&mut a, "h translated", "mod.ask");
+    let _b = Bot::join(s.addr, "Bob").unwrap();
+    ask(&mut a, "h spectating", "own eyes");
+    a.command("gamemode spectator");
+    a.command("spectate Bob");
+    ask(&mut a, "h spectating", "Bob");
+    a.command("spectate");
+    ask(&mut a, "h spectating", "own eyes");
+
+    ask(&mut a, "w try here", "here worked");
+    ask(&mut a, "w try elsewhere", "doesn't have that address");
+}

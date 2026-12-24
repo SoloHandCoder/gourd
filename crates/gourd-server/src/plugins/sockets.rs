@@ -85,20 +85,21 @@ impl Drop for Waiting {
 fn canonical(a: SocketAddr) -> SocketAddr {
     SocketAddr::new(a.ip().to_canonical(), a.port())
 }
-/// Listens where the game listens too: for everyone, or on the one address the owner chose.
-fn bind_address(shared: &Shared, port: u16) -> SocketAddr {
-    let game = &shared.env.net.config.address;
-    let ip = game.parse::<SocketAddr>().map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |a| a.ip());
-    SocketAddr::new(ip, port)
-}
 fn port_problem(kind: &str, port: u16, e: std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::AddrInUse => format!("{kind} port {port} is used by another program or plugin already"),
+        std::io::ErrorKind::AddrNotAvailable => format!("can't listen on {kind} port {port}: this computer doesn't have that address"),
         _ => format!("can't listen on {kind} port {port}: {e}"),
     }
 }
 
 impl Shared {
+    /// Where the game listens too: for everyone, or on the one address the owner chose.
+    pub fn game_address(&self, port: u16) -> SocketAddr {
+        let game = &self.env.net.config.address;
+        let ip = game.parse::<SocketAddr>().map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |a| a.ip());
+        SocketAddr::new(ip, port)
+    }
     fn add_socket(&self, id: u32, socket: Socket) -> Result<u32, String> {
         let mut all = self.sockets.write().unwrap();
         if self.is_closed() || all.len() >= MAX_SOCKETS {
@@ -109,9 +110,9 @@ impl Shared {
         Ok(id)
     }
 
-    pub fn udp_listen(self: &Arc<Self>, owner: u32, mailbox: &Mailbox, port: u16) -> Result<u32, String> {
+    pub fn udp_listen(self: &Arc<Self>, owner: u32, mailbox: &Mailbox, address: SocketAddr) -> Result<u32, String> {
+        let port = address.port();
         self.need(Permit::ListenUdp(port))?;
-        let address = bind_address(self, port);
         let open = || {
             let s = socket2::Socket::new(socket2::Domain::for_address(address), socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
             if address.ip() == IpAddr::V6(Ipv6Addr::UNSPECIFIED) {
@@ -153,7 +154,7 @@ impl Shared {
 
     pub fn tcp_listen(self: &Arc<Self>, owner: u32, mailbox: &Mailbox, port: u16) -> Result<u32, String> {
         self.need(Permit::ListenTcp(port))?;
-        let address = bind_address(self, port);
+        let address = self.game_address(port);
         let _guard = self.env.runtime.enter();
         let open = || {
             let l = std::net::TcpListener::bind(address)?;

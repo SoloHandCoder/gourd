@@ -279,6 +279,12 @@ let yes = text("&a[Accept]").command("/tpaccept").hover("&7Click to accept");
 player.message(format!("Someone wants to visit you. {yes}"));
 ```
 
+If players have a mod, it may know a text in their language. The second text is for everybody else; `%s` stands for the `arg`s:
+
+```rust
+player.message(format!("&e{}", translated("mymod.invite", "%s invites you").arg(&other)));
+```
+
 **Show a scoreboard at the side**
 
 ```rust
@@ -373,6 +379,8 @@ if let Some(entity) = player.target_entity(20.0) {
     entity.set_glowing(true);
 }
 ```
+
+`player.spectating()` is the entity a spectator looks through (after a click on it, or `/spectate`), if any.
 
 **Do something with everyone, or with everyone near**
 
@@ -843,7 +851,8 @@ fn talk(worker: Worker, port: u16) -> Result {
 start_worker(talk, 24454)?;
 ```
 
-The port opens on the same address as the server (`address` in `gourd.toml`). Port 0 takes any free one, `udp.address()?` tells
+The port opens on the same address as the server (`address` in `gourd.toml`). `worker.listen_udp_at("192.168.1.5:24454".parse()?)`
+chooses another address of the computer. Port 0 takes any free one, `udp.address()?` tells
 which; the owner then has to allow `"udp:0"`.
 
 A UDP socket can only send to addresses that sent it something in the last minutes. If packets come faster than the worker

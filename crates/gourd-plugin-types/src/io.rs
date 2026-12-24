@@ -126,6 +126,9 @@ pub enum Io<'a> {
     Registry(&'a str),
     /// `Vec<String>`: `oak_log[axis=y]` for every block state.
     BlockStates,
+
+    /// Like [`Io::UdpListen`], on an address of the computer that the plugin chooses.
+    UdpListenAt(SocketAddr),
 }
 
 #[derive(Debug, Serialize, Deserialize)]

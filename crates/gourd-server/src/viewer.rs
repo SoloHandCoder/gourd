@@ -26,6 +26,10 @@ impl Default for Viewer {
     }
 }
 impl Viewer {
+    /// Whose eyes a spectator looks through; `None` for their own.
+    pub fn camera(&self) -> Option<EntityId> {
+        self.camera
+    }
     /// The player did something.
     pub fn active(&mut self) {
         self.last_action = Instant::now();

@@ -73,7 +73,21 @@ pub fn parse(s: &str) -> Text {
                 p.flush();
                 let (json, tail) = rest.split_once('\u{E001}').unwrap_or((rest, ""));
                 rest = tail;
-                p.actions = actions(&serde_json::from_str(json).unwrap_or_default());
+                let v: Value = serde_json::from_str(json).unwrap_or_default();
+                p.actions = actions(&v);
+                if let Some(key) = v["translate"].as_str() {
+                    let (fallback, tail) = rest.split_once('\u{E002}').unwrap_or((rest, ""));
+                    rest = tail;
+                    let mut t = p.style.clone();
+                    t.extend(std::mem::take(&mut p.actions));
+                    t.insert("translate".into(), key.into());
+                    t.insert("fallback".into(), clean(fallback).into());
+                    let with: Vec<Value> = v["with"].as_array().into_iter().flatten().filter_map(|a| Some(parse(a.as_str()?).0)).collect();
+                    if !with.is_empty() {
+                        t.insert("with".into(), with.into());
+                    }
+                    p.parts.push(Value::Object(t));
+                }
             }
             '\u{E001}' => {}
             '\u{E002}' => {
@@ -226,5 +240,15 @@ mod tests {
         assert_eq!(e[1]["hover_event"]["value"]["color"], "green");
         assert!(e[2]["click_event"].is_null());
         assert_eq!(clean("a\u{E000}{}b"), "a{}b");
+    }
+    #[test]
+    fn translations() {
+        let inner = "\\ue000{\\\"command\\\":\\\"/yes\\\"}\\ue001&a[yes]\\ue002";
+        let t = parse(&format!("&c\u{E000}{{\"translate\":\"mod.ask\",\"with\":[\"&lBob\",\"{inner}\"]}}\u{E001}%s asks: %s\u{E002} now"));
+        assert_eq!(t.to_plain(), "Bob asks: [yes] now");
+        let part = &t.0["extra"][0];
+        assert_eq!((&part["translate"], &part["color"], &part["with"][0]["bold"]), (&json!("mod.ask"), &json!("red"), &json!(true)));
+        assert_eq!(part["with"][1]["click_event"]["command"], "/yes");
+        assert_eq!(t.0["extra"][1], json!({ "text": " now", "color": "red" }));
     }
 }

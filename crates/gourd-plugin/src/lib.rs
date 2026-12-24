@@ -87,7 +87,7 @@ pub use net::{Fetch, PlayerConnection, Response, TcpConnection, TcpListener, Udp
 pub use packet::{PacketReader, PacketWriter, packet_id};
 pub use player::{ItemMatch, Player, find_player, players};
 pub use storage::{call_service, delete, emit, load, load_all_players, save};
-pub use text::{Text, plain, text};
+pub use text::{Text, plain, text, translated};
 pub use translator::{Client, Packet, Translator, Wire};
 pub use util::*;
 pub use worker::{Bytes, Worker, WorkerHandle, start_worker};

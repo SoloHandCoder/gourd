@@ -416,6 +416,10 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
         },
         Request::PlayerChannels(e) => ok(player_id(s, e).map(|id| s.players[&id].info.channels.clone()).unwrap_or_default()),
         Request::PlayerBrand(e) => ok(player_id(s, e).map(|id| s.players[&id].info.brand.clone()).unwrap_or_default()),
+        Request::Spectating(e) => {
+            let target = player_id(s, e).and_then(|id| s.players[&id].viewer.camera());
+            ok(target.and_then(|t| s.body(t)).map(body_ref))
+        }
         Request::WatchConnecting => {
             if let Some(p) = s.plugins.slot(plugin) {
                 p.watches = true;

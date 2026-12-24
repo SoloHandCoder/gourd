@@ -81,7 +81,11 @@ fn slow(c: &mut Ctx, shared: &Arc<Shared>, io: Io) -> Answer {
 
         Io::UdpListen(port) => {
             worker("a socket")?;
-            data(shared.udp_listen(me, &mailbox()?, port)?)
+            data(shared.udp_listen(me, &mailbox()?, shared.game_address(port))?)
+        }
+        Io::UdpListenAt(address) => {
+            worker("a socket")?;
+            data(shared.udp_listen(me, &mailbox()?, address)?)
         }
         Io::TcpListen(port) => {
             worker("a socket")?;
