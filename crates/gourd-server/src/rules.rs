@@ -110,7 +110,7 @@ impl Rules {
         let Some(path) = Self::path(config) else { return };
         let write = |p: &std::path::Path| -> std::io::Result<()> {
             std::fs::create_dir_all(&config.world_dir)?;
-            std::fs::write(p, serde_json::to_string_pretty(self)?)
+            crate::config::replace(p, &serde_json::to_string_pretty(self)?)
         };
         if let Err(e) = write(&path) {
             tracing::error!("could not save {}: {e}", path.display());

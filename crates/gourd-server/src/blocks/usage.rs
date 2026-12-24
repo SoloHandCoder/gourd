@@ -515,6 +515,14 @@ fn transform(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st:
         "scrape" => 3005,
         _ => 0,
     };
+    // advancements about wax ask for the block as it was
+    let with = held(s, id, hand);
+    crate::progress::trigger(
+        s,
+        id,
+        "item_used_on_block",
+        crate::progress::Facts { item: Some(&with), pos: Some(p), block: st, ..Default::default() },
+    );
     let partner = (family(st) == Family::Chest && prop(st, "type") != Some("single")).then(|| offset(p, chest_partner(st)));
     super::replace_kind(s, dim, p, st, t.blocks[&info(st).block]);
     if event != 0 {

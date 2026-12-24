@@ -263,9 +263,10 @@ fn experience(c: &mut Ctx, add: bool) -> Outcome {
 fn damage(c: &mut Ctx) -> Outcome {
     let (target, amount) = (c.target("target")?, c.float("amount").unwrap_or(0.0) as f32);
     let kind = c.id("damageType").unwrap_or(damage_type::GENERIC);
-    // whoever is behind it counts, not the arrow
-    let by = if c.has("cause") { "cause" } else { "entity" };
-    let cause = if c.has(by) { Cause::by(kind, c.target(by)?) } else { Cause::new(kind) };
+    let direct = if c.has("entity") { Some(c.target("entity")?) } else { None };
+    // whoever is behind it, for example the archer of an arrow
+    let attacker = if c.has("cause") { Some(c.target("cause")?) } else { direct };
+    let cause = Cause { kind, attacker, direct, at: c.vec3("location") };
     if !survival::is_living(c.s, target) || !survival::hurt(c.s, target, amount, cause) {
         return Err(tr!("commands.damage.invulnerable"));
     }

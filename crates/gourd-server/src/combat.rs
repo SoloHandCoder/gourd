@@ -276,7 +276,7 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
     let by_mob = blame(s, dim, source).is_some_and(|b| s.mob(b).is_some());
     let soft = source.and_then(|i| s.body(i)).is_some_and(crate::bosses::dangerous);
     let blocks = if by_mob && !s.rules.mob_griefing { Default::default() } else { blasted(s, dim, pos, power, soft) };
-    let cause = Cause { kind: damage, attacker: blame(s, dim, source), direct: source };
+    let cause = Cause { kind: damage, attacker: blame(s, dim, source), direct: source, at: None };
     push_entities(s, dim, pos, power as f64, source, Some(cause), 1.0);
     crate::devices::vibration::emit(s, dim, gourd_data::game_event::EXPLODE, pos, cause.attacker);
 

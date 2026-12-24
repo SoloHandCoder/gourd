@@ -772,6 +772,7 @@ dependencies = [
  "gourd-world",
  "gourd-worldgen",
  "hmac",
+ "libc",
  "md-5",
  "rand 0.9.5",
  "rand_core 0.6.4",

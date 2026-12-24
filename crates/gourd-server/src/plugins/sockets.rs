@@ -272,6 +272,9 @@ impl Shared {
         let port = uri.port_u16().unwrap_or(if scheme == "http" { 80 } else { 443 });
         self.need(Permit::Connect(format!("{host}:{port}")))?;
         let id = self.new_id();
+        if mailbox.waiting(0) > Mailbox::LIMIT {
+            return Err("too many answers are waiting already".into());
+        }
         let Some(waiting) = Some(self.http.clone()).filter(|h| Arc::strong_count(h) <= HTTP_WAITING) else {
             return Err("too many requests at once".into());
         };
@@ -400,6 +403,11 @@ async fn run_tcp(
         loop {
             let n = rd.read(&mut buf).await?;
             if n == 0 {
+                // the other side is done, but still waits for answers to what it sent
+                let _all_handled = window.clone().acquire_many_owned(TCP_IN as u32).await;
+                while waiting.load(Ordering::Relaxed) > 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
                 return Ok(());
             }
             let Ok(room) = window.clone().acquire_many_owned(n as u32).await else { return Ok(()) };

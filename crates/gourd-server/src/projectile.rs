@@ -408,7 +408,7 @@ fn hit_entity(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, target
     let Some(b) = s.body(id) else { return false };
     let (kind, pos, vel) = (b.kind, b.pos, b.vel);
     let Some(victim) = s.body(target).map(|b| b.kind) else { return true };
-    let cause = |k: u16| Cause { kind: k, attacker: p.owner, direct: Some(id) };
+    let cause = |k: u16| Cause { kind: k, attacker: p.owner, direct: Some(id), at: None };
     let blows_up = is_fireball(kind) || kind == entity::FIREWORK_ROCKET;
     if !blows_up && crate::bosses::crystal::strike(s, target, cause(damage_type::ARROW)) {
         return false;
@@ -645,7 +645,7 @@ fn splash(s: &mut Server, dim: Dim, p: &Projectile, pos: Vec3) {
         let scale = 1.0 - far / 4.0;
         for e in &list {
             if effects::instant(e.id) {
-                let cause = Cause { kind: damage_type::INDIRECT_MAGIC, attacker: p.owner, direct: None };
+                let cause = Cause { kind: damage_type::INDIRECT_MAGIC, attacker: p.owner, direct: None, at: None };
                 effects::apply_instant(s, t, *e, scale as f32, cause);
             } else {
                 let ticks = (e.ticks as f64 * scale * if lingering { 0.25 } else { 1.0 } + 0.5) as i32;
@@ -743,7 +743,7 @@ fn firework_bang(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile) {
     }
     let pos = s.body(id).unwrap().pos;
     let damage = 5.0 + 2.0 * n as f32;
-    let cause = Cause { kind: damage_type::FIREWORKS, attacker: p.owner, direct: Some(id) };
+    let cause = Cause { kind: damage_type::FIREWORKS, attacker: p.owner, direct: Some(id), at: None };
     for (t, at) in living_near(s, dim, pos, 5.0) {
         let to = std::array::from_fn(|i| at[i] - pos[i] + if i == 1 { 0.9 } else { 0.0 });
         if raycast_solid(s.world(dim), pos, to).is_none() {

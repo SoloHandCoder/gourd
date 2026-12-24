@@ -49,7 +49,8 @@ gourd build-plugin my-plugin
 ```
 
 The first time takes a minute. This makes `plugins/my_plugin.wasm`, the only file you need, also if you want to give your
-plugin to others.
+plugin to others. Inside the project, `gourd build-plugin` is enough. If `gourd.toml` names another `plugin_dir`, the file goes
+there.
 
 **5. Try it.** Start the server, join, type `/hello`. After a change, build again and run `/plugin reload My Plugin`. To
 skip that step too, put `plugin_auto_reload = true` in `gourd.toml`: the server then reloads a plugin whenever its file changes.
@@ -458,7 +459,7 @@ if world.block((10, 64, 10)) == "chest" {
     world.set_block((10, 65, 10), "oak_stairs[facing=north]");
 }
 world.fill((0, 100, 0), (10, 100, 10), "glass");
-world.replace((0, 60, 0), (20, 70, 20), "stone", "gold_block");
+world.replace((0, 60, 0), (20, 70, 20), "stone", "gold_block"); // both change at most 500,000 blocks
 if player.block_below().is("#logs") {
     player.message("You stand on a tree"); // names with # are groups of blocks
 }
@@ -597,6 +598,8 @@ server.command("spawn", |ctx| {
     Ok(())
 });
 ```
+
+All of that can be 128 MB. For more, use [files](#files).
 
 You can save numbers, text, `bool`, lists, `Location`, `Player`, `Item` and your own types with `#[data]`:
 
@@ -767,7 +770,7 @@ fn work(worker: Worker, greeting: String) {
 - It is a **copy**: it shares no variables with the rest of the plugin. Both sides send each other messages, of any type with
   `#[data]`. Put big blocks of bytes into `Bytes`, that is faster than `Vec<u8>`.
 - It can't see or change the game. `players()` is empty there. Files, timers, `log!` and `fetch` work.
-- A handler in a worker may take 2 seconds, the start of a worker 30. It can use 256 MB of memory.
+- A handler in a worker may take 2 seconds, the start of a worker 30. It can use 256 MB of memory, all workers together 1 GB.
 - If it crashes, it starts again from the beginning, and `worker.on_restart(...)` tells you. After 5 crashes in 10 minutes the
   plugin is turned off.
 - A message to the main part arrives with the next tick, so don't send one for every packet.
@@ -980,7 +983,7 @@ Everything has `e.player` unless noted. Those with a ✋ can be stopped with `e.
 | `on_join`, `on_quit` | someone joins or leaves | `message` (can be changed) |
 | `on_chat` ✋ | a chat message | `message`, `format` (can be changed) |
 | `on_command` ✋ | someone types a command, before it runs | `command` (can be changed) |
-| `on_move` ✋ | someone moves; keep this one short | `from`, `to`, `changed_block()` |
+| `on_move` ✋ | someone moves on their own, not in a boat or on a horse; keep this one short | `from`, `to`, `changed_block()` |
 | `on_block_break` ✋, `on_block_place` ✋ | | `block` |
 | `on_click_block` ✋, `on_hit_block` ✋ | right click, left click on a block | `block`, `item` |
 | `on_use_item` ✋ | right click with an item | `item` |
@@ -990,7 +993,7 @@ Everything has `e.player` unless noted. Those with a ✋ can be stopped with `e.
 | `on_death` | anything living dies | `entity`, `killer` |
 | `on_respawn` | | `location` (can be changed) |
 | `on_drop_item` ✋, `on_pickup_item` ✋ | | `item` |
-| `on_inventory_click` ✋ | a click in a normal inventory | `slot`, `button`, `item` |
+| `on_inventory_click` ✋ | a click in a normal inventory; not in creative mode, where the client decides alone | `slot`, `button`, `item` |
 | `on_mob_spawn` ✋ | a mob appears | `entity` |
 | `on_sneak`, `on_hotbar_change` | | `sneaking`, `slot` and `item` |
 | `on_toggle_flight` ✋ | | `flying` |
@@ -1015,6 +1018,7 @@ Look at the log of the server first. It has the name of your plugin and usually 
 | `closure may outlive the current function` | write `move` before the `\|e\|` |
 | `crashed and was turned off: panicked at ...` | often an `unwrap()` on something that wasn't there; use `if let Some(x) = ...` or `?` |
 | `it took longer than 2 seconds, maybe an endless loop` | a loop that never ends; use `every` for things that take time |
+| `it used nearly all the time of the game` | many calls that are short, but too much together; do it less often or in a [worker](#workers) |
 | `it isn't a Gourd plugin` | the `#[plugin]` above `main` is missing |
 | `it was built for an older version of Gourd` | run `cargo update` in the project and build it again |
 

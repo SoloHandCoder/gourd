@@ -276,10 +276,11 @@ pub fn wear(item: &mut ItemStack, amount: i32) -> bool {
     }
     let level = enchant(item, enchantment::UNBREAKING) as f64;
     let ignore = if in_tag("item", "enchantable/armor", item.id) { 2.0 * level / (5.0 + 5.0 * level) } else { level / (level + 1.0) };
-    let used = (0..amount).filter(|_| level == 0.0 || rand::random::<f64>() >= ignore).count() as i32;
-    let damage = item.damage() + used;
-    if damage < max {
-        item.set_damage(damage);
+    // no need to count further than it lasts: the amount can be anything
+    let left = max.saturating_sub(item.damage()).max(0);
+    let used = (0..amount).filter(|_| level == 0.0 || rand::random::<f64>() >= ignore).take(left as usize).count() as i32;
+    if used < left {
+        item.set_damage(item.damage() + used);
         return false;
     }
     item.take(1);

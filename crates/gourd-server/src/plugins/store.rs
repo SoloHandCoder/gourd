@@ -1,7 +1,8 @@
 //! What plugins keep on disk: `data.json`, `config.toml` and `plugins/permissions.toml`.
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -15,17 +16,22 @@ fn write(path: &Path, text: &str) -> Result<()> {
     std::fs::rename(&tmp, path).with_context(|| format!("could not write {}", path.display()))
 }
 
+/// Everything one plugin may keep in `data.json`, which is written in one go. Larger things belong in files.
+const DATA_LIMIT: usize = 128 << 20;
+
+/// Kept as text: numbers of any size survive, and reading is quick.
+type Data = BTreeMap<String, Box<RawValue>>;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
-    global: Map<String, Value>,
+    global: Data,
     players: BTreeMap<String, SavedPlayer>,
 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct SavedPlayer {
     name: String,
-    data: Map<String, Value>,
+    data: Data,
 }
 
 /// Key-value data of one plugin.
@@ -34,7 +40,12 @@ pub struct Store {
     /// `plugins/<name>`; `None` keeps everything in memory.
     dir: Option<PathBuf>,
     saved: Saved,
+    /// Bytes in there.
+    size: usize,
     dirty: bool,
+}
+fn size(key: &str, value: &RawValue) -> usize {
+    key.len() + value.get().len()
 }
 fn hex(uuid: u128) -> String {
     format!("{uuid:032x}")
@@ -47,6 +58,8 @@ impl Store {
         {
             let text = std::fs::read_to_string(&p)?;
             s.saved = serde_json::from_str(&text).with_context(|| format!("{} is damaged, fix or delete it", p.display()))?;
+            let all = s.saved.players.values().map(|p| &p.data).chain([&s.saved.global]);
+            s.size = all.flatten().map(|(k, v)| size(k, v)).sum();
         }
         Ok(s)
     }
@@ -58,10 +71,10 @@ impl Store {
             Some(p) => &self.saved.players.get(&hex(p))?.data,
             None => &self.saved.global,
         };
-        map.get(key).map(Value::to_string)
+        map.get(key).map(|v| v.get().to_owned())
     }
     pub fn set(&mut self, player: Option<(u128, String)>, key: String, json: Option<&str>) -> Result<(), String> {
-        let value: Option<Value> = json.map(serde_json::from_str).transpose().map_err(|e| e.to_string())?;
+        let value: Option<Box<RawValue>> = json.map(serde_json::from_str).transpose().map_err(|e| e.to_string())?;
         let map = match player {
             Some((id, name)) => {
                 let p = self.saved.players.entry(hex(id)).or_default();
@@ -72,6 +85,12 @@ impl Store {
             }
             None => &mut self.saved.global,
         };
+        let left = self.size - map.get(&key).map_or(0, |v| size(&key, v));
+        let new = value.as_ref().map_or(0, |v| size(&key, v));
+        if new > 0 && left + new > DATA_LIMIT {
+            return Err(format!("a plugin can save {} MB. Use write_file for large things", DATA_LIMIT >> 20));
+        }
+        self.size = left + new;
         match value {
             Some(v) => map.insert(key, v),
             None => map.remove(&key),
@@ -80,14 +99,15 @@ impl Store {
         Ok(())
     }
     pub fn all_players(&self, key: &str) -> Vec<(u128, String, String)> {
-        let of = |(id, p): (&String, &SavedPlayer)| Some((u128::from_str_radix(id, 16).ok()?, p.name.clone(), p.data.get(key)?.to_string()));
+        let of = |(id, p): (&String, &SavedPlayer)| Some((u128::from_str_radix(id, 16).ok()?, p.name.clone(), p.data.get(key)?.get().to_owned()));
         self.saved.players.iter().filter_map(of).collect()
     }
     pub fn flush(&mut self) -> Result<()> {
         if let Some(p) = self.file()
-            && std::mem::take(&mut self.dirty)
+            && self.dirty
         {
             write(&p, &serde_json::to_string_pretty(&self.saved)?)?;
+            self.dirty = false; // else it is tried again later
         }
         Ok(())
     }
@@ -96,14 +116,15 @@ impl Store {
     pub fn config(&self, defaults: &str, docs: &[(String, String)]) -> Result<String> {
         let Value::Object(mut settings) = serde_json::from_str(defaults)? else { anyhow::bail!("a config must be a struct") };
         let Some(path) = self.dir.as_ref().map(|d| d.join("config.toml")) else { return Ok(defaults.into()) };
-        let old = if path.exists() { std::fs::read_to_string(&path)? } else { String::new() };
+        let old = if path.exists() { std::fs::read_to_string(&path)?.replace("\r\n", "\n") } else { String::new() };
         let user: toml::Table = toml::from_str(&old).with_context(|| format!("{} has a mistake", path.display()))?;
-        let missing: Vec<_> = docs.iter().filter(|(k, _)| !user.contains_key(k) && !old.contains(&format!("# {k} = \n"))).collect();
+        let mentioned = |k: &str| old.lines().any(|l| l.trim_end() == format!("# {k} ="));
+        let missing: Vec<_> = docs.iter().filter(|(k, _)| !user.contains_key(k) && !mentioned(k)).collect();
         if !missing.is_empty() {
             let (mut top, mut tables) = (String::new(), String::new());
             for (k, doc) in missing {
                 // TOML has no null, so an unset option is only mentioned
-                let v = &settings[k];
+                let v = settings.get(k).unwrap_or(&Value::Null);
                 let mut entry: String = doc.lines().map(|l| format!("# {l}\n")).collect();
                 if v.is_null() {
                     top += &format!("{entry}# {k} = \n\n");
@@ -159,6 +180,10 @@ impl Permissions {
         self.everyone.iter().chain(own).any(covers)
     }
     pub fn set(&mut self, player: &str, permission: String, on: bool, dir: &str) -> Result<()> {
+        // the owner may have changed the file; if it has a mistake, writing it would lose everything in it
+        if !dir.is_empty() {
+            *self = Self::open(dir)?;
+        }
         let list = self.players.entry(player.into()).or_default();
         let had = list.contains(&permission);
         match (on, had) {
@@ -199,6 +224,45 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
+    fn data_comes_back_as_it_was() {
+        let d = dir("exact");
+        let mut s = Store::open(Some(d.clone())).unwrap();
+        let big = u128::MAX.to_string();
+        s.set(None, "big".into(), Some(&big)).unwrap();
+        // the deepest JSON that plugins can read; the file has more around it
+        let deep = "[".repeat(127) + &"]".repeat(127);
+        s.set(Some((1, "Al".into())), "deep".into(), Some(&deep)).unwrap();
+        assert!(s.set(None, "bad".into(), Some("{")).is_err());
+        s.flush().unwrap();
+        let s = Store::open(Some(d.clone())).unwrap();
+        assert_eq!((s.get(None, "big"), s.get(Some(1), "deep")), (Some(big), Some(deep)));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn a_failed_write_is_tried_again() {
+        let d = dir("retry");
+        let mut s = Store::open(Some(d.clone())).unwrap();
+        s.set(None, "a".into(), Some("1")).unwrap();
+        std::fs::write(&d, "a file where the folder should be").unwrap();
+        s.flush().unwrap_err();
+        std::fs::remove_file(&d).unwrap();
+        s.flush().unwrap();
+        assert_eq!(Store::open(Some(d.clone())).unwrap().get(None, "a").unwrap(), "1");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn data_has_a_limit() {
+        let mut s = Store::default();
+        let text = format!("\"{}\"", "x".repeat(DATA_LIMIT / 4));
+        let mut set = |k: &str, v: Option<&str>| s.set(None, k.into(), v);
+        assert!((0..3).all(|i| set(&i.to_string(), Some(&text)).is_ok()));
+        assert!(set("3", Some(&text)).is_err());
+        // replacing and deleting make room
+        set("0", Some(&text)).unwrap();
+        set("0", None).unwrap();
+        set("3", Some(&text)).unwrap();
+    }
+    #[test]
     fn config_keeps_what_the_owner_wrote() {
         let d = dir("config");
         let s = Store::open(Some(d.clone())).unwrap();
@@ -213,6 +277,15 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("2 # fast") && text.contains("name = \"x\""), "{text}");
         toml::from_str::<toml::Table>(&text).unwrap();
+        // an unset option is mentioned once, whatever editor saved the file
+        for _ in 0..3 {
+            s.config(r#"{"color":null}"#, &docs(&["color"])).unwrap();
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert_eq!(text.matches("# color =").count(), 1);
+            std::fs::write(&file, text.replace('\r', "").replace(" \n", "\n").replace('\n', "\r\n")).unwrap();
+        }
+        // a broken plugin
+        s.config("{}", &docs(&["nothing"])).unwrap();
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]
@@ -222,5 +295,18 @@ mod tests {
         assert!(p.has("Bo", "a.b") && !p.has("Bo", "shop.use") && p.has("al", "shop.use"));
         p.set("Al", "shop.*".into(), false, "").unwrap();
         assert!(!p.has("Al", "shop.use"));
+
+        // what the owner writes while the server runs stays, even if it has a mistake
+        let d = dir("permissions");
+        let (dir, file) = (d.to_str().unwrap(), Permissions::path(d.to_str().unwrap()));
+        let mut p = Permissions::open(dir).unwrap();
+        std::fs::write(&file, "everyone = [\"a.b\"]").unwrap();
+        p.set("Al", "x".into(), true, dir).unwrap();
+        let p = Permissions::open(dir).unwrap();
+        assert!(p.has("Bo", "a.b") && p.has("Al", "x"));
+        std::fs::write(&file, "everyone = [\"a.b\"").unwrap();
+        assert!(Permissions::default().set("Al", "y".into(), true, dir).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "everyone = [\"a.b\"");
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

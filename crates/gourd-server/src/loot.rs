@@ -86,6 +86,9 @@ impl Context<'_> {
     }
 }
 
+/// How often one table may roll, tables inside it included, and how many stacks can come out. Data packs and `/loot` can ask for billions.
+const MOST: usize = 10_000;
+
 /// Rolls a loot table (`blocks/stone`, `entities/zombie`, `chests/simple_dungeon`).
 pub fn roll(table: &str, ctx: Context) -> Vec<ItemStack> {
     roll_inline(&Value::String(table.into()), ctx)
@@ -93,11 +96,11 @@ pub fn roll(table: &str, ctx: Context) -> Vec<ItemStack> {
 /// The same for a table that may also be written out.
 pub fn roll_inline(table: &Value, ctx: Context) -> Vec<ItemStack> {
     let mut out = vec![];
-    roll_table(named(table, "loot_tables", &ctx), &ctx, &mut out, 0);
+    roll_table(named(table, "loot_tables", &ctx), &ctx, &mut out, 0, &mut MOST.clone());
     // stacks bigger than allowed are split
     let mut split = vec![];
     for mut i in out {
-        while !i.is_empty() {
+        while !i.is_empty() && split.len() < MOST {
             let max = i.max_stack();
             split.push(i.take(max));
         }
@@ -146,7 +149,7 @@ fn kind(v: &Value) -> &str {
     strip_ns(v["type"].as_str().unwrap_or(""))
 }
 
-fn roll_table<'a>(table: &'a Value, ctx: &Context<'a>, out: &mut Vec<ItemStack>, depth: u8) {
+fn roll_table<'a>(table: &'a Value, ctx: &Context<'a>, out: &mut Vec<ItemStack>, depth: u8, left: &mut usize) {
     if depth > 8 {
         return;
     }
@@ -158,11 +161,15 @@ fn roll_table<'a>(table: &'a Value, ctx: &Context<'a>, out: &mut Vec<ItemStack>,
         let first = out.len();
         let rolls = number(&pool["rolls"], ctx) + (number(&pool["bonus_rolls"], ctx) * ctx.luck as f64).floor();
         for _ in 0..rolls.round() as i32 {
+            if *left == 0 {
+                break;
+            }
+            *left -= 1;
             let mut choices = vec![];
             for e in pool["entries"].as_array().into_iter().flatten() {
                 expand(e, ctx, &mut choices);
             }
-            let total: i32 = choices.iter().map(|c| c.0).sum();
+            let total = choices.iter().fold(0i32, |t, c| t.saturating_add(c.0));
             if total <= 0 {
                 continue;
             }
@@ -172,7 +179,7 @@ fn roll_table<'a>(table: &'a Value, ctx: &Context<'a>, out: &mut Vec<ItemStack>,
                 pick < 0
             });
             if let Some((_, entry, only)) = chosen {
-                give(entry, *only, ctx, out, depth);
+                give(entry, *only, ctx, out, depth, left);
             }
         }
         modify(&pool["modifier"], ctx, out, first);
@@ -207,7 +214,7 @@ fn expand<'a>(e: &'a Value, ctx: &Context, out: &mut Vec<(i32, &'a Value, Option
         }
     }
 }
-fn give<'a>(e: &'a Value, only: Option<u16>, ctx: &Context<'a>, out: &mut Vec<ItemStack>, depth: u8) {
+fn give<'a>(e: &'a Value, only: Option<u16>, ctx: &Context<'a>, out: &mut Vec<ItemStack>, depth: u8, left: &mut usize) {
     let start = out.len();
     match kind(e) {
         "item" => {
@@ -219,7 +226,7 @@ fn give<'a>(e: &'a Value, only: Option<u16>, ctx: &Context<'a>, out: &mut Vec<It
             Some(i) => out.push(ItemStack::new(i, 1)),
             None => out.extend(gourd_data::tag("item", e["items"].as_str().unwrap_or("")).iter().map(|i| ItemStack::new(*i, 1))),
         },
-        "loot_table" => roll_table(named(&e["value"], "loot_tables", ctx), ctx, out, depth + 1),
+        "loot_table" => roll_table(named(&e["value"], "loot_tables", ctx), ctx, out, depth + 1, left),
         "dynamic" if e["name"] == "minecraft:sherds" => out.extend(ctx.data.map(crate::devices::sherds).unwrap_or_default()),
         _ => {} // empty
     }
@@ -344,7 +351,10 @@ fn modify<'a>(modifiers: &'a Value, ctx: &Context<'a>, out: &mut Vec<ItemStack>,
 fn change<'a>(m: &'a Value, ctx: &Context<'a>, i: &mut ItemStack) {
     let mut rng = rand::rng();
     match kind(m) {
-        "set_count" => i.count = number(&m["count"], ctx).round() as i32 + if m["add"] == true { i.count } else { 0 },
+        "set_count" => {
+            let n = number(&m["count"], ctx).round() as i32;
+            i.count = n.saturating_add(if m["add"] == true { i.count } else { 0 }).min(MOST as i32);
+        }
         "explosion_decay" => {
             if let Some(p) = ctx.explosion {
                 i.count = (0..i.count).filter(|_| rng.random::<f32>() <= 1.0 / p).count() as i32;
@@ -357,16 +367,16 @@ fn change<'a>(m: &'a Value, ctx: &Context<'a>, i: &mut ItemStack) {
                 "binomial_with_bonus_count" => {
                     let n = level + p["extra"].as_i64().unwrap_or(0) as i32;
                     let chance = p["probability"].as_f64().unwrap_or(0.0);
-                    i.count += (0..n).filter(|_| rng.random::<f64>() < chance).count() as i32;
+                    i.count += (0..n.min(MOST as i32)).filter(|_| rng.random::<f64>() < chance).count() as i32;
                 }
-                "uniform_bonus_count" => i.count += rng.random_range(0..=p["bonusMultiplier"].as_i64().unwrap_or(1) as i32 * level),
+                "uniform_bonus_count" => i.count += rng.random_range(0..=p["bonusMultiplier"].as_i64().unwrap_or(1).clamp(0, 1000) as i32 * level),
                 _ => {}
             }
         }
         "enchanted_count_increase" => {
             let level = ctx.level(&m["enchantment"]);
             if level > 0 {
-                i.count += (level as f64 * number(&m["count"], ctx)).round() as i32;
+                i.count = i.count.saturating_add((level as f64 * number(&m["count"], ctx)).round() as i32);
                 if let Some(limit) = m["limit"].as_i64().filter(|l| *l > 0) {
                     i.count = i.count.min(limit as i32);
                 }
@@ -398,7 +408,7 @@ fn change<'a>(m: &'a Value, ctx: &Context<'a>, i: &mut ItemStack) {
             if !list.is_empty() {
                 let e = list[rng.random_range(0..list.len())];
                 let id = e["type"].as_str().and_then(|n| id_of("mob_effect", n)).unwrap_or(0);
-                let ticks = number(&e["duration"], ctx) as i32 * 20;
+                let ticks = (number(&e["duration"], ctx) as i32).saturating_mul(20);
                 i.set_component(component::SUSPICIOUS_STEW_EFFECTS, Packet::raw().varint(1).varint(id as i32).varint(ticks));
             }
         }
@@ -610,6 +620,19 @@ mod tests {
             (0..3000).flat_map(|_| roll("entities/zombie", Context { killed_by_player: by, ..Default::default() })).any(|i| i.id == item::IRON_INGOT)
         };
         assert!(rare(true) && !rare(false));
+    }
+    /// A table that asks for billions neither takes for ever nor fills the memory.
+    #[test]
+    fn absurd_tables() {
+        let stone = |rolls: i32, count: i32| {
+            let count = serde_json::json!({"type": "set_count", "count": count, "add": true});
+            serde_json::json!({"pools": [{"rolls": rolls, "entries": [{"type": "item", "name": "stone", "modifier": count}]}]})
+        };
+        assert_eq!(roll_inline(&stone(i32::MAX, 0), Context::default()).len(), MOST);
+        assert!(roll_inline(&stone(1, i32::MAX), Context::default()).len() <= MOST);
+        let inner = serde_json::json!({"type": "loot_table", "value": stone(i32::MAX, i32::MAX), "weight": i32::MAX});
+        let outer = serde_json::json!({"pools": [{"rolls": i32::MAX, "entries": [inner, inner]}]});
+        assert!(roll_inline(&outer, Context::default()).len() <= MOST);
     }
     /// Every table of the game can be rolled, and chests are rarely empty.
     #[test]

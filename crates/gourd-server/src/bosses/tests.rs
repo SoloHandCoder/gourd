@@ -167,7 +167,7 @@ fn a_wither_is_built_and_born() {
     assert!(health(&s, id).unwrap() > 290.0);
     // armour against arrows below half of its health
     let arrow = crate::combat::shoot(&mut s, None, entity::ARROW, Overworld, [50.0, 0.0, 50.0], [0.0; 3], 1.0);
-    let shot = Cause { kind: damage_type::ARROW, attacker: None, direct: arrow };
+    let shot = Cause { kind: damage_type::ARROW, attacker: None, direct: arrow, at: None };
     assert!(hurt(&mut s, id, 5.0, shot));
     set_health(&mut s, id, 140.0);
     run(&mut s, 12);

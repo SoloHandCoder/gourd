@@ -85,6 +85,8 @@ fn sweep(w: &World, start: Aabb, v: Vec3) -> Vec3 {
 /// Moves a body by its velocity, stopping at blocks and climbing steps up to `step`.
 /// Updates position, `on_ground` and `fall_distance`, and zeroes blocked velocity axes.
 pub fn move_body(w: &World, b: &mut Body, step: f64) -> Hit {
+    // looking for blocks along the way of something absurdly fast would take for ever
+    b.vel = b.vel.map(|v| if v.is_finite() { v.clamp(-100.0, 100.0) } else { 0.0 });
     let v = b.vel;
     let start = body_box(b);
     let mut d = sweep(w, start, v);
