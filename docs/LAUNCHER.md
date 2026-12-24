@@ -59,7 +59,7 @@ Downloads use HTTPS, and each file is compared with the SHA-256 sum in `SHA256SU
    git tag v0.2.0
    git push origin v0.2.0
    ```
-3. The workflow [`release.yml`](../.github/workflows/release.yml) builds and tests everything, then makes a **draft** release. It stops if the tag and the two versions differ.
+3. The workflow [`release.yml`](../.github/workflows/release.yml) builds everything and runs the tests of the launcher, then makes a **draft** release. It stops if the tag and the two versions differ.
 4. Open the draft on GitHub, write a few lines about what is new (the launcher shows notes up to 1200 characters), and click **Publish**. Only then do launchers see it. A version with a hyphen like `v0.2.0-beta.1` becomes a pre-release, which launchers ignore.
 
 The repository must be public, because launchers have no login. While it is private, they say that there is no published version. Building in a private repository also uses up the free minutes of GitHub Actions, on macOS and Windows several times as fast.

@@ -102,7 +102,7 @@ impl Senses {
         if out.players.is_empty() {
             return out;
         }
-        out.trading = s.players.values().filter_map(|p| Some(p.trade.as_ref()?.merchant)).collect();
+        out.trading = s.players.values().filter_map(|p| Some(crate::containers::merchant(p)?.0)).collect();
         w.near.update(out.players().map(|p| chunk(p.pos)), reach);
         out.crowd = Crowd::new(out.players().map(|p| p.pos));
         for e in w.entities.values() {

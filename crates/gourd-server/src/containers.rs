@@ -37,6 +37,8 @@ enum Source {
     /// Block entities, one after the other for double chests.
     Blocks(Vec<BlockPos>),
     EnderChest,
+    /// Someone who trades; the items are in the window.
+    Merchant(EntityId),
     /// Only in the window itself.
     Loose,
 }
@@ -242,6 +244,7 @@ pub fn block_removed(s: &mut Server, dim: Dim, pos: BlockPos, be: &BlockEntity) 
         crate::maps::explore(s, dim, pos, &mut loot);
         items.extend(loot);
     }
+    crate::xp::spawn(s, dim, center(pos), machines::xp_of(be).0);
     match gourd_data::name_of("block_entity_type", be.kind) {
         // these keep theirs, see `keep_contents`
         "shulker_box" => return,
@@ -321,14 +324,15 @@ pub fn open_block(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos) -> bool
                 ty = menu::GENERIC_9X6;
                 title = Nbt::from_json(&Text::translate("container.chestDouble", []).0);
             }
+            let mut named = false;
             for p in &halves {
                 if let Some(table) = (!spectator).then(|| fill_loot(s, dim, *p)).flatten() {
                     let f = crate::progress::Facts { name: &table, ..Default::default() };
                     crate::progress::trigger(s, id, "player_generates_container_loot", f);
                 }
                 let Some(be) = block_entity(s, dim, *p) else { return true };
-                if let Some(name) = be.nbt.get("CustomName") {
-                    title = name.clone();
+                if let Some(name) = be.nbt.get("CustomName").filter(|_| !named) {
+                    (title, named) = (name.clone(), true);
                 }
             }
             Source::Blocks(halves)
@@ -362,7 +366,7 @@ fn open(
     finish(s, id);
     let Some(p) = s.players.get_mut(&id) else { return };
     let window = p.sync.last_window % 100 + 1;
-    let lifts_lid = p.gamemode != GameMode::Spectator;
+    let lifts_lid = p.gamemode != GameMode::Spectator && !matches!(kind, Kind::Custom | Kind::Merchant);
     p.sync.last_window = window;
     p.menu = Some(Menu { id: window, kind, dim, pos, source, items, station, remote: vec![], data: vec![], state: 0, menu_id, lifts_lid });
     p.send(Packet::new(s2c::OPEN_SCREEN).varint(window).varint(ty as i32).nbt(&title));
@@ -383,6 +387,24 @@ pub fn open_custom(s: &mut Server, player: EntityId, title: Text, rows: u8, mut 
     let ty = menu::GENERIC_9X1 + rows as u16 - 1;
     let at = (p.body.dim, p.body.block_pos());
     open(s, player, Kind::Custom, ty, title.to_nbt(), at, Source::Loose, Station::default(), items, menu_id);
+}
+/// Opens a trading window and tells its number.
+pub fn open_merchant(s: &mut Server, player: EntityId, merchant: EntityId, title: &Text) -> Option<i32> {
+    let at = s.body(merchant).map(|b| (b.dim, b.block_pos()))?;
+    let items = vec![ItemStack::EMPTY; Kind::Merchant.loose()];
+    open(s, player, Kind::Merchant, menu::MERCHANT, title.to_nbt(), at, Source::Merchant(merchant), Station::default(), items, 0);
+    s.players.get(&player)?.menu.as_ref().map(|m| m.id)
+}
+/// Who a player trades with, and in which window.
+pub fn merchant(p: &Player) -> Option<(EntityId, i32)> {
+    let m = p.menu.as_ref()?;
+    if let Source::Merchant(e) = m.source { Some((e, m.id)) } else { None }
+}
+/// The player picked an offer from the list.
+pub fn select_trade(s: &mut Server, id: EntityId, i: i32) {
+    if let (Ok(i), true) = (usize::try_from(i), s.players.get(&id).is_some_and(|p| merchant(p).is_some())) {
+        act(s, id, |v| v.pick_trade(i));
+    }
 }
 /// Changes an item in the custom menu a player has open.
 pub fn set_custom_slot(s: &mut Server, player: EntityId, slot: usize, item: ItemStack) {
@@ -517,7 +539,7 @@ impl Menu {
                 }
             }
             Source::EnderChest => out.extend(ender),
-            Source::Loose => {}
+            Source::Merchant(_) | Source::Loose => {}
         }
         out.extend(&self.items);
         Some(out)
@@ -569,6 +591,10 @@ fn valid(s: &Server, p: &Player) -> bool {
     if m.kind == Kind::Custom {
         return !p.dead;
     }
+    if let Source::Merchant(e) = m.source {
+        let near = |b: &crate::entity::Body| b.dim == p.body.dim && distance(b.pos, p.body.pos) < 8.0;
+        return !p.dead && s.body(e).is_some_and(near) && s.mob(e).is_some_and(|m| m.alive() && m.villager.is_some());
+    }
     let same_block = window(s.block(m.dim, m.pos)).is_some_and(|w| w.0 == m.kind);
     let here = p.body.dim == m.dim && distance(p.body.eye(), center(m.pos)) <= 9.0;
     same_block && here && !p.dead && m.own(&s.worlds, &p.ender_chest).is_some()
@@ -594,6 +620,11 @@ fn view(s: &mut Server, id: EntityId) -> Option<View> {
     v.creative = p.creative();
     v.levels = p.vitals.xp_level;
     v.maps = maps;
+    if let Some((e, _)) = merchant(p) {
+        // they change with time and by trading
+        v.station.trades = s.mob(e).and_then(|m| m.villager.as_ref()).map_or(vec![], |m| m.offers.clone());
+        v.refresh();
+    }
     Some(v)
 }
 
@@ -614,11 +645,12 @@ fn store(s: &mut Server, id: EntityId, v: View) {
         m.items = own.split_off(own.len() - m.items.len());
         match &m.source {
             Source::Blocks(list) => {
-                let each = (own.len() / list.len()).max(1);
-                stored = own.into_iter().enumerate().map(|(i, item)| ((list[(i / each).min(list.len() - 1)], i % each), item)).collect();
+                // the same slots as in `Menu::own`
+                let slots = |p: &BlockPos| s.worlds[m.dim as usize].chunk_at(*p).and_then(|c| c.block_entities.get(p)).map_or(0, |b| b.items.len());
+                stored = list.iter().flat_map(|p| (0..slots(p)).map(move |i| (*p, i))).zip(own).collect();
             }
             Source::EnderChest => p.ender_chest = own,
-            Source::Loose => {}
+            Source::Merchant(_) | Source::Loose => {}
         }
     }
     if v.levels != p.vitals.xp_level {
@@ -632,7 +664,11 @@ fn store(s: &mut Server, id: EntityId, v: View) {
     }
     for item in v.drops {
         let item = crate::maps::finished(s, item);
-        s.throw_item(id, item);
+        if s.allowed(Event::DropItem { player: id, item: item.clone(), cancelled: false }) {
+            s.throw_item(id, item);
+        } else {
+            s.give(id, item);
+        }
     }
     let (dim, pos) = at;
     for fx in v.fx {
@@ -652,6 +688,11 @@ fn store(s: &mut Server, id: EntityId, v: View) {
             Fx::Brewed(potion) => {
                 let name = gourd_data::name_of("potion", potion);
                 crate::progress::trigger(s, id, "brewed_potion", crate::progress::Facts { name, ..Default::default() });
+            }
+            Fx::Traded(i) => {
+                if let Some((e, _)) = s.players.get(&id).and_then(merchant) {
+                    crate::mobs::trade::sold(s, id, e, i);
+                }
             }
             Fx::Xp(n) => crate::survival::add_xp(s, id, n),
             Fx::Sound(n) => s.sound(dim, center(pos), n, 4, 1.0, 1.0, None),

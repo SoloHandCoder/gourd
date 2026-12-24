@@ -205,6 +205,17 @@ fn finish(s: &mut Server, id: EntityId, hand: i32) {
             Some(id),
         );
     }
+    // before the effects: whoever dies of them must not keep it
+    consume(s, id, hand);
+    let rest = component(&i, "use_remainder")["id"].as_str().and_then(|n| id_of("item", n));
+    if let (Some(rest), Some(p)) = (rest, s.players.get(&id).filter(|p| !p.creative())) {
+        let slot = p.inventory.hand_slot(hand);
+        if p.inventory.slots[slot].is_empty() {
+            s.set_slot(id, slot, ItemStack::new(rest, 1));
+        } else {
+            s.give(id, ItemStack::new(rest, 1));
+        }
+    }
     effects::apply_list(s, id, &eat["on_consume_effects"]);
     if component(&i, "potion_contents").is_object() {
         for e in effects::potion_contents(&i).1 {
@@ -217,16 +228,6 @@ fn finish(s: &mut Server, id: EntityId, hand: i32) {
     own_cooldown(s, id, &i);
     used(s, id, i.id);
     trigger(s, id, "consume_item", Facts { item: Some(&i), ..Default::default() });
-    consume(s, id, hand);
-    let rest = component(&i, "use_remainder")["id"].as_str().and_then(|n| id_of("item", n));
-    if let (Some(rest), Some(p)) = (rest, s.players.get(&id).filter(|p| !p.creative())) {
-        let slot = p.inventory.hand_slot(hand);
-        if p.inventory.slots[slot].is_empty() {
-            s.set_slot(id, slot, ItemStack::new(rest, 1));
-        } else {
-            s.give(id, ItemStack::new(rest, 1));
-        }
-    }
 }
 fn stew_effects(i: &ItemStack) -> Vec<effects::Effect> {
     let read = |b: &[u8]| -> anyhow::Result<Vec<effects::Effect>> {
@@ -448,13 +449,14 @@ pub fn block_with_shield(s: &mut Server, id: EntityId, amount: f32, cause: Cause
     if !rules.is_object() || (u.ticks as f64) < delay || cause.is("bypasses_shield") {
         return false;
     }
-    let Some(source) = cause.direct.and_then(|d| s.body(d)) else { return false };
+    let Some(from) = cause.origin(s) else { return false };
     let yaw = (p.body.yaw as f64).to_radians();
-    let to = [source.pos[0] - p.body.pos[0], source.pos[2] - p.body.pos[2]];
+    let to = [from[0] - p.body.pos[0], from[2] - p.body.pos[2]];
     if -yaw.sin() * to[0] + yaw.cos() * to[1] <= 0.0 {
         return false;
     }
-    let disable = component(&source.equipment[0], "weapon")["disable_blocking_for_seconds"].as_f64().filter(|_| cause.direct == cause.attacker);
+    let source = cause.direct.filter(|_| cause.direct == cause.attacker).and_then(|d| s.body(d));
+    let disable = source.and_then(|a| component(&a.equipment[0], "weapon")["disable_blocking_for_seconds"].as_f64());
     used(s, id, shield.id);
     if amount >= 3.0 {
         s.wear_equipment(id, u.hand as usize, 1 + amount as i32);

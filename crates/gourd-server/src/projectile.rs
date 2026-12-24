@@ -8,7 +8,7 @@ use crate::stats::{Hit, enchant, enchant_bonus};
 use crate::survival::{Cause, add_effect, hurt, ignite, knockback, submerged};
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{Aabb, State, block_of, component, damage_type, effect, enchantment, entity, info, item, metadata, sound};
-use gourd_protocol::{ItemStack, Packet};
+use gourd_protocol::{ItemStack, Nbt, Packet};
 use gourd_world::{BlockPos, Dim};
 
 /// Who may collect a stuck arrow.
@@ -94,6 +94,9 @@ pub fn spawn(s: &mut Server, kind: u16, dim: Dim, pos: Vec3, vel: Vec3, mut p: P
     let mut b = Body::new(kind, dim, pos);
     b.vel = vel;
     aim(&mut b, vel, 1.0);
+    if let Some(o) = p.owner.and_then(|o| s.body(o)).filter(|_| is_arrow(kind)) {
+        b.nbt = gourd_protocol::compound! { "Owner" => crate::mobs::save::from_uuid(o.uuid) };
+    }
     if kind == entity::FIREWORK_ROCKET {
         p.fuse = crate::using::rocket_life(&p.item);
         s.sound(dim, pos, sound::ENTITY_FIREWORK_ROCKET_LAUNCH, 8, 3.0, 1.0, None);
@@ -101,6 +104,43 @@ pub fn spawn(s: &mut Server, kind: u16, dim: Dim, pos: Vec3, vel: Vec3, mut p: P
     dress(&mut b, &p);
     crate::devices::vibration::emit(s, dim, gourd_data::game_event::PROJECTILE_SHOOT, pos, p.owner);
     s.spawn(b, Kind::Projectile(Box::new(p)))
+}
+impl Projectile {
+    /// Something lying around that a player may still want back?
+    pub(crate) fn collectable(&self, kind: u16) -> bool {
+        is_arrow(kind) && self.pickup == Pickup::Always
+    }
+    /// Adds what vanilla saves of arrows and tridents.
+    pub(crate) fn save(&self, kind: u16, n: &mut Nbt) {
+        if !is_arrow(kind) {
+            return;
+        }
+        n.set("item", self.item.to_nbt());
+        n.set("damage", self.damage as f64);
+        n.set("crit", self.crit);
+        let pickup: i8 = match self.pickup {
+            Pickup::Never => 0,
+            Pickup::Always => 1,
+            Pickup::Creative => 2,
+        };
+        n.set("pickup", pickup);
+        n.set("PierceLevel", self.pierce as i8);
+        n.set("inGround", self.stuck.is_some());
+        if !self.weapon.is_empty() {
+            n.set("weapon", self.weapon.to_nbt());
+        }
+        if kind == entity::TRIDENT {
+            n.set("DealtDamage", self.spent);
+        }
+    }
+}
+/// The player who shot it, also after they left and came back.
+fn shooter(s: &Server, id: EntityId, p: &Projectile) -> Option<EntityId> {
+    let by_id = p.owner.filter(|o| s.players.contains_key(o));
+    by_id.or_else(|| {
+        let owner = s.body(id)?.nbt.get("Owner").and_then(crate::mobs::save::uuid)?;
+        s.players.values().find(|p| p.body.uuid == owner).map(|p| p.body.id)
+    })
 }
 /// Makes an entity of a projectile's kind that was made from data fly like others; `None` for other kinds.
 pub(crate) fn from_nbt(b: &mut Body) -> Option<Projectile> {
@@ -127,6 +167,9 @@ pub(crate) fn from_nbt(b: &mut Body) -> Option<Projectile> {
         },
         accel: if thrown { [0.0; 3] } else { b.vel.map(|v| v / speed * power) },
         pierce: n.i64("PierceLevel").unwrap_or(0) as i32,
+        weapon: n.get("weapon").map_or(ItemStack::EMPTY, ItemStack::from_nbt),
+        loyalty: if b.kind == entity::TRIDENT { crate::stats::enchant(&item, gourd_data::enchantment::LOYALTY) } else { 0 },
+        spent: n.i64("DealtDamage") == Some(1),
         item,
         fuse,
         ..Default::default()
@@ -252,8 +295,17 @@ fn tick_one(s: &mut Server, dim: Dim, id: EntityId) {
     let Kind::Projectile(p) = &e.kind else { return };
     let mut p = (**p).clone();
     let (kind, blue) = (e.body.kind, crate::bosses::dangerous(&e.body));
-    if e.body.pos[1] < (dim.min_y() - 64) as f64 || e.body.age > 6000 || !s.world(dim).loaded(e.body.block_pos()) {
+    // a loyal trident waits for its owner
+    let old = e.body.age > 6000 && p.loyalty == 0;
+    if e.body.pos[1] < (dim.min_y() - 64) as f64 || old {
         return remove(s, dim, id);
+    }
+    if !s.world(dim).loaded(e.body.block_pos()) {
+        // what somebody may want back stops at the edge of the loaded world
+        if !p.collectable(kind) {
+            remove(s, dim, id);
+        }
+        return;
     }
     match kind {
         entity::FISHING_BOBBER => return tick_bobber(s, dim, id, p),
@@ -356,7 +408,7 @@ fn hit_entity(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, target
     let Some(b) = s.body(id) else { return false };
     let (kind, pos, vel) = (b.kind, b.pos, b.vel);
     let Some(victim) = s.body(target).map(|b| b.kind) else { return true };
-    let cause = |k: u16| Cause { kind: k, attacker: p.owner, direct: Some(id) };
+    let cause = |k: u16| Cause { kind: k, attacker: p.owner, direct: Some(id), at: None };
     let blows_up = is_fireball(kind) || kind == entity::FIREWORK_ROCKET;
     if !blows_up && crate::bosses::crystal::strike(s, target, cause(damage_type::ARROW)) {
         return false;
@@ -594,7 +646,7 @@ fn splash(s: &mut Server, dim: Dim, p: &Projectile, pos: Vec3) {
         let scale = 1.0 - far / 4.0;
         for e in &list {
             if effects::instant(e.id) {
-                let cause = Cause { kind: damage_type::INDIRECT_MAGIC, attacker: p.owner, direct: None };
+                let cause = Cause { kind: damage_type::INDIRECT_MAGIC, attacker: p.owner, direct: None, at: None };
                 effects::apply_instant(s, t, *e, scale as f32, cause);
             } else {
                 let ticks = (e.ticks as f64 * scale * if lingering { 0.25 } else { 1.0 } + 0.5) as i32;
@@ -608,9 +660,10 @@ fn splash(s: &mut Server, dim: Dim, p: &Projectile, pos: Vec3) {
 
 /// Gives a stuck arrow to a player standing on it.
 fn collect(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile) -> bool {
-    let Some(pos) = s.body(id).map(|b| b.pos) else { return false };
+    let Some((pos, owned)) = s.body(id).map(|b| (b.pos, b.nbt.get("Owner").is_some())) else { return false };
+    let owner = shooter(s, id, p);
     let allowed = |q: &crate::player::Player| match p.pickup {
-        Pickup::Always => p.owner.is_none_or(|o| p.item.id != item::TRIDENT || o == q.body.id),
+        Pickup::Always => p.item.id != item::TRIDENT || !owned || owner == Some(q.body.id),
         Pickup::Creative => q.creative(),
         Pickup::Never => false,
     };
@@ -629,7 +682,7 @@ fn collect(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile) -> bool {
 }
 /// Loyalty: flies back to its owner. False if there is nobody to return to.
 fn return_trident(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile) -> bool {
-    let Some(o) = p.owner.and_then(|o| s.players.get(&o)).filter(|o| o.body.dim == dim && !o.dead) else { return false };
+    let Some(o) = shooter(s, id, p).and_then(|o| s.players.get(&o)).filter(|o| o.body.dim == dim && !o.dead) else { return false };
     let eye = o.body.eye();
     p.spent = true;
     let b = s.body_mut(id).unwrap();
@@ -691,7 +744,7 @@ fn firework_bang(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile) {
     }
     let pos = s.body(id).unwrap().pos;
     let damage = 5.0 + 2.0 * n as f32;
-    let cause = Cause { kind: damage_type::FIREWORKS, attacker: p.owner, direct: Some(id) };
+    let cause = Cause { kind: damage_type::FIREWORKS, attacker: p.owner, direct: Some(id), at: None };
     for (t, at) in living_near(s, dim, pos, 5.0) {
         let to = std::array::from_fn(|i| at[i] - pos[i] + if i == 1 { 0.9 } else { 0.0 });
         if raycast_solid(s.world(dim), pos, to).is_none() {

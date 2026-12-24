@@ -170,13 +170,19 @@ pub struct Cause {
     pub attacker: Option<EntityId>,
     /// What touched the target (the arrow itself).
     pub direct: Option<EntityId>,
+    /// Where it came from, if that isn't where `direct` is.
+    pub at: Option<Vec3>,
 }
 impl Cause {
     pub fn new(kind: u16) -> Self {
-        Self { kind, attacker: None, direct: None }
+        Self { kind, attacker: None, direct: None, at: None }
     }
     pub fn by(kind: u16, attacker: EntityId) -> Self {
-        Self { kind, attacker: Some(attacker), direct: Some(attacker) }
+        Self { kind, attacker: Some(attacker), direct: Some(attacker), at: None }
+    }
+    /// Where it came from: this decides about knockback and shields.
+    pub fn origin(&self, s: &Server) -> Option<Vec3> {
+        self.at.or_else(|| Some(s.body(self.direct?)?.pos))
     }
     /// Is the damage type in a `damage_type` tag?
     pub fn is(&self, tag: &str) -> bool {
@@ -222,7 +228,9 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     if let Some(done) = crate::devices::hurt(s, target, amount, cause) {
         return done;
     }
-    let Some(old) = health(s, target).filter(|h| *h > 0.0) else { return false };
+    if health(s, target).is_none_or(|h| h <= 0.0) {
+        return false;
+    }
     let unstoppable = cause.is("bypasses_invulnerability");
     let b = s.body(target).expect("living entities have a body");
     let is_fire = cause.is("is_fire");
@@ -268,9 +276,8 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     let mut e = Event::Damage { target, source: cause.attacker, amount, cancelled: false };
     s.fire(&mut e);
     let Event::Damage { mut amount, cancelled: false, .. } = e else { return false };
-    if health(s, target).is_none() {
-        return false;
-    }
+    // a plugin may have healed, killed or removed it meanwhile
+    let Some(old) = health(s, target).filter(|h| *h > 0.0) else { return false };
     let Some(shielded) = crate::bosses::shield(s, target, amount, cause) else { return false };
     amount = shielded;
     crate::sleep::wake(s, target);
@@ -356,11 +363,13 @@ fn reduce(s: &mut Server, target: EntityId, mut amount: f32, cause: Cause) -> f3
         let breach = cause.direct.and_then(|d| s.body(d)).map_or(0, |d| enchant(&d.equipment[0], enchantment::BREACH));
         amount = after_armor(amount, armor, toughness, 0.15 * breach as f32);
     }
-    let b = s.body(target).unwrap();
     if !cause.is("bypasses_effects") {
-        if let Some(l) = effects::level(b, effect::RESISTANCE).filter(|_| !cause.is("bypasses_resistance")) {
-            amount *= (1.0 - 0.2 * (l + 1) as f32).max(0.0);
+        if let Some(l) = effects::level(s.body(target).unwrap(), effect::RESISTANCE).filter(|_| !cause.is("bypasses_resistance")) {
+            let left = amount * (1.0 - 0.2 * (l + 1) as f32).max(0.0);
+            crate::progress::resisted(s, target, cause, amount - left);
+            amount = left;
         }
+        let b = s.body(target).unwrap();
         if !cause.is("bypasses_enchantments") {
             let hit = Hit { damage_type: Some(cause.kind), ..Default::default() };
             let points: f64 = (2..6).map(|i| enchant_bonus(&b.equipment[i], i, "damage_protection", hit)).sum();
@@ -378,7 +387,8 @@ fn after_armor(damage: f32, armor: f32, toughness: f32, pierce: f32) -> f32 {
 fn show_damage(s: &mut Server, target: EntityId, cause: Cause) {
     let id = |e: Option<EntityId>| e.map_or(0, |e| e + 1);
     let p = Packet::new(s2c::DAMAGE_EVENT).varint(target).varint(cause.kind as i32).varint(id(cause.attacker)).varint(id(cause.direct));
-    s.send_watchers(target, p.bool(false), true);
+    let p = p.bool(cause.at.is_some());
+    s.send_watchers(target, cause.at.into_iter().flatten().fold(p, Packet::f64), true);
 }
 fn cry(s: &Server, id: EntityId, dead: bool, cause: Cause) {
     let Some(b) = s.body(id).filter(|b| !b.marked(crate::entity::mark::SILENT)) else { return };
@@ -425,8 +435,9 @@ pub fn knockback(s: &mut Server, id: EntityId, power: f64, x: f64, z: f64) {
     b.push = true;
 }
 fn knock_from(s: &mut Server, target: EntityId, power: f64, cause: Cause) {
-    let (Some(b), Some(d)) = (s.body(target), cause.direct.and_then(|d| s.body(d))) else { return };
-    let (mut x, mut z) = if cause.is("is_projectile") { (d.vel[0], d.vel[2]) } else { (b.pos[0] - d.pos[0], b.pos[2] - d.pos[2]) };
+    let (Some(b), Some(from)) = (s.body(target), cause.origin(s)) else { return };
+    let shot = cause.direct.and_then(|d| s.body(d)).filter(|_| cause.is("is_projectile"));
+    let (mut x, mut z) = shot.map_or((b.pos[0] - from[0], b.pos[2] - from[2]), |d| (d.vel[0], d.vel[2]));
     if x.hypot(z) < 1e-3 {
         (x, z) = (rand::random::<f64>() - 0.5, rand::random::<f64>() - 0.5);
     }
@@ -494,7 +505,7 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     p.body.living.fire = 0;
     p.body.meta.set(metadata::ENTITY_DATA_POSE, |m| m.varint(7));
     let (dim, eye) = (p.body.dim, p.body.eye());
-    let xp = (p.vitals.xp_level * 7).min(100);
+    let xp = p.vitals.xp_level.saturating_mul(7).min(100);
     if !rules.keep_inventory {
         (p.vitals.xp_level, p.vitals.xp_progress, p.vitals.xp_total) = (0, 0.0, 0);
     }
@@ -581,7 +592,7 @@ pub fn level_cost(level: i32) -> i32 {
     match level {
         ..15 => 7 + 2 * level,
         15..30 => 37 + 5 * (level - 15),
-        _ => 112 + 9 * (level - 30),
+        _ => 9i32.saturating_mul(level - 30).saturating_add(112),
     }
 }
 /// Gives (or takes) experience points.
@@ -596,11 +607,11 @@ pub fn add_xp(s: &mut Server, player: EntityId, points: i32) {
         v.xp_level -= 1;
         have += level_cost(v.xp_level) as i64;
     }
-    while have >= level_cost(v.xp_level) as i64 {
+    while have >= level_cost(v.xp_level) as i64 && v.xp_level < i32::MAX {
         have -= level_cost(v.xp_level) as i64;
-        v.xp_level += 1;
+        v.xp_level = v.xp_level.saturating_add(1);
     }
-    v.xp_progress = (have.max(0) as f64 / level_cost(v.xp_level) as f64) as f32;
+    v.xp_progress = (have.max(0) as f64 / level_cost(v.xp_level) as f64).min(1.0) as f32;
     let level = v.xp_level;
     send_xp(p);
     if level / 5 > before / 5 {

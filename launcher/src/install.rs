@@ -83,13 +83,19 @@ impl Folder {
     pub fn recover(&self) {
         // Windows can't delete a running program, so this is left to the next start
         let _ = fs::remove_file(self.old_launcher());
-        let interrupted = self.path.join(WORK).is_dir();
+        // the old server is also left over if it couldn't be put back, or not be deleted because it still ran
+        let interrupted = self.path.join(WORK).is_dir() || self.backup().is_file();
         // if this fails, another launcher is at work here
         let Some(_work) = interrupted.then(|| Work::begin(self)).and_then(Result::ok) else { return };
-        if self.server().exists() {
+        if !self.backup().is_file() || self.is_running() {
+            return;
+        }
+        // the new server may have been put in place without ever proving that it works
+        let works = |server: &Path| process::output(server, &self.path, &["init"]).is_ok();
+        if self.server().is_file() && works(&self.server()) {
             let _ = fs::remove_file(self.backup());
-        } else if self.backup().is_file() {
-            let _ = fs::rename(self.backup(), self.server());
+        } else if !self.server().is_file() || works(&self.backup()) {
+            let _ = rename(&self.backup(), &self.server());
         }
     }
 
@@ -161,7 +167,9 @@ impl Folder {
         };
         let own = Version::parse(env!("CARGO_PKG_VERSION"))?;
         let server = release.version > version;
-        let launcher = release.version > own && release.asset(&launcher_asset()).is_some();
+        // the file is newer than the running launcher after an update, until the next start
+        let outdated = || release.version > own && version_of(&self.launcher, &self.path).map_or(true, |v| release.version > v);
+        let launcher = release.asset(&launcher_asset()).is_some() && outdated();
         if !server && !launcher {
             return run(None);
         }
@@ -234,6 +242,8 @@ pub fn install_server(folder: &Folder, source: &Source, release: &Release, cance
     let plugins = folder.path.join(Settings::load(&folder.path)?.plugin_dir);
     let had_plugins = plugins.exists();
     let (server, backup) = (folder.server(), folder.backup());
+    // the download took a while, and another launcher may have started the server
+    ensure!(!folder.is_running(), "The server was started in the meantime. Stop it first.");
     let swap = Swap::new(&server, &backup, &new).context("The server can't be put in place.")?;
     report(Step::Place, 1.0);
     let finish = || {

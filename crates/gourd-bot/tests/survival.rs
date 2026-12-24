@@ -148,6 +148,8 @@ fn eating_and_potions() {
     spawned(&mut b, entity::PLAYER);
     a.use_item();
     assert_eq!(wait_item(&mut a, item::GOLDEN_APPLE), 1);
+    // they come after the item, as it has to be gone before an effect can kill
+    a.idle(100).unwrap();
     let e = a.log.iter().filter(|p| p.0 == s2c::UPDATE_MOB_EFFECT).count();
     assert_eq!(e, 2, "regeneration and absorption");
     a.send(Packet::new(c2s::SET_CARRIED_ITEM).u16(1));
@@ -283,7 +285,9 @@ fn creative_players_are_safe() {
     a.move_to([3.5, -60.0, 0.5], true);
     a.log.clear();
     a.idle(500).unwrap();
-    assert!(!a.log.iter().any(|(id, _)| matches!(*id, s2c::DAMAGE_EVENT | s2c::SET_HEALTH)));
+    // the full health sent on joining may come late on a busy machine
+    let hurt = |d: &[u8]| Reader::new(d).f32().unwrap() < 20.0;
+    assert!(!a.log.iter().any(|(id, d)| *id == s2c::DAMAGE_EVENT || *id == s2c::SET_HEALTH && hurt(d)));
 }
 
 #[test]

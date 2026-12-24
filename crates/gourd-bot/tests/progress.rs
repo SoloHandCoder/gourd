@@ -374,6 +374,10 @@ fn deeds_among_mobs() {
     }
     assert!(r.done("husbandry/tame_an_animal"));
 
+    survival::add_effect(&mut r.s, wolf, gourd_data::effect::RESISTANCE, 0, 100);
+    survival::hurt(&mut r.s, wolf, 5.0, Cause { kind: damage_type::PLAYER_ATTACK, attacker: Some(me), direct: Some(me), at: None });
+    assert_eq!(r.count("damage_dealt_resisted"), 10);
+
     // dying resets some clocks, and says by whom
     let zombie = spawn(&mut r, e::ZOMBIE, 2.0);
     survival::hurt(&mut r.s, me, 1000.0, Cause::by(damage_type::MOB_ATTACK, zombie));
@@ -441,4 +445,22 @@ fn loot_becomes_an_explorer_map() {
     let packet = got.iter().find(|p| p.0 == s2c::MAP_ITEM_DATA).expect("the map is sent");
     // the player, far off the map, and the cross
     assert_eq!(map_packet(&packet.1), (0, 1, false, Some(2), (128, 128, 16384)));
+}
+
+/// The block changes when it is used, but the advancement asks for what it was.
+#[test]
+fn waxing_and_scraping() {
+    let mut r = Rig::survival();
+    let mut click = |name: &str, tool| {
+        let at = gourd_server::entity::block_pos(r.s.players[&r.bot.entity_id].body.pos);
+        let at = (at.0 + 1, at.1, at.2 + 1);
+        r.s.set_block(W, at, gourd_data::block_by_name(name).unwrap().default);
+        r.hold(ItemStack::new(tool, 1));
+        r.settle();
+        r.bot.click_block(at, 1);
+        r.settle();
+        (r.done("husbandry/wax_on"), r.done("husbandry/wax_off"))
+    };
+    assert_eq!(click("copper_block", item::HONEYCOMB), (true, false));
+    assert_eq!(click("waxed_copper_block", item::IRON_AXE), (true, true));
 }

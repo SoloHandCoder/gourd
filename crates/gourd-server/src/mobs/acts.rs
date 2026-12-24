@@ -321,12 +321,14 @@ pub fn convert(s: &mut Server, id: EntityId, into: u16) {
     }
     let Some(old) = s.entity_mut(id) else { return };
     old.removed = true;
-    let (dim, pos, yaw, gear) = (old.body.dim, old.body.pos, old.body.yaw, old.body.equipment.clone());
+    let (dim, pos, yaw, gear, leash) = (old.body.dim, old.body.pos, old.body.yaw, old.body.equipment.clone(), old.body.leash);
+    let kept = ["drop_chances", "CanPickUpLoot"].map(|k| (k, old.body.nbt.get(k).cloned()));
     let Some(m) = old.mob() else { return };
     let (small, name, persistent, villager, age) = (m.small, m.name.clone(), m.persistent, m.villager.clone(), m.age);
     let healer = m.cure.and_then(|c| c.1);
     let new = spawn_with(s, dim, pos, into, |b, m| {
-        (b.yaw, b.equipment) = (yaw, gear);
+        (b.yaw, b.equipment, b.leash) = (yaw, gear, leash);
+        kept.into_iter().filter_map(|(k, v)| Some((k, v?))).for_each(|(k, v)| b.nbt.set(k, v));
         // villagers grow up, their undead cousins don't
         m.small = into != e::VILLAGER && (small || into == e::ZOMBIE_VILLAGER && age < 0);
         m.age = if into == e::VILLAGER && small { -24000 } else { 0 };
@@ -456,10 +458,21 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
     let on_fire = b.meta.get(gourd_data::metadata::ENTITY_DATA_SHARED_FLAGS_ID).and_then(|mut r| r.u8().ok()).unwrap_or(0) & 1 != 0;
     // saddles, armour and what it picked up
     let gear: Vec<ItemStack> = b.gear.to_vec();
-    let mut worn: Vec<ItemStack> = b.equipment.iter().filter(|i| !i.is_empty() && by_player && random_range(0..1000) < 85).cloned().collect();
-    // they didn't take care of their things
-    for (i, max) in worn.iter_mut().map(|i| (stats::max_damage(i), i)).filter(|w| w.0 > 0).map(|(max, i)| (i, max)) {
-        i.set_damage(max - random_range(0..1 + random_range(0..(max - 3).max(1))));
+    let chances = b.nbt.get("drop_chances");
+    let mut worn = vec![];
+    for (slot, item) in b.equipment.iter().enumerate().filter(|i| !i.1.is_empty()) {
+        // above 1 it always drops, and unharmed: something it was given or picked up
+        let chance = chances.and_then(|c| c.f64(super::save::SLOTS[slot])).unwrap_or(0.085);
+        if !(by_player || chance > 1.0) || rand::random::<f64>() >= chance {
+            continue;
+        }
+        let mut item = item.clone();
+        let max = stats::max_damage(&item);
+        if max > 0 && chance <= 1.0 {
+            // they didn't take care of their things
+            item.set_damage(max - random_range(0..1 + random_range(0..(max - 3).max(1))));
+        }
+        worn.push(item);
     }
     super::dismount(s, id);
     for p in s.body(id).map_or(vec![], |b| b.passengers.clone()) {

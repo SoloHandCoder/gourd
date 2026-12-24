@@ -395,6 +395,9 @@ fn nobody(s: &Server) -> Stack {
 }
 /// Runs the functions of the load and tick tags and those that are due.
 pub fn tick(s: &mut Server) {
+    if !s.ticking.runs() {
+        return;
+    }
     if s.functions.fresh {
         s.functions.fresh = false;
         call(s, "#load");
@@ -460,7 +463,7 @@ pub(super) fn register(c: &mut Commands) {
         reload(c.s);
         Ok(0)
     });
-    c.add("datapack", 3, "Turns data packs on and off")
+    c.add("datapack", 2, "Turns data packs on and off")
         .on("enable <name:quoted@packs_off> [place:first|last]", |c| enable(c))
         .on("enable <name:quoted@packs_off> <place:before|after> <existing:quoted@packs_on>", |c| enable(c))
         .on("disable <name:quoted@packs_on>", |c| {
@@ -522,6 +525,9 @@ fn enable(c: &mut Ctx) -> Outcome {
     Ok(0)
 }
 fn create(c: &mut Ctx) -> Outcome {
+    if c.at.level < 4 {
+        return Err(tr!("command.unknown.command"));
+    }
     let name = c.str("id");
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_- ".contains(&b)) {
         return Err(tr!("commands.datapack.create.invalid_name", name));

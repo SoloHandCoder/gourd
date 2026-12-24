@@ -120,22 +120,30 @@ pub fn use_on(s: &mut Server, player: EntityId, hand: i32, at: BlockPos) -> bool
     vibration::emit(s, dim, game_event::BLOCK_ATTACH, center(at), Some(player));
     true
 }
+/// Shears cut every lead that is tied to an entity. False if there is none.
+pub fn cut(s: &mut Server, target: EntityId) -> bool {
+    let Some((dim, tied)) = s.body(target).map(|b| (b.dim, b.leash.is_some())) else { return false };
+    let mut all = held_by(s, dim, target);
+    all.extend(tied.then_some(target));
+    let any = !all.is_empty();
+    all.into_iter().for_each(|t| untie(s, t, true));
+    if any {
+        play(s, target, sound::ITEM_SHEARS_SNIP);
+    }
+    any
+}
 /// Right click on an entity. True if it had to do with leads.
 pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32) -> bool {
     let (Some(p), Some(t)) = (s.players.get(&player), s.entity(target)) else { return false };
     let (dim, sneaking, creative, held) = (p.body.dim, p.sneaking, p.creative(), usage::held(s, player, hand).id);
     let leash = t.body.leash.map(|l| l.holder);
     let leads = can_be_led(t);
-    let knot = t.body.kind == e::LEASH_KNOT;
-    if held == item::SHEARS && (leash.is_some() || !held_by(s, dim, target).is_empty()) {
-        let mut all = held_by(s, dim, target);
-        all.extend(leash.map(|_| target));
-        all.into_iter().for_each(|t| untie(s, t, true));
-        play(s, target, sound::ITEM_SHEARS_SNIP);
+    let (knot, baby) = (t.body.kind == e::LEASH_KNOT, t.mob().is_some_and(|m| m.baby()));
+    if held == item::SHEARS && cut(s, target) {
         s.wear_equipment(player, hand as usize, 1);
         return true;
     }
-    if knot || sneaking && leads && !t.mob().is_some_and(|m| m.baby()) {
+    if knot || sneaking && leads && !baby {
         let done = pass_on(s, dim, player, target) || knot && !sneaking && pass_on(s, dim, target, player);
         if done {
             play(s, target, sound::ITEM_LEAD_TIED);

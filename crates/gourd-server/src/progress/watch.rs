@@ -327,9 +327,19 @@ pub struct Harm {
     pub absorbed: f32,
     pub blocked: bool,
 }
+fn tenths(f: f32) -> i32 {
+    (f * 10.0).round().min(1e8) as i32
+}
+/// The resistance effect took away some damage.
+pub fn resisted(s: &mut Server, target: EntityId, cause: Cause, amount: f32) {
+    if s.players.contains_key(&target) {
+        count(s, target, "damage_resisted", tenths(amount));
+    } else if let Some(a) = cause.attacker {
+        count(s, a, "damage_dealt_resisted", tenths(amount));
+    }
+}
 /// Something living was hurt, or a shield saved it.
 pub fn hurt(s: &mut Server, target: EntityId, cause: Cause, h: Harm) {
-    let tenths = |f: f32| (f * 10.0).round().min(1e8) as i32;
     let blow = Some(Blow { cause, dealt: h.dealt, taken: h.taken, blocked: h.blocked });
     if s.players.contains_key(&target) {
         if h.blocked {

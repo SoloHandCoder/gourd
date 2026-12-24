@@ -285,6 +285,11 @@ impl View {
         if a.is_empty() && b.is_empty() || !b.is_empty() && !self.can_take(i) || !a.is_empty() && !self.accepts(i, &a) {
             return;
         }
+        if self.kind.result() == Some(i) {
+            // in its place before the remains of the ingredients look for an empty slot
+            self.inv[with] = std::mem::take(self.slot_mut(i));
+            return self.made(&b);
+        }
         let max = if a.is_empty() { 0 } else { self.limit(i, &a) };
         let got = self.take(i, i32::MAX);
         let mut rest = a.clone();
@@ -306,7 +311,7 @@ impl View {
 
     /// Double click: gathers matching items on the cursor.
     fn pickup_all(&mut self, i: usize, backward: bool) {
-        if self.cursor.is_empty() || !self.slot(i).is_empty() && self.can_take(i) {
+        if self.cursor.is_empty() || self.kind == Kind::Merchant || !self.slot(i).is_empty() && self.can_take(i) {
             return;
         }
         for full in [false, true] {
@@ -376,7 +381,7 @@ impl View {
     }
 
     /// Moves items into slots `from..to`: onto the same items first, then into one empty slot.
-    fn move_to(&mut self, item: &mut ItemStack, from: usize, to: usize, backward: bool) -> bool {
+    pub(super) fn move_to(&mut self, item: &mut ItemStack, from: usize, to: usize, backward: bool) -> bool {
         let before = item.count;
         let order: Vec<usize> = if backward { (from..to).rev().collect() } else { (from..to).collect() };
         let stackable = item.max_stack() > 1;
@@ -457,6 +462,7 @@ impl View {
             return vec![(own, end, backward)];
         }
         match self.kind {
+            Kind::Merchant => vec![other],
             Kind::Crafting => vec![(1, 10, false), other],
             Kind::Furnace(kind) => {
                 if crafting::cooking(kind, item).is_some() {
@@ -512,16 +518,16 @@ impl View {
             if !right && !slot.is_empty() {
                 if self.can_take(i) {
                     let n = Bundle::of(&bundle).room_for(&slot).min(slot.count);
-                    if n > 0 && (!self.is_result(i) || n == slot.count) {
-                        let item = self.take(i, n);
-                        Bundle::edit(&mut bundle, |b| b.insert(item));
+                    let part = ItemStack { count: n, ..slot.clone() };
+                    if n > 0 && (!self.is_result(i) || n == slot.count) && Bundle::edit(&mut bundle, |b| b.insert(part)).is_some() {
+                        self.take(i, n);
                         self.cursor = bundle;
                     }
                 }
                 return true;
             }
             if right && slot.is_empty() {
-                let Some(item) = Bundle::edit(&mut bundle, |b| b.remove(None)) else { return true };
+                let Some(item) = take_from_bundle(&mut bundle) else { return true };
                 if self.accepts(i, &item) && item.count <= self.limit(i, &item) {
                     self.cursor = bundle;
                     self.put(i, item);
@@ -536,14 +542,14 @@ impl View {
         let mut bundle = slot;
         if right {
             let chosen = self.bundle.take().filter(|b| b.0 == i).map(|b| b.1);
-            if let Some(item) = Bundle::edit(&mut bundle, |b| b.remove(chosen)) {
+            if let Some(item) = Bundle::edit(&mut bundle, |b| b.remove(chosen)).flatten() {
                 self.cursor = item;
             }
         } else {
             let n = Bundle::of(&bundle).room_for(&self.cursor).min(self.cursor.count);
-            let item = self.cursor.take(n);
-            if !item.is_empty() {
-                Bundle::edit(&mut bundle, |b| b.insert(item));
+            let part = ItemStack { count: n, ..self.cursor.clone() };
+            if n > 0 && Bundle::edit(&mut bundle, |b| b.insert(part)).is_some() {
+                self.cursor.take(n);
             }
         }
         self.put(i, bundle);
@@ -556,11 +562,16 @@ impl Bundle {
     fn of(s: &ItemStack) -> Self {
         Self(s.data(component::BUNDLE_CONTENTS).iter().flat_map(|n| n.as_list()).map(ItemStack::from_nbt).collect())
     }
-    fn edit<T>(s: &mut ItemStack, f: impl FnOnce(&mut Self) -> T) -> T {
+    /// `None`, and nothing changed, if the bundle would not hold exactly this afterwards.
+    fn edit<T>(s: &mut ItemStack, f: impl FnOnce(&mut Self) -> T) -> Option<T> {
         let mut b = Self::of(s);
         let out = f(&mut b);
-        s.set_data(component::BUNDLE_CONTENTS, b.0.iter().map(ItemStack::to_nbt).collect::<Vec<Nbt>>().into());
-        out
+        let mut new = s.clone();
+        new.set_data(component::BUNDLE_CONTENTS, b.0.iter().map(ItemStack::to_nbt).collect::<Vec<Nbt>>().into());
+        (Self::of(&new).0 == b.0).then(|| {
+            *s = new;
+            out
+        })
     }
     /// Fraction of a bundle one item fills.
     fn weight(s: &ItemStack) -> f64 {
@@ -588,7 +599,7 @@ impl Bundle {
 
 /// Takes out what lies on top of a bundle.
 pub fn take_from_bundle(bundle: &mut ItemStack) -> Option<ItemStack> {
-    Bundle::edit(bundle, |b| b.remove(None))
+    Bundle::edit(bundle, |b| b.remove(None)).flatten()
 }
 /// Shulker boxes can't go into other containers that are items.
 pub fn fits_in_items(s: &ItemStack) -> bool {
@@ -801,43 +812,175 @@ mod tests {
         assert_eq!((v.cursor.id, v.cursor.count), (DIRT, 24));
     }
 
+    #[test]
+    fn remains_of_a_recipe_dont_replace_its_result() {
+        let mut v = view(Kind::Crafting, 10);
+        v.own[1] = stack(HONEY_BOTTLE, 2);
+        v.refresh();
+        v.click(0, 0, input::SWAP);
+        assert_eq!((v.inv[36].id, v.inv[36].count, v.own[1].count), (SUGAR, 3, 1));
+        assert_eq!(total(&v, GLASS_BOTTLE), 1, "the empty bottle must not vanish");
+    }
+
+    #[test]
+    fn bundles_in_bundles() {
+        // each holds the one before it and some dirt
+        let mut v = view(Kind::Chest, 27);
+        let mut inner = stack(STONE, 3);
+        for n in 0..12 {
+            v.cursor = stack(BUNDLE, 1);
+            for item in [inner, stack(DIRT, 1)] {
+                v.own[0] = item;
+                v.click(0, 0, input::PICKUP);
+                assert!(v.own[0].is_empty(), "level {n}");
+            }
+            inner = v.cursor.clone();
+        }
+        for n in 0..12 {
+            v.own[0] = inner;
+            assert_eq!(take_from_bundle(&mut v.own[0]).map(|i| i.id), Some(DIRT), "level {n}");
+            inner = take_from_bundle(&mut v.own[0]).unwrap();
+        }
+        assert_eq!((inner.id, inner.count), (STONE, 3));
+    }
+
+    /// Bundles that can't be written down again are left alone, instead of losing or doubling what is in them.
+    #[test]
+    fn unreadable_items_stay_out_of_bundles() {
+        let mut odd = stack(STONE, 1);
+        odd.components.added = vec![(component::TOOL, vec![1, 2, 3])];
+        let mut v = view(Kind::Chest, 27);
+        v.own[0] = stack(BUNDLE, 1);
+        v.cursor = odd.clone();
+        v.click(0, 0, input::PICKUP);
+        assert_eq!((&v.cursor, &v.own[0]), (&odd, &stack(BUNDLE, 1)));
+        v.own[1] = odd.clone();
+        v.cursor = stack(BUNDLE, 1);
+        v.click(1, 0, input::PICKUP);
+        assert_eq!((&v.cursor, &v.own[1]), (&stack(BUNDLE, 1), &odd));
+    }
+
     /// Whatever a client sends, items are neither created nor lost.
     #[test]
     fn random_clicks_keep_items() {
+        let kinds = [
+            (Kind::Inventory, 0),
+            (Kind::Chest, 27),
+            (Kind::Chest, 54),
+            (Kind::Shulker, 27),
+            (Kind::Hopper, 5),
+            (Kind::Dispenser, 9),
+            (Kind::Crafting, 10),
+            (Kind::Furnace("smelting"), 3),
+            (Kind::Furnace("smoking"), 3),
+            (Kind::Brewing, 5),
+            (Kind::Anvil, 3),
+            (Kind::Grindstone, 3),
+            (Kind::Stonecutter, 2),
+            (Kind::Smithing, 4),
+            (Kind::Enchanting, 2),
+            (Kind::Loom, 4),
+            (Kind::Cartography, 3),
+            (Kind::Crafter, 10),
+            (Kind::Beacon, 1),
+            (Kind::Lectern, 1),
+            (Kind::Merchant, 3),
+        ];
+        for (kind, own) in kinds {
+            // nothing that can be crafted in the grids
+            let ids =
+                [DIRT, EGG, MUSIC_DISC_13, if matches!(kind, Kind::Inventory | Kind::Crafting | Kind::Crafter) { ENDER_PEARL } else { LAPIS_LAZULI }];
+            let mut v = view(kind, own);
+            v.station.disabled = 0b101;
+            for i in 9..45 {
+                v.inv[i] = stack(ids[i % 5 % 4], [60, 9, 1, 13, 0][i % 5]);
+            }
+            v.refresh();
+            hammer(v, 10_000, |v| ids.map(|i| total(v, i)).to_vec());
+        }
+    }
+
+    /// The same where things are made: what is used up has to be worth what comes out.
+    #[test]
+    fn random_clicks_make_nothing_from_nothing() {
+        for (kind, own) in [(Kind::Inventory, 0), (Kind::Crafting, 10)] {
+            let mut v = view(kind, own);
+            for i in 9..45 {
+                v.inv[i] = [stack(RAW_COPPER, 40), stack(RAW_COPPER_BLOCK, 7), ItemStack::EMPTY][i % 3].clone();
+            }
+            hammer(v, 40_000, |v| {
+                let result = v.slot(0);
+                let own = |id: u16| total(v, id) - if result.id == id { result.count } else { 0 };
+                vec![own(RAW_COPPER) + 9 * own(RAW_COPPER_BLOCK)]
+            });
+        }
+        let trade = |wants, also, gives| crate::mobs::trade::Offer { wants, also, gives, uses: 0, max_uses: 40, xp: 1, factor: 0.0 };
+        let mut v = view(Kind::Merchant, 3);
+        v.station.trades = vec![
+            trade(stack(DIRT, 7), ItemStack::EMPTY, stack(EGG, 2)),
+            trade(stack(EGG, 3), stack(DIRT, 2), stack(ENDER_PEARL, 1)),
+            trade(stack(ENDER_PEARL, 1), ItemStack::EMPTY, stack(DIRT, 20)),
+        ];
+        for i in 9..45 {
+            v.inv[i] = [stack(DIRT, 40), stack(EGG, 7), stack(ENDER_PEARL, 5)][i % 3].clone();
+        }
+        let sold = hammer(v, 40_000, |v| {
+            let used = |i: usize| v.station.trades[i].uses;
+            let own = |id: u16| total(v, id) - if v.own[2].id == id { v.own[2].count } else { 0 };
+            vec![own(DIRT) + 7 * used(0) + 2 * used(1) - 20 * used(2), own(EGG) - 2 * used(0) + 3 * used(1), own(ENDER_PEARL) - used(1) + used(2)]
+        });
+        assert!(sold.station.trades.iter().map(|t| t.uses).sum::<i32>() > 10);
+    }
+
+    /// Clicks around and checks that something never changes.
+    fn hammer(mut v: View, clicks: usize, worth: impl Fn(&View) -> Vec<i32>) -> View {
         use rand::{Rng, SeedableRng};
         let mut r = rand::rngs::StdRng::seed_from_u64(1);
-        for (kind, own) in
-            [(Kind::Chest, 27), (Kind::Inventory, 0), (Kind::Furnace("smelting"), 3), (Kind::Hopper, 5), (Kind::Enchanting, 2), (Kind::Shulker, 27)]
-        {
-            let mut v = view(kind, own);
-            // nothing that can be crafted in the grid
-            let ids = [COBBLESTONE, EGG, MUSIC_DISC_13, if kind == Kind::Inventory { COAL } else { LAPIS_LAZULI }];
-            for i in 9..45 {
-                let n = [60, 9, 1, 33, 0][i % 5];
-                v.inv[i] = stack(ids[i % 5 % 4], n);
+        let (kind, before) = (v.kind, worth(&v));
+        for n in 0..clicks {
+            if kind == Kind::Merchant && r.random_bool(0.1) {
+                v.pick_trade(r.random_range(0..4));
+                v.refresh();
             }
-            let before = ids.map(|i| total(&v, i));
-            for n in 0..20_000 {
-                let slot = if r.random_bool(0.1) { OUTSIDE } else { r.random_range(-2..v.len() as i32 + 2) };
-                v.click(slot, r.random_range(0..12), r.random_range(0..7));
-                assert_eq!(ids.map(|i| total(&v, i)), before, "{kind:?} click {n}");
-                assert!(v.own.iter().chain(&v.inv).chain([&v.cursor]).all(|s| s.count <= s.max_stack().max(0) || s.is_empty()));
-                for d in std::mem::take(&mut v.drops) {
-                    v.give(d);
-                }
-                v.drops.clear();
-                if n % 50 == 0 {
-                    let c = std::mem::take(&mut v.cursor);
-                    if !c.is_empty() {
-                        v.give(c);
-                    }
-                }
-                let lost = std::mem::take(&mut v.drops);
-                if !lost.is_empty() {
-                    v.cursor = lost[0].clone();
-                    assert_eq!(lost.len(), 1);
-                }
+            let slot = if r.random_bool(0.1) { OUTSIDE } else { r.random_range(-2..v.len() as i32 + 2) };
+            let (button, input) = (r.random_range(0..12), r.random_range(0..7));
+            v.click(slot, button, input);
+            assert_eq!(worth(&v), before, "{kind:?} click {n}: {slot} {button} {input}");
+            assert!(v.own.iter().chain(&v.inv).chain([&v.cursor]).all(|s| s.count <= s.max_stack().max(0) || s.is_empty()));
+            let mut floor = std::mem::take(&mut v.drops);
+            if n % 50 == 0 {
+                floor.push(std::mem::take(&mut v.cursor));
             }
+            // what doesn't fit stays on the floor until there is room
+            floor.into_iter().filter(|i| !i.is_empty()).for_each(|i| v.give(i));
         }
+        v
+    }
+
+    #[test]
+    fn trading() {
+        let trade =
+            |wants, gives, max_uses| crate::mobs::trade::Offer { wants, also: ItemStack::EMPTY, gives, uses: 0, max_uses, xp: 1, factor: 0.0 };
+        let mut v = view(Kind::Merchant, 3);
+        v.station.trades = vec![trade(stack(DIRT, 10), stack(EGG, 1), 4), trade(stack(DIRT, 10), stack(DIAMOND_SWORD, 1), 9)];
+        v.inv.fill(stack(STONE, 64));
+        (v.inv[9], v.inv[44]) = (stack(DIRT, 64), stack(DIRT, 25));
+        v.pick_trade(1);
+        v.refresh();
+        assert_eq!((v.own[0].count, v.inv[44].count, v.own[2].id), (64, 25, DIAMOND_SWORD));
+        // one free slot, so only one is bought
+        v.click(2, 0, input::QUICK_MOVE);
+        assert_eq!((v.own[0].count, v.station.trades[1].uses, total(&v, DIAMOND_SWORD)), (54, 1, 2));
+        assert!(v.drops.is_empty());
+        // number keys and throwing pay as well, until it is sold out
+        v.inv[44] = ItemStack::EMPTY;
+        v.pick_trade(0);
+        v.refresh();
+        v.inv[36] = ItemStack::EMPTY;
+        v.click(2, 0, input::SWAP);
+        assert_eq!((v.inv[36].id, v.inv[36].count, v.own[0].count), (EGG, 1, 44));
+        v.click(2, 1, input::THROW);
+        assert_eq!((v.drops.len(), v.station.trades[0].uses, v.own[0].count), (3, 4, 14));
+        assert_eq!(v.own[2].id, DIAMOND_SWORD, "the other offer can still be paid");
     }
 }

@@ -264,7 +264,8 @@ pub fn hurt(s: &mut Server, id: EntityId, amount: f32, cause: Cause) -> Option<b
     }
     let mut e = Event::Damage { target: id, source: cause.attacker, amount, cancelled: false };
     s.fire(&mut e);
-    if matches!(e, Event::Damage { cancelled: true, .. }) {
+    // a plugin may also have removed it
+    if e.is_cancelled() || s.entity(id).is_none_or(|e| e.removed) {
         return Some(false);
     }
     if s.body(id).is_some_and(|b| b.kind == e::CREAKING) {

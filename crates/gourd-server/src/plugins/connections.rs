@@ -505,6 +505,7 @@ pub fn open_channel(s: &mut Server, plugin: PluginId, channel: String) -> Result
         return Err(format!("the channel {channel} is already used by {}", p.info.name));
     }
     if let Some(p) = s.plugins.slot(plugin).filter(|p| !p.channels.contains(&channel)) {
+        super::room(p.channels.len(), "channels")?;
         p.channels.push(channel);
         refresh(s);
     }

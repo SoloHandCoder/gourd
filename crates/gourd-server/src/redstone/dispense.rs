@@ -2,7 +2,7 @@
 use super::signal::{DOWN, UP};
 use super::{facts, tnt};
 use crate::blocks::{center, offset};
-use crate::entity::Vec3;
+use crate::entity::{Body, EntityId, Vec3};
 use crate::server::Server;
 use gourd_data::{
     DISPENSE_BEHAVIORS, State, block, block_in_tag, block_of, entity, flag, id_of, info, item, prop, prop_int, prop_on, sound, state, with,
@@ -38,6 +38,8 @@ fn less(mut i: ItemStack) -> Outcome {
 pub fn dispense(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     let dir = facts(st).facing as usize;
     let src = Source { dim, pos: p, dir, target: offset(p, dir) };
+    // a trap nobody touched yet has its items still to come
+    crate::containers::fill_loot(s, dim, p);
     let items = super::signal::block_entity(s.world(dim), p).map_or(&[][..], |b| &b.items);
     let Some(slot) = (0..items.len()).filter(|i| !items[*i].is_empty()).choose(&mut rand::rng()) else {
         return s.level_event(dim, p, 1001, 0, None);
@@ -159,21 +161,11 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             Done(stack)
         }
         "insert_into_container" => {
-            let Some(size) = super::signal::block_entity(s.world(dim), target).map(|b| b.items.len()).filter(|n| *n > 0) else { return Pass };
-            // furnaces take fuel from the side and never into the result
-            let slots = match block_of(st).class {
-                "FurnaceBlock" | "SmokerBlock" | "BlastFurnaceBlock" if src.dir == DOWN => 0..1,
-                "FurnaceBlock" | "SmokerBlock" | "BlastFurnaceBlock" => 1..2,
-                "LecternBlock" | "CampfireBlock" => return Pass,
-                "JukeboxBlock" | "ChiseledBookShelfBlock" => {
-                    let one = stack.take(1);
-                    let rest = crate::containers::insert(s, dim, target, src.dir ^ 1, one);
-                    return if rest.is_empty() { Done(stack) } else { Stop };
-                }
-                _ => 0..size,
-            };
+            if !crate::containers::is_storage(s, dim, target) || block_of(st).class == "LecternBlock" {
+                return Pass;
+            }
             let one = stack.take(1);
-            if insert(s, dim, target, slots, one).is_empty() { Done(stack) } else { Stop }
+            if crate::containers::insert(s, dim, target, src.dir ^ 1, one).is_empty() { Done(stack) } else { Stop }
         }
         "shoot_projectile" => {
             let name = match stack.name() {
@@ -188,8 +180,9 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             let (spread, power) = (0.0172275 * num("uncertainty"), num("power"));
             let vel = direction(src.dir).map(|c| triangle(c, spread) * power);
             let damage = if name.ends_with("arrow") { 2.0 } else { 0.0 };
-            crate::combat::shoot(s, None, kind, dim, beyond(src, num("scale"), add), vel, damage);
-            less(stack)
+            let one = stack.take(1);
+            crate::combat::shoot_item(s, None, kind, dim, beyond(src, num("scale"), add), vel, damage, one);
+            Done(stack)
         }
         "empty_bucket" => empty_bucket(s, src, st, stack),
         "fill_bucket" => {
@@ -267,7 +260,7 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             let up = info(s.block(dim, offset(target, DOWN))).is(flag::AIR);
             let face = if up { src.dir } else { UP };
             s.set_block(dim, target, with(b.default, "facing", crate::blocks::FACE_NAMES[face]));
-            // a shulker box keeps what is in it: the item's container component belongs to the containers code
+            crate::containers::placed(s, dim, target, &stack);
             less(stack)
         }
         "charge_respawn_anchor" => {
@@ -304,24 +297,54 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             less(stack)
         }
         "equip" => {
-            let slot = match gourd_data::item_components(stack.id)["equippable"]["slot"].as_str() {
-                Some("head") => 5,
-                Some("chest") => 6,
-                Some("legs") => 7,
-                Some("feet") => 8,
-                _ => return Pass,
-            };
-            let hit = |b: &crate::entity::Body| b.dim == dim && crate::physics::overlaps(&crate::physics::body_box(b), &cell(target));
-            let Some(id) = s.players.values().find(|p| !p.dead && p.inventory.slots[slot].is_empty() && hit(&p.body)).map(|p| p.body.id) else {
+            let one = ItemStack { count: 1, ..stack.clone() };
+            if equip(s, dim, target, one) { less(stack) } else { Pass }
+        }
+        "shear" => {
+            if prop_int(st, "honey_level") >= 5 {
+                crate::blocks::usage::cut_honeycomb(s, dim, target, st, &stack);
+                s.set_block(dim, target, with(st, "honey_level", "0"));
+                crate::devices::hive::harvested(s, dim, target, None);
+            } else if !inside(s, dim, target).into_iter().any(|id| crate::devices::leash::cut(s, id) || crate::mobs::shear(s, id)) {
                 return Pass;
-            };
-            let one = stack.take(1);
-            s.set_slot(id, slot, one);
+            }
+            crate::stats::wear(&mut stack, 1);
             Done(stack)
         }
-        // boats, minecarts, golems, shearing and brushing fall through to the next behaviour, mostly dropping the item
+        "place_armor_stand" => {
+            let at = [target.0 as f64 + 0.5, target.1 as f64, target.2 as f64 + 0.5];
+            let yaw = [0.0, 0.0, 180.0, 0.0, 90.0, -90.0][src.dir];
+            if crate::devices::stand::put(s, dim, at, yaw, &stack) { less(stack) } else { Pass }
+        }
+        // boats, minecarts and brushing fall through to the next behaviour, mostly dropping the item
         _ => Pass,
     }
+}
+/// Entities other than players that reach into a block.
+fn inside(s: &Server, dim: Dim, p: BlockPos) -> Vec<EntityId> {
+    let hit = |b: &Body| crate::physics::overlaps(&crate::physics::body_box(b), &cell(p));
+    let mut all: Vec<EntityId> = s.world(dim).entities.values().filter(|e| !e.removed && hit(&e.body)).map(|e| e.body.id).collect();
+    all.sort();
+    all
+}
+/// Puts something wearable on whoever stands in a block and has nothing there yet.
+fn equip(s: &mut Server, dim: Dim, p: BlockPos, one: ItemStack) -> bool {
+    let wearable = crate::stats::component(&one, "equippable");
+    if wearable["dispensable"] == false {
+        return false;
+    }
+    if let Some(slot @ 1..) = wearable["slot"].as_str().and_then(crate::stats::slot_index) {
+        let own = [crate::inventory::HOTBAR, crate::inventory::OFFHAND, 8, 7, 6, 5][slot];
+        let free = |p: &&crate::player::Player| {
+            !p.dead && p.gamemode != crate::player::GameMode::Spectator && p.body.dim == dim && p.inventory.slots[own].is_empty()
+        };
+        let hit = |b: &Body| crate::physics::overlaps(&crate::physics::body_box(b), &cell(p));
+        if let Some(id) = s.players.values().filter(free).find(|p| hit(&p.body)).map(|p| p.body.id) {
+            s.set_slot(id, own, one);
+            return true;
+        }
+    }
+    inside(s, dim, p).into_iter().any(|id| crate::mobs::equip(s, id, &one))
 }
 fn cell(p: BlockPos) -> gourd_data::Aabb {
     let min = [p.0 as f64, p.1 as f64, p.2 as f64];

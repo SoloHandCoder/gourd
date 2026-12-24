@@ -119,7 +119,7 @@ impl Releases {
 
 /// An empty folder with a launcher in it.
 pub fn folder() -> (TempDir, Folder) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::Builder::new().prefix("Größe 日本 'a' ").tempdir().unwrap();
     let launcher = dir.path().join(LAUNCHER);
     std::fs::write(&launcher, "the old launcher").unwrap();
     let folder = Folder { path: dir.path().into(), launcher };

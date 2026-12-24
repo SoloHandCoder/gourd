@@ -1,12 +1,11 @@
 //! Villagers as merchants: professions, offers from the official trade data, and the trading window.
 use super::Act;
+use crate::containers;
 use crate::entity::EntityId;
-use crate::inventory::HOTBAR;
 use crate::server::Server;
-use anyhow::Result;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{ENCHANTMENTS, State, TRADES, block_of, component, entity as e, id_of, in_tag, name_of, sound, strip_ns, tag};
-use gourd_protocol::{ItemStack, Nbt, Packet, Reader, Text, compound};
+use gourd_protocol::{ItemStack, Nbt, Packet, Text, compound};
 use rand::{random_range, seq::IteratorRandom};
 use serde_json::Value;
 
@@ -14,8 +13,6 @@ use serde_json::Value;
 pub const NONE: u16 = 0;
 /// Experience needed to reach each level.
 const LEVELS: [i32; 5] = [0, 10, 70, 150, 250];
-/// Container id of the trading window, outside the range used by blocks.
-pub const WINDOW: i32 = 120;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
@@ -42,13 +39,6 @@ pub struct Villager {
 }
 /// Ticks between two restocks, half a day.
 const RESTOCK: u64 = 12000;
-/// An open trading window.
-#[derive(Clone, Debug)]
-pub struct Session {
-    pub merchant: EntityId,
-    input: [ItemStack; 2],
-    selected: usize,
-}
 
 impl Villager {
     pub fn new(biome: u16) -> Self {
@@ -182,9 +172,9 @@ fn offer(t: &Value) -> Option<Offer> {
 
 impl Offer {
     /// Is this enough payment? Damage and names don't matter to them, only the item.
-    fn paid(&self, input: &[ItemStack; 2]) -> bool {
+    pub fn paid(&self, a: &ItemStack, b: &ItemStack) -> bool {
         let enough = |have: &ItemStack, want: &ItemStack| want.is_empty() && have.is_empty() || have.id == want.id && have.count >= want.count;
-        self.uses < self.max_uses && enough(&input[0], &self.wants) && enough(&input[1], &self.also)
+        self.uses < self.max_uses && enough(a, &self.wants) && enough(b, &self.also)
     }
     pub fn to_nbt(&self) -> Nbt {
         let mut n = compound! {
@@ -211,7 +201,7 @@ impl Offer {
 
 /// Opens the trading window. False if this one has nothing to sell.
 pub fn open(s: &mut Server, player: EntityId, merchant: EntityId) -> bool {
-    let busy = s.players.values().any(|p| p.trade.as_ref().is_some_and(|t| t.merchant == merchant) && p.body.id != player);
+    let busy = s.players.values().any(|p| containers::merchant(p).is_some_and(|m| m.0 == merchant) && p.body.id != player);
     if let Some(v) = s.mob_mut(merchant).and_then(|m| m.villager.as_mut()) {
         v.restock();
     }
@@ -232,12 +222,9 @@ pub fn open(s: &mut Server, player: EntityId, merchant: EntityId) -> bool {
         (_, e::VILLAGER) => Text::translate(&format!("entity.minecraft.villager.{}", name_of("villager_profession", v.profession)), []),
         _ => Text::translate("entity.minecraft.wandering_trader", []),
     };
-    crate::containers::close(s, player);
-    let Some(p) = s.players.get_mut(&player) else { return false };
-    p.trade = Some(Session { merchant, input: Default::default(), selected: 0 });
-    p.send(Packet::new(s2c::OPEN_SCREEN).varint(WINDOW).varint(gourd_data::menu::MERCHANT as i32).text(&title));
-    send_offers(s, player);
-    send_window(s, player);
+    if let Some(window) = containers::open_merchant(s, player, merchant, &title) {
+        send_offers(s, player, merchant, window);
+    }
     true
 }
 
@@ -261,11 +248,10 @@ fn cost(p: Packet, i: &ItemStack) -> Packet {
     // without component conditions
     p.varint(i.id as i32).varint(i.count).varint(0)
 }
-fn send_offers(s: &Server, player: EntityId) {
+fn send_offers(s: &Server, player: EntityId, merchant: EntityId, window: i32) {
     let Some(p) = s.players.get(&player) else { return };
-    let Some(t) = &p.trade else { return };
-    let Some(v) = s.mob(t.merchant).and_then(|m| m.villager.as_ref()) else { return };
-    let k = Packet::new(s2c::MERCHANT_OFFERS).varint(WINDOW).list(v.offers.iter(), |k, o| {
+    let Some(v) = s.mob(merchant).and_then(|m| m.villager.as_ref()) else { return };
+    let k = Packet::new(s2c::MERCHANT_OFFERS).varint(window).list(v.offers.iter(), |k, o| {
         let k = cost(k, &o.wants).item(&o.gives);
         k.option((!o.also.is_empty()).then_some(&o.also), cost)
             .bool(o.uses >= o.max_uses)
@@ -276,203 +262,48 @@ fn send_offers(s: &Server, player: EntityId) {
             .f32(o.factor)
             .i32(0)
     });
-    let villager = s.body(t.merchant).is_some_and(|b| b.kind == e::VILLAGER);
+    let villager = s.body(merchant).is_some_and(|b| b.kind == e::VILLAGER);
     p.send(k.varint(v.level).varint(v.xp).bool(villager).bool(villager));
 }
-/// The offer being paid for: the selected one, or else any that fits.
-fn matching(s: &Server, t: &Session) -> Option<(usize, Offer)> {
-    let offers = &s.mob(t.merchant)?.villager.as_ref()?.offers;
-    let i = std::iter::once(t.selected).chain(0..offers.len()).find(|i| offers.get(*i).is_some_and(|o| o.paid(&t.input)))?;
-    Some((i, offers[i].clone()))
-}
-fn send_window(s: &Server, player: EntityId) {
-    let Some(p) = s.players.get(&player) else { return };
-    let Some(t) = &p.trade else { return };
-    let result = matching(s, t).map_or(ItemStack::EMPTY, |o| o.1.gives);
-    let slots = t.input.iter().chain([&result]).chain(&p.inventory.slots[9..HOTBAR + 9]);
-    let slots: Vec<&ItemStack> = slots.collect();
-    p.send(Packet::new(s2c::CONTAINER_SET_CONTENT).varint(WINDOW).varint(0).list(slots.into_iter(), |k, i| k.item(i)).item(&p.inventory.cursor));
-}
-
-/// The player picked an offer from the list: move the payment into place.
-pub fn select(s: &mut Server, player: EntityId, index: i32) {
-    let Some(p) = s.players.get(&player) else { return };
-    let Some(t) = &p.trade else { return };
-    let merchant = t.merchant;
-    let Some(o) = s.mob(merchant).and_then(|m| m.villager.as_ref()?.offers.get(index as usize).cloned()) else { return };
-    return_input(s, player);
-    let Some(p) = s.players.get_mut(&player) else { return };
-    let mut input: [ItemStack; 2] = Default::default();
-    for (want, to) in [&o.wants, &o.also].into_iter().zip(&mut input) {
-        for i in &mut p.inventory.slots[9..HOTBAR + 9] {
-            if !want.is_empty() && i.id == want.id && (to.is_empty() || to.stacks_with(i)) {
-                let n = i.max_stack() - to.count;
-                let got = i.take(n);
-                let count = to.count + got.count;
-                *to = ItemStack { count, ..got };
-                if to.count >= to.max_stack() {
-                    break;
-                }
-            }
-        }
-    }
-    p.trade = Some(Session { merchant, input, selected: index as usize });
-    s.held_item_changed(player);
-    send_window(s, player);
-}
-fn return_input(s: &mut Server, player: EntityId) {
-    let Some(t) = s.players.get_mut(&player).and_then(|p| p.trade.as_mut()) else { return };
-    for i in std::mem::take(&mut t.input) {
-        if !i.is_empty() {
-            s.give(player, i);
-        }
-    }
-}
-/// Ends trading; the payment on the counter goes back.
-pub fn close(s: &mut Server, player: EntityId) {
-    if s.players.get(&player).is_none_or(|p| p.trade.is_none()) {
-        return;
-    }
-    return_input(s, player);
-    let Some(p) = s.players.get_mut(&player) else { return };
-    p.trade = None;
-    let cursor = std::mem::take(&mut p.inventory.cursor);
-    if !cursor.is_empty() {
-        s.give(player, cursor);
-    }
-    s.send_inventory(player);
-}
-
-/// Takes the result once, paying for it.
-fn buy(s: &mut Server, player: EntityId) -> Option<ItemStack> {
-    let t = s.players.get(&player)?.trade.clone()?;
-    let (i, o) = matching(s, &t)?;
-    let t = s.players.get_mut(&player)?.trade.as_mut()?;
-    t.input[0].take(o.wants.count);
-    t.input[1].take(o.also.count);
-    let merchant = t.merchant;
-    let v = s.mob_mut(merchant)?.villager.as_mut()?;
-    v.offers[i].uses += 1;
-    v.xp += o.xp;
+/// What a merchant does after one of the offers was taken and paid for.
+pub fn sold(s: &mut Server, player: EntityId, merchant: EntityId, i: usize) {
+    let Some(v) = s.mob_mut(merchant).and_then(|m| m.villager.as_mut()) else { return };
+    let Some(o) = v.offers.get_mut(i) else { return };
+    o.uses += 1;
+    let (gives, xp) = (o.gives.clone(), o.xp);
+    v.xp += xp;
     let mut levelled = false;
     if v.profession != NONE && v.level < 5 && v.xp >= LEVELS[v.level as usize] {
         v.stock(name_of("villager_profession", v.profession), v.level as usize);
         v.level += 1;
         levelled = true;
     }
-    let (dim, pos) = s.body(merchant).map(|b| (b.dim, b.pos))?;
+    let Some((dim, pos)) = s.body(merchant).map(|b| (b.dim, b.pos)) else { return };
     super::drop_xp(s, dim, pos, random_range(3..=6) + if levelled { 5 } else { 0 });
     let mut acts = vec![(merchant, Act::Sound(sound::ENTITY_VILLAGER_YES, 1.0))];
     if levelled {
-        s.mob_mut(merchant)?.changed = true;
+        if let Some(m) = s.mob_mut(merchant) {
+            m.changed = true;
+        }
         acts.push((merchant, Act::Event(14)));
+        draw_maps(s, merchant);
     }
-    draw_maps(s, merchant);
     super::acts::run(s, acts);
     crate::progress::count(s, player, "traded_with_villager", 1);
-    crate::progress::made(s, player, None, &o.gives, &[]);
-    let f = crate::progress::Facts { item: Some(&o.gives), entity: Some(merchant), ..Default::default() };
+    crate::progress::made(s, player, None, &gives, &[]);
+    let f = crate::progress::Facts { item: Some(&gives), entity: Some(merchant), ..Default::default() };
     crate::progress::trigger(s, player, "villager_trade", f);
-    send_offers(s, player);
-    Some(o.gives)
-}
-
-/// Clicks in the trading window. Slots: 0 and 1 payment, 2 result, 3-29 main inventory, 30-38 hotbar.
-pub fn click(s: &mut Server, player: EntityId, r: &mut Reader) -> Result<()> {
-    let (_window, _state, slot, button, mode) = (r.varint()?, r.varint()?, r.i16()?, r.u8()?, r.varint()?);
-    let slot = slot as i32;
-    match (slot, mode) {
-        // take the result, or all of it with shift
-        (2, 0 | 1) => loop {
-            let Some(p) = s.players.get(&player) else { break };
-            let Some(gives) = p.trade.as_ref().and_then(|t| matching(s, t)).map(|o| o.1.gives) else { break };
-            let cursor = &p.inventory.cursor;
-            if mode == 0 && !cursor.is_empty() && !(cursor.stacks_with(&gives) && cursor.count + gives.count <= gives.max_stack()) {
-                break;
-            }
-            let Some(got) = buy(s, player) else { break };
-            if mode == 1 {
-                s.give(player, got);
-                continue;
-            }
-            let c = &mut s.players.get_mut(&player).expect("just looked up").inventory.cursor;
-            *c = ItemStack { count: c.count + got.count, ..got };
-            break;
-        },
-        (0..=38, 0 | 1) => {
-            let Some(p) = s.players.get_mut(&player) else { return Ok(()) };
-            let Some(t) = p.trade.as_mut() else { return Ok(()) };
-            let (cursor, own) = (&mut p.inventory.cursor, slot < 2);
-            if mode == 1 {
-                let from = if own { &mut t.input[slot as usize] } else { &mut p.inventory.slots[slot as usize + 6] };
-                let mut moved = std::mem::take(from);
-                if own {
-                    s.give(player, moved);
-                } else {
-                    for i in &mut t.input {
-                        if i.is_empty() || i.stacks_with(&moved) {
-                            let part = moved.take(moved.max_stack() - i.count);
-                            *i = if part.is_empty() { std::mem::take(i) } else { ItemStack { count: i.count + part.count, ..part } };
-                        }
-                    }
-                    p.inventory.slots[slot as usize + 6] = moved;
-                }
-            } else {
-                let at = if own { &mut t.input[slot as usize] } else { &mut p.inventory.slots[slot as usize + 6] };
-                pick(cursor, at, button == 1);
-            }
-        }
-        // dropping outside the window
-        (-999, 0) => {
-            let Some(p) = s.players.get_mut(&player) else { return Ok(()) };
-            let item = p.inventory.cursor.take(if button == 1 { 1 } else { i32::MAX });
-            if !item.is_empty() {
-                s.throw_item(player, item);
-            }
-        }
-        _ => {}
-    }
-    s.held_item_changed(player);
-    send_window(s, player);
-    Ok(())
-}
-/// A plain click with the cursor on a slot.
-fn pick(cursor: &mut ItemStack, at: &mut ItemStack, right: bool) {
-    if cursor.is_empty() {
-        let n = if right { (at.count + 1) / 2 } else { at.count };
-        *cursor = at.take(n);
-    } else if at.is_empty() || at.stacks_with(cursor) {
-        let n = if right { 1 } else { cursor.count };
-        let part = cursor.take(n.min(cursor.max_stack() - at.count));
-        if !part.is_empty() {
-            *at = ItemStack { count: at.count + part.count, ..part };
-        }
-    } else {
-        std::mem::swap(cursor, at);
+    if let Some((_, window)) = s.players.get(&player).and_then(containers::merchant) {
+        send_offers(s, player, merchant, window);
     }
 }
 
-/// Merchants stand still while trading, windows close when they are gone, and goods come back twice a day.
+/// Goods come back twice a day.
 pub fn tick(s: &mut Server) {
-    let gone: Vec<EntityId> = s
-        .players
-        .values()
-        .filter_map(|p| {
-            let t = p.trade.as_ref()?;
-            let near = s.entity(t.merchant).is_some_and(|m| {
-                m.body.dim == p.body.dim && crate::entity::distance(m.body.pos, p.body.pos) < 8.0 && m.mob().is_some_and(|m| m.alive())
-            });
-            (!near || p.dead).then_some(p.body.id)
-        })
-        .collect();
-    for id in gone {
-        s.players[&id].send(Packet::new(s2c::CONTAINER_CLOSE).varint(WINDOW));
-        close(s, id);
-    }
     // by the clock of each villager: nobody misses it for being unloaded or because the time was changed
     if s.tick.is_multiple_of(100) {
         let now = s.game_time;
-        let busy: Vec<EntityId> = s.players.values().filter_map(|p| Some(p.trade.as_ref()?.merchant)).collect();
+        let busy: Vec<EntityId> = s.players.values().filter_map(|p| Some(containers::merchant(p)?.0)).collect();
         for e in s.worlds.iter_mut().flat_map(|w| w.entities.values_mut()).filter(|e| e.body.kind == e::VILLAGER && !busy.contains(&e.body.id)) {
             if let Some(v) = e.mob_mut().and_then(|m| m.villager.as_mut())
                 && (now >= v.restocked + RESTOCK || now < v.restocked)

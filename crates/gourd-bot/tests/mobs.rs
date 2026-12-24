@@ -304,15 +304,28 @@ fn villagers_find_work_and_trade() {
     assert!(offer.also.is_empty());
     t.hold(ItemStack { count: offer.wants.count, ..offer.wants.clone() });
     t.bot.send(Packet::new(c2s::SELECT_TRADE).varint(0));
+    let window = |t: &Sim| i32::from(t.bot.log.iter().rev().find(|(id, _)| *id == s2c::MERCHANT_OFFERS).unwrap().1[0]);
     // take the result out with shift
-    t.bot.send(Packet::new(c2s::CONTAINER_CLICK).varint(120).varint(0).i16(2).u8(0).varint(1).varint(0).bool(false));
+    let k = Packet::new(c2s::CONTAINER_CLICK).varint(window(&t)).varint(0).i16(2).u8(0).varint(1).varint(0).bool(false);
+    t.bot.send(k);
     t.sync();
     let have: i32 = t.s.players[&t.me].inventory.slots.iter().filter(|i| i.id == offer.gives.id).map(|i| i.count).sum();
     assert_eq!(have, offer.gives.count, "{offer:?}");
     assert_eq!(t.mob(v).villager.as_ref().unwrap().offers[0].uses, 1);
-    t.bot.send(Packet::new(c2s::CONTAINER_CLOSE).varint(120));
+    // the server stops, or another window opens, with the payment on the counter
+    t.s.set_slot(t.me, 36, offer.wants.clone());
+    t.bot.send(Packet::new(c2s::SELECT_TRADE).varint(0));
     t.sync();
-    assert!(t.s.players[&t.me].trade.is_none());
+    assert!(t.s.players[&t.me].inventory.slots[36].is_empty());
+    gourd_server::containers::close(&mut t.s, t.me);
+    let paid = |t: &Sim| t.s.players[&t.me].inventory.slots.iter().filter(|i| i.id == offer.wants.id).map(|i| i.count).sum::<i32>();
+    assert_eq!(paid(&t), offer.wants.count);
+    t.click(v);
+    t.sync();
+    let k = Packet::new(c2s::CONTAINER_CLOSE).varint(window(&t));
+    t.bot.send(k);
+    t.sync();
+    assert!(t.s.players[&t.me].menu.is_none());
 }
 
 #[test]

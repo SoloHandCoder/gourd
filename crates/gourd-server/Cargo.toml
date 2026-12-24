@@ -16,7 +16,7 @@ flate2.workspace = true
 rand.workspace = true
 rayon.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
@@ -40,6 +40,7 @@ ureq = "3"
 smallvec = "1"
 
 [target.'cfg(unix)'.dependencies]
+libc = "0.2"
 rustix = { version = "1", features = ["process", "time"] }
 
 [[bin]]

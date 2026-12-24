@@ -7,6 +7,7 @@ use gourd_server::components::ItemExt;
 use gourd_server::crafting::{SHOWN, Shown};
 use gourd_server::{Server, containers};
 use gourd_world::{BlockPos, Dim};
+use rand::{Rng, SeedableRng};
 use std::time::{Duration, Instant};
 
 const PICKUP: i32 = 0;
@@ -136,6 +137,7 @@ impl Client {
                 s2c::CONTAINER_SET_SLOT if r.varint().unwrap() == self.window => {
                     self.state = r.varint().unwrap();
                     let i = r.i16().unwrap() as usize;
+                    self.slots.resize(self.slots.len().max(i + 1), ItemStack::EMPTY);
                     self.slots[i] = item(&mut r);
                 }
                 s2c::CONTAINER_SET_DATA => {
@@ -383,4 +385,135 @@ fn every_window_survives_nonsense() {
         r.s.players.get_mut(&id).unwrap().inventory.slots.fill(ItemStack::EMPTY);
         r.s.world_mut(W).entities.clear();
     }
+}
+
+/// Two players click wildly in one window until its block goes away. Nothing may be lost or doubled.
+#[test]
+fn nothing_is_lost_when_blocks_break() {
+    let mut r = Rig::new("survival", &["Ann", "Ben"]);
+    let ids = [DIRT, EGG, MUSIC_DISC_13, ENDER_PEARL];
+    let left = (AT.0 + 1, AT.1, AT.2);
+    let everything = |r: &Rig| {
+        ids.map(|id| {
+            let mut n = 0;
+            let mut add = |i: &ItemStack| n += if i.id == id { i.count } else { 0 };
+            for p in r.s.players.values() {
+                p.inventory.slots.iter().chain([&p.inventory.cursor]).for_each(&mut add);
+                p.menu.iter().flat_map(|m| m.loose()).for_each(&mut add);
+            }
+            let w = r.s.world(W);
+            [AT, left].iter().flat_map(|p| w.chunk_at(*p)?.block_entities.get(p)).flat_map(|b| &b.items).for_each(&mut add);
+            for e in w.entities.values().filter(|e| !e.removed) {
+                if let gourd_server::entity::Kind::Item(i) = &e.kind {
+                    add(&i.item);
+                }
+            }
+            n
+        })
+    };
+    let names = "chest double trapped_chest copper_chest barrel hopper dispenser dropper furnace smoker blast_furnace brewing_stand crafting_table \
+                 anvil grindstone stonecutter smithing_table enchanting_table loom cartography_table crafter beacon";
+    let mut dice = rand::rngs::StdRng::seed_from_u64(7);
+    for (round, name) in names.split_whitespace().enumerate() {
+        r.s.world_mut(W).entities.clear();
+        if name == "double" {
+            r.block(AT, "chest", &[("facing", "north"), ("type", "left")]);
+            r.block(left, "chest", &[("facing", "north"), ("type", "right")]);
+        } else {
+            r.block(AT, name, &[]);
+        }
+        for i in 0..2 {
+            let p = r.id(i);
+            for slot in 0..46 {
+                let n = if (9..45).contains(&slot) { [60, 9, 1, 15, 0][slot % 5] } else { 0 };
+                r.s.set_slot(p, slot, if n > 0 { ItemStack::new(ids[slot % 5 % 4], n) } else { ItemStack::EMPTY });
+            }
+            r.open(i, AT);
+            assert_ne!(r.clients[i].window, 0, "{name}");
+        }
+        let before = everything(&r);
+        for step in 0..8 {
+            for i in 0..2 {
+                let c = &mut r.clients[i];
+                for _ in 0..8 {
+                    let slot = if dice.random_bool(0.1) { -999 } else { dice.random_range(-1..c.slots.len() as i16 + 1) };
+                    let k = Packet::new(c2s::CONTAINER_CLICK).varint(c.window).varint(c.state).i16(slot);
+                    c.bot.send(k.u8(dice.random_range(0..10)).varint(dice.random_range(0..7)).varint(0).bool(false));
+                }
+            }
+            if step == 5 {
+                // in the middle of their clicks
+                r.s.tick();
+                r.s.set_block(W, AT, if round % 2 == 0 { 0 } else { gourd_data::state::STONE });
+            }
+            r.settle();
+            assert_eq!(everything(&r), before, "{name}, step {step}");
+        }
+        assert!(r.s.players.values().all(|p| p.menu.is_none()), "{name}");
+        r.s.set_block(W, AT, 0);
+        r.s.set_block(W, left, 0);
+    }
+}
+
+#[test]
+fn loot_is_rolled_once() {
+    let mut r = Rig::new("survival", &["Ann", "Ben"]);
+    let loot = |r: &mut Rig| {
+        r.block(AT, "chest", &[]);
+        let c = containers::block_entity(&mut r.s, W, AT).unwrap();
+        c.nbt.set("LootTable", "minecraft:chests/simple_dungeon");
+        c.nbt.set("LootTableSeed", 5i64);
+    };
+    loot(&mut r);
+    let count = |r: &Rig| (0..27).map(|i| r.stored(AT, i).1).sum::<i32>();
+    let open = |r: &mut Rig, i: usize| {
+        let p = r.id(i);
+        containers::open_block(&mut r.s, p, W, AT);
+    };
+    open(&mut r, 0);
+    let first = count(&r);
+    assert!(first > 0);
+    open(&mut r, 1);
+    assert_eq!(count(&r), first);
+    r.s.set_block(W, AT, 0);
+    assert_eq!(r.dropped(), first);
+    // nobody opened this one
+    r.s.world_mut(W).entities.clear();
+    loot(&mut r);
+    r.s.set_block(W, AT, 0);
+    assert!(r.dropped() > 0);
+}
+
+#[test]
+fn furnaces_give_back_their_experience() {
+    let mut r = Rig::new("survival", &[]);
+    r.block(AT, "furnace", &[]);
+    let used = Nbt::Compound(vec![("minecraft:iron_ingot_from_smelting_raw_iron".into(), Nbt::Int(10))]);
+    containers::block_entity(&mut r.s, W, AT).unwrap().nbt.set("RecipesUsed", used);
+    r.s.set_block(W, AT, 0);
+    let orbs =
+        r.s.world(W).entities.values().filter_map(|e| if let gourd_server::entity::Kind::Xp { value, .. } = e.kind { Some(value) } else { None });
+    assert_eq!(orbs.sum::<i32>(), 7);
+}
+
+/// Whoever dies of a drink must not drop it again.
+#[test]
+fn deadly_drinks_are_used_up() {
+    let mut r = Rig::new("survival", &["Ann"]);
+    let id = r.id(0);
+    let mut drink = ItemStack::new(POTION, 1);
+    drink.set_data(component::POTION_CONTENTS, Nbt::Compound(vec![("potion".into(), "minecraft:strong_harming".into())]));
+    r.s.set_slot(id, 36, drink);
+    r.s.players.get_mut(&id).unwrap().vitals.health = 2.0;
+    r.clients[0].bot.use_item();
+    std::thread::sleep(Duration::from_millis(50));
+    (0..60).for_each(|_| r.s.tick());
+    assert!(r.s.players[&id].dead);
+    let left: Vec<_> =
+        r.s.world(W)
+            .entities
+            .values()
+            .filter_map(|e| if let gourd_server::entity::Kind::Item(i) = &e.kind { Some(i.item.id) } else { None })
+            .collect();
+    assert_eq!(left, [GLASS_BOTTLE]);
 }

@@ -47,7 +47,7 @@ use gourd_plugin_types::{self as types, Call, CommandSpec, EventKind, PluginInfo
 use gourd_protocol::{Reader, Text};
 use instance::{Instance, call_instance};
 pub use permits::Grant;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
@@ -57,6 +57,11 @@ use workers::Shared;
 const MAX_DEPTH: usize = 4;
 /// How often events may lead to new events of the same plugin before they are dropped.
 const MAX_CHAIN: u32 = 16;
+/// What may wait for one plugin.
+const QUEUE_LIMIT: usize = 10_000;
+const QUEUE_BYTES: usize = 64 << 20;
+/// Timers, commands and the like that one plugin can have. Far more than any needs, but not all of the memory.
+const THINGS_LIMIT: usize = 100_000;
 /// Per plugin and tick, for messages from its workers. The rest waits for the next tick.
 const INBOX_TIME: Duration = Duration::from_millis(10);
 
@@ -83,6 +88,8 @@ pub struct Plugins {
     /// `/plugin` actions a plugin asked for; done when none is running.
     actions: Vec<(Source, Action)>,
     files: HashMap<PathBuf, SystemTime>,
+    /// Files that could not be loaded, and why.
+    broken: BTreeMap<PathBuf, String>,
     env: Option<Arc<workers::Env>>,
     /// Players in the configuration phase, if a plugin wants to know.
     joining: HashMap<ConnId, connections::Joining>,
@@ -99,11 +106,15 @@ struct Slot {
     /// Why it was turned off.
     error: Option<String>,
     queue: VecDeque<Queued>,
+    /// Bytes in there.
+    queued: usize,
     /// How many events of its own led to the current call.
     chain: u32,
     subscribed: HashSet<u8>,
     commands: Vec<String>,
     services: Vec<String>,
+    /// How many it has in [`Plugins::timers`].
+    timers: usize,
     store: store::Store,
     shared: Arc<Shared>,
     /// From its workers.
@@ -143,9 +154,10 @@ impl Plugins {
     fn by_name(&self, name: &str) -> Option<&Slot> {
         self.list.iter().find(|p| p.info.name.eq_ignore_ascii_case(name))
     }
-    /// `(name, version, error)` of all plugins.
+    /// `(name, version, error)` of all plugins, and of files that aren't one.
     pub fn status(&self) -> Vec<(String, String, Option<String>)> {
-        self.list.iter().map(|p| (p.info.name.clone(), p.info.version.clone(), p.error.clone())).collect()
+        let broken = self.broken.iter().map(|(f, e)| (file_name(f), String::new(), Some(e.clone())));
+        self.list.iter().map(|p| (p.info.name.clone(), p.info.version.clone(), p.error.clone())).chain(broken).collect()
     }
     fn refresh_listeners(&mut self) {
         let of = |k: &EventKind| self.list.iter().filter(|p| p.error.is_none() && p.subscribed.contains(&(*k as u8))).map(|p| p.id).collect();
@@ -196,6 +208,7 @@ fn drain(s: &mut Server, id: PluginId) {
             return;
         }
         let Some(q) = slot.queue.pop_front() else { break };
+        slot.queued -= q.call.len();
         slot.chain = q.chain;
         match call(s, id, &q.call) {
             Ok(out) => {
@@ -205,6 +218,7 @@ fn drain(s: &mut Server, id: PluginId) {
             }
             Err(CallError::Busy) => {
                 if let Some(slot) = s.plugins.slot(id) {
+                    slot.queued += q.call.len();
                     slot.queue.push_front(q); // `tick` tries again
                 }
                 break;
@@ -219,7 +233,8 @@ fn drain(s: &mut Server, id: PluginId) {
 fn queue(s: &mut Server, id: PluginId, call: Vec<u8>, source: Option<Source>) {
     let Some(slot) = s.plugins.slot(id).filter(|p| p.error.is_none()) else { return };
     let chain = slot.chain + 1;
-    if chain <= MAX_CHAIN && slot.queue.len() < 10_000 {
+    if chain <= MAX_CHAIN && slot.queue.len() < QUEUE_LIMIT && slot.queued + call.len() < QUEUE_BYTES {
+        slot.queued += call.len();
         slot.queue.push_back(Queued { call, chain, source });
     } else {
         tracing::warn!("[{}] keeps causing its own events, dropping one", slot.info.name);
@@ -266,9 +281,8 @@ pub fn fire(s: &mut Server, e: &mut Event) {
         _ => {}
     }
     if let Some(kind) = bridge::kind(e) {
-        let mut i = 0;
-        while let Some(id) = s.plugins.listeners.get(kind as usize).and_then(|l| l.get(i)).copied() {
-            i += 1;
+        // the list can change while they run
+        for id in s.plugins.listeners.get(kind as usize).cloned().unwrap_or_default() {
             let mut input = encode(&Call::Event(kind as u8));
             let Some(event) = bridge::encode_event(s, e) else { break };
             input.extend(event);
@@ -302,7 +316,7 @@ fn check_command_name(s: &Server, name: &str) -> Result<(), String> {
     if name == "plugin" || name == "plugins" {
         return Err(format!("/{name} belongs to the server"));
     }
-    if name.is_empty() || name.contains(|c: char| c.is_whitespace() || c.is_uppercase() || c == '/') {
+    if name.is_empty() || name.len() > 100 || name.contains(|c: char| c.is_whitespace() || c.is_uppercase() || c == '/') {
         return Err(format!("{name:?} can't be a command name"));
     }
     match s.plugins.list.iter().find(|p| p.commands.iter().any(|c| c == name)) {
@@ -312,6 +326,7 @@ fn check_command_name(s: &Server, name: &str) -> Result<(), String> {
 }
 fn register_command(s: &mut Server, plugin: PluginId, id: u32, spec: CommandSpec) -> Result<(), String> {
     check_command_name(s, &spec.name)?;
+    room(s.plugins.slot(plugin).map_or(0, |p| p.commands.len()), "commands")?;
     fn kind(k: types::ArgKind) -> ArgKind {
         match k {
             types::ArgKind::Word => ArgKind::Word,
@@ -353,6 +368,7 @@ fn register_command(s: &mut Server, plugin: PluginId, id: u32, spec: CommandSpec
 }
 fn alias_command(s: &mut Server, plugin: PluginId, name: &str, alias: String) -> Result<(), String> {
     check_command_name(s, &alias)?;
+    room(s.plugins.slot(plugin).map_or(0, |p| p.commands.len()), "commands")?;
     let Some(p) = s.plugins.slot(plugin).filter(|p| p.commands.iter().any(|c| c == name)) else {
         return Err(format!("/{name} isn't a command of this plugin"));
     };
@@ -408,6 +424,9 @@ fn register_commands(s: &mut Server) {
             (Some("unload"), Some(n)) => Action::Unload(n),
             _ => return s.reply(src, Text::plain("Usage: /plugin reload [name], /plugin load <file>, /plugin unload <name>").color("red")),
         };
+        if s.plugins.actions.len() >= 100 {
+            return s.reply(src, Text::plain("Too many of these at once").color("red"));
+        }
         s.plugins.actions.push((src, action));
         if s.plugins.depth == 0 {
             run_actions(s);
@@ -432,8 +451,12 @@ fn run_actions(s: &mut Server) {
                 None => load_by_name(s, &name),
             },
             Action::Reload(None) => {
-                let n = load_dir(s);
-                Ok(format!("Reloaded {n} plugins"))
+                let failed = load_dir(s);
+                let n = s.plugins.list.iter().filter(|p| p.error.is_none()).count();
+                for e in failed {
+                    s.reply(src, Text::plain(e).color("red"));
+                }
+                Ok(format!("Reloaded {n} plugin{}", if n == 1 { "" } else { "s" }))
             }
         };
         match done {
@@ -476,21 +499,27 @@ pub fn load_all(s: &mut Server) {
     }
     load_dir(s);
 }
-/// Loads or reloads everything in the folder and unloads what is no longer there. Returns how many work.
-fn load_dir(s: &mut Server) -> usize {
+/// Loads or reloads everything in the folder and unloads what is no longer there. Returns what went wrong.
+fn load_dir(s: &mut Server) -> Vec<String> {
+    let mut failed = vec![];
     match store::Permissions::open(&s.config.plugin_dir) {
         Ok(p) => s.plugins.permissions = p,
-        Err(e) => tracing::error!("{e:#}"),
+        Err(e) => {
+            tracing::error!("{e:#}");
+            failed.push(format!("{e:#}"));
+        }
     }
     let files = wasm_files(&s.config.plugin_dir);
     let gone: Vec<PluginId> = s.plugins.list.iter().filter(|p| !files.contains(&p.path)).map(|p| p.id).collect();
     gone.into_iter().for_each(|id| unload(s, id));
+    s.plugins.broken.retain(|f, _| files.contains(f));
     for f in &files {
         if let Err(e) = load(s, f) {
             tracing::error!("could not load {}: {e:#}", f.display());
+            failed.push(format!("Could not load {}: {e:#}", file_name(f)));
         }
     }
-    s.plugins.list.iter().filter(|p| p.error.is_none()).count()
+    failed
 }
 
 /// Loads a plugin file. A plugin with the same name or file is replaced, but only if the new one looks fine.
@@ -498,13 +527,23 @@ pub fn load(s: &mut Server, path: &Path) -> Result<String> {
     if let Some(t) = modified(path) {
         s.plugins.files.insert(path.into(), t);
     }
-    let wasm = std::fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
-    load_bytes(s, path, &wasm)
+    let wasm = std::fs::read(path).with_context(|| format!("can't read {}", path.display()));
+    let r = wasm.and_then(|w| load_bytes(s, path, &w));
+    match &r {
+        Ok(_) => s.plugins.broken.remove(path),
+        // one that crashed is in the list
+        Err(_) if s.plugins.list.iter().any(|p| p.path == path && p.error.is_some()) => s.plugins.broken.remove(path),
+        Err(e) => s.plugins.broken.insert(path.into(), format!("{e:#}")),
+    };
+    r
+}
+fn file_name(p: &Path) -> String {
+    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 /// Same for a plugin in memory; `path` only identifies it.
 pub fn load_bytes(s: &mut Server, path: &Path, wasm: &[u8]) -> Result<String> {
     let module = instance::compile(wasm, s.config.persistent())?;
-    let mut instance = Box::new(Instance::new(&module, instance::MEMORY_LIMIT)?);
+    let mut instance = Box::new(Instance::new(&module, instance::MEMORY_LIMIT, Default::default())?);
     let info: PluginInfo = decode(&call_instance(s, &mut instance, &encode(&Call::Info))?).map_err(|e| anyhow!(e))?;
     let name = info.name.clone();
     // the name becomes a folder
@@ -516,11 +555,13 @@ pub fn load_bytes(s: &mut Server, path: &Path, wasm: &[u8]) -> Result<String> {
     {
         bail!("{} is also called {name}; remove one of them", other.path.display());
     }
+    // before the old one goes away: a mistake in there must not leave the owner without the plugin
+    let grant = s.config.grant(&name)?;
     let old: Vec<PluginId> = s.plugins.list.iter().filter(|p| p.path == path || p.info.name.eq_ignore_ascii_case(&name)).map(|p| p.id).collect();
     old.into_iter().for_each(|id| unload(s, id));
     let dir = if s.config.plugin_dir.is_empty() { None } else { Some(own_folder(&s.config.plugin_dir, &name)) };
     let store = store::Store::open(dir.clone())?;
-    let (permits, wrong) = permits::Permits::new(s.config.grant(&name)?);
+    let (permits, wrong) = permits::Permits::new(grant);
     let file = s.config.file().display().to_string();
     wrong.iter().for_each(|w| tracing::warn!("{file}, [plugins.\"{name}\"]: {w}"));
     let (net, runtime) = (s.net.clone(), s.runtime().clone());
@@ -537,10 +578,12 @@ pub fn load_bytes(s: &mut Server, path: &Path, wasm: &[u8]) -> Result<String> {
         instance: Some(instance),
         error: None,
         queue: VecDeque::new(),
+        queued: 0,
         chain: 0,
         subscribed: HashSet::new(),
         commands: vec![],
         services: vec![],
+        timers: 0,
         store,
         shared,
         inbox,
@@ -576,7 +619,14 @@ fn own_folder(dir: &str, name: &str) -> PathBuf {
 }
 
 fn unload(s: &mut Server, id: PluginId) {
+    // menus first: what their `on_close` adds has to go away too
+    ui::close_menus(s, id);
     let _ = call_and_drain(s, id, &encode(&Call::Stop));
+    if let Some(slot) = s.plugins.slot(id) {
+        // nothing below may wake it again
+        slot.error.get_or_insert("unloaded".into());
+        slot.instance = None;
+    }
     teardown(s, id);
     s.plugins.list.retain(|p| p.id != id);
     s.plugins.refresh_listeners();
@@ -585,6 +635,7 @@ fn unload(s: &mut Server, id: PluginId) {
 fn teardown(s: &mut Server, id: PluginId) {
     let Some(slot) = s.plugins.slot(id) else { return };
     slot.queue.clear();
+    slot.queued = 0;
     slot.services.clear();
     slot.subscribed.clear();
     let commands = std::mem::take(&mut slot.commands);
@@ -622,6 +673,8 @@ pub fn tick(s: &mut Server) {
             let next = due + period as u64;
             s.plugins.timers.insert((plugin, timer), (next, period));
             s.plugins.due.insert((next, plugin, timer));
+        } else if let Some(p) = s.plugins.slot(plugin).filter(|_| timer != 0) {
+            p.timers -= 1;
         }
         notify(s, plugin, encode(&if timer == 0 { Call::Start } else { Call::Timer(timer, period > 0) }));
     }
@@ -682,25 +735,44 @@ fn watch(s: &mut Server) {
         {
             match load(s, &f) {
                 Ok(n) => s.broadcast_ops(&format!("Reloaded {n}")),
-                Err(e) => tracing::error!("could not load {}: {e:#}", f.display()),
+                Err(e) => {
+                    tracing::error!("could not load {}: {e:#}", f.display());
+                    s.broadcast_ops(&format!("&cCould not load {}: {}", file_name(&f), text::plain(&format!("{e:#}"))));
+                }
             }
         }
     }
 }
 impl Server {
     fn broadcast_ops(&self, m: &str) {
-        let t = Text::plain(m).color("gray");
+        let t = text::parse(&format!("&7{m}"));
         self.players.values().filter(|p| p.op_level > 0).for_each(|p| p.message(t.clone()));
     }
 }
 
-fn set_timer(s: &mut Server, plugin: PluginId, id: u32, delay: u32, period: u32) {
+/// An error if a plugin has too many things of a kind.
+fn room(have: usize, what: &str) -> Result<(), String> {
+    if have < THINGS_LIMIT { Ok(()) } else { Err(format!("a plugin can't have more than {THINGS_LIMIT} {what}")) }
+}
+fn set_timer(s: &mut Server, plugin: PluginId, id: u32, delay: u32, period: u32) -> Result<(), String> {
+    if id == 0 {
+        return Err("timers start at 1".into()); // 0 is `Call::Start`
+    }
+    cancel_timer(s, plugin, id);
+    let Some(slot) = s.plugins.slot(plugin) else { return Ok(()) };
+    room(slot.timers, "timers")?;
+    slot.timers += 1;
     let due = s.tick + delay.max(1) as u64;
     s.plugins.timers.insert((plugin, id), (due, period));
     s.plugins.due.insert((due, plugin, id));
+    Ok(())
 }
 fn cancel_timer(s: &mut Server, plugin: PluginId, id: u32) {
+    if id == 0 {
+        return;
+    }
     if let Some((due, _)) = s.plugins.timers.remove(&(plugin, id)) {
         s.plugins.due.remove(&(due, plugin, id));
+        s.plugins.slot(plugin).into_iter().for_each(|p| p.timers -= 1);
     }
 }
