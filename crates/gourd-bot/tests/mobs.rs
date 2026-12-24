@@ -40,12 +40,15 @@ impl Sim {
         sim
     }
     fn ticks(&mut self, n: usize) {
-        (0..n).for_each(|_| self.s.tick());
+        self.until(n, |_| false);
     }
     /// Ticks until something is true.
     fn until(&mut self, limit: usize, f: impl Fn(&Server) -> bool) -> bool {
-        (0..limit).any(|_| {
+        (0..limit).any(|i| {
             self.s.tick();
+            if i % 100 == 0 {
+                self.bot.idle(1).unwrap(); // answers what keeps it connected
+            }
             f(&self.s)
         })
     }

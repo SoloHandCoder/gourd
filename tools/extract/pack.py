@@ -86,6 +86,25 @@ sets = {}
 for path, t in tree("trade_set").items():
     sets.setdefault(path.split("/")[0], []).append([t["amount"], trades(t["trades"])])
 save("trades.json", sets)
+# Everything the world generator interprets. Namespaces are dropped to keep it small.
+wg = {k: tree("worldgen/" + k) for k in ("noise", "material_rule", "material_condition", "carver", "feature", "placed_feature", "block_state_provider", "processor_list")}
+wg["density_function"] = {k: v for k, v in tree("worldgen/density_function").items() if not k.startswith(("overworld_amplified", "overworld_large"))}
+wg["noise_settings"] = {k: tree("worldgen/noise_settings")[k] for k in ("overworld", "nether", "end")}
+for s in wg["noise_settings"].values():
+    s.pop("debug_functions", None)
+
+
+def climate(dim):
+    """Biome parameter list as index rows into tables, it is very repetitive: [biome, one span per axis..., offset]"""
+    names, spans, rows = {}, {}, []
+    for b in json.load(open(os.path.join(gen, f"reports/biome_parameters/minecraft/{dim}.json")))["biomes"]:
+        v = [b["parameters"][a] for a in "temperature humidity continentalness erosion depth weirdness offset".split()]
+        rows += [names.setdefault(b["biome"], len(names)), *(spans.setdefault(tuple(x if isinstance(x, list) else (x, x)), len(spans)) for x in v)]
+    return {"biomes": list(names), "spans": list(spans), "rows": rows}
+
+
+wg["biome_parameters"] = {d: climate(d) for d in ("overworld", "nether")}
+save("worldgen.json", json.loads(json.dumps(wg).replace("minecraft:", "")))
 for f in ("blocks.json", "entities.json", "serializers.json", "instruments.json"):
     save(f, json.load(open(os.path.join(ex, f))))
 
