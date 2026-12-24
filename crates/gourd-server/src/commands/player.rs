@@ -148,13 +148,15 @@ fn send(c: &mut Ctx, p: Packet, key: &str) -> Outcome {
 
 /// Moves any entity anywhere.
 pub(super) fn move_entity(s: &mut Server, id: EntityId, dim: Dim, pos: Vec3, yaw: f32, pitch: f32) {
+    // players get off in `Server::teleport`
+    let player = s.players.contains_key(&id);
     let Some(b) = s.body_mut(id) else { return };
-    let vehicle = b.vehicle.take();
+    let vehicle = if player { None } else { b.vehicle.take() };
     (b.yaw, b.head_yaw, b.pitch) = (yaw, yaw, pitch);
     if let Some(v) = vehicle.and_then(|v| s.body_mut(v)) {
         v.passengers.retain(|p| *p != id);
     }
-    if s.players.contains_key(&id) {
+    if player {
         return s.change_dim(id, dim, pos);
     }
     let Some(from) = s.worlds.iter().position(|w| w.entities.contains_key(&id)) else { return };

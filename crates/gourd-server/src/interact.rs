@@ -1,19 +1,22 @@
 //! Player hands: digging, placing, using items.
-use crate::blocks::{center, offset, shape, usage};
+use crate::blocks::{offset, shape, usage};
 use crate::entity::EntityId;
 use crate::events::Event;
 use crate::player::{GameMode, Player};
 use crate::server::Server;
-use gourd_data::{State, flag, info, packet::play_s2c as s2c};
+use crate::stats::attribute;
+use gourd_data::{State, attribute as attr, flag, info, packet::play_s2c as s2c};
 use gourd_protocol::Packet;
 use gourd_world::BlockPos;
 
-/// Distance from the eyes at which blocks can still be touched, with some slack for latency.
-const REACH: f64 = 6.5;
-
 impl Server {
     fn in_reach(&self, id: EntityId, pos: BlockPos) -> bool {
-        self.players.get(&id).is_some_and(|p| crate::entity::distance(p.body.eye(), center(pos)) <= REACH && !p.dead)
+        let Some(p) = self.players.get(&id).filter(|p| !p.dead) else { return false };
+        let (eye, low) = (p.body.eye(), [pos.0 as f64, pos.1 as f64, pos.2 as f64]);
+        let nearest = std::array::from_fn(|i| eye[i].clamp(low[i], low[i] + 1.0));
+        // clients add the half block in creative mode; the rest is slack for latency
+        let slack = if p.creative() { 1.5 } else { 1.0 };
+        crate::entity::distance(eye, nearest) <= attribute(&p.body, attr::BLOCK_INTERACTION_RANGE) + slack
     }
     fn acknowledge(&mut self, id: EntityId, seq: i32) {
         if let Some(p) = self.players.get_mut(&id) {
@@ -23,6 +26,9 @@ impl Server {
     /// 0 start digging, 1 other face, 2 abort, 3 finish, 4 drop stack, 5 drop item, 6 release use item, 7 cancel use, 8 swap hands, 9 stab
     pub fn player_action(&mut self, id: EntityId, action: i32, pos: BlockPos, _face: usize, seq: i32) {
         let Some(p) = self.players.get_mut(&id) else { return };
+        if p.gamemode == GameMode::Spectator && !matches!(action, 0 | 3) {
+            return self.send_inventory(id);
+        }
         match action {
             0 | 3 => {
                 self.acknowledge(id, seq);
@@ -49,7 +55,6 @@ impl Server {
                 }
             }
             2 => p.digging = None,
-            4 | 5 | 8 if p.gamemode == GameMode::Spectator => self.send_inventory(id),
             4 | 5 => {
                 let slot = p.inventory.hand_slot(0);
                 let n = if action == 4 { i32::MAX } else { 1 };
@@ -147,7 +152,9 @@ impl Server {
         self.acknowledge(id, seq);
         let Some(p) = self.players.get(&id) else { return };
         let (dim, target) = (p.body.dim, offset(pos, face));
-        if !self.in_reach(id, pos) || p.gamemode == GameMode::Spectator || !self.world(dim).border.has(pos) {
+        // clicks are on the block, or close to it for a few odd shapes
+        let on_block = cursor.iter().all(|c| (c - 0.5).abs() < 1.000_000_1);
+        if !on_block || !self.in_reach(id, pos) || p.gamemode == GameMode::Spectator || !self.world(dim).border.has(pos) {
             self.resend(id, pos);
             return self.resend(id, target);
         }
@@ -254,7 +261,7 @@ impl Server {
     /// `height` is where the target was clicked, above its feet.
     pub fn interact_entity(&mut self, id: EntityId, target: EntityId, hand: i32, height: f64) {
         let (Some(p), Some(t)) = (self.players.get(&id), self.body(target)) else { return };
-        if crate::entity::distance(p.body.eye(), t.pos) > REACH + 2.0 {
+        if t.dim != p.body.dim || !crate::combat::in_reach(p, &crate::physics::body_box(t)) {
             return;
         }
         let held = p.inventory.slots[p.inventory.hand_slot(hand)].clone();

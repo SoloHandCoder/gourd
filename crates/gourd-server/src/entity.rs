@@ -309,7 +309,7 @@ impl Body {
     fn link_packet(&self) -> Bytes {
         Packet::new(s2c::SET_ENTITY_LINK).i32(self.id).i32(self.sent.holder).build()
     }
-    fn passengers_packet(&self) -> Bytes {
+    pub(crate) fn passengers_packet(&self) -> Bytes {
         Packet::new(s2c::SET_PASSENGERS).varint(self.id).list(self.passengers.iter(), |p, i| p.varint(*i)).build()
     }
 

@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use bytes::{Bytes, BytesMut};
 use gourd_data::packet::*;
 use gourd_protocol::{Packet, Reader, Text, frame};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -33,6 +33,8 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LOGINS: usize = 1000;
 /// Bytes that may wait for a slow client before it is dropped.
 const MAX_QUEUED: usize = 64 << 20;
+/// What a packet counts for whose size isn't known yet. That is nearly always a chunk.
+const LATER: usize = 32 << 10;
 
 /// What the game thread hears from connections.
 pub enum NetEvent {
@@ -79,6 +81,17 @@ pub enum NetEvent {
     },
 }
 
+impl NetEvent {
+    /// The client it came from.
+    pub fn conn(&self) -> Option<ConnId> {
+        match self {
+            Self::Join { conn, .. } => Some(conn.id),
+            Self::Packet { conn, .. } | Self::Leave { conn } => Some(*conn),
+            _ => None,
+        }
+    }
+}
+
 /// Sends to one client. Cheap to clone; never blocks.
 #[derive(Clone)]
 pub struct Conn {
@@ -118,6 +131,7 @@ impl Conn {
     }
     /// Sends something as soon as it is ready; what is sent afterwards waits for it.
     pub fn send_later(&self, l: Later) {
+        self.queued.bytes.fetch_add(LATER, Ordering::Relaxed);
         let _ = self.tx.send(Out::Later(l));
     }
     /// Closes after everything already queued is sent.
@@ -633,13 +647,20 @@ impl ClientInfo {
                 }
             }
             "minecraft:register" => {
+                let mut known: HashSet<String> = self.channels.iter().cloned().collect();
                 for n in names() {
-                    if self.channels.len() < Self::MAX_CHANNELS && !self.channels.iter().any(|c| c == n) {
+                    if known.len() >= Self::MAX_CHANNELS {
+                        break;
+                    }
+                    if known.insert(n.to_owned()) {
                         self.channels.push(n.to_owned());
                     }
                 }
             }
-            "minecraft:unregister" => names().for_each(|n| self.channels.retain(|c| c != n)),
+            "minecraft:unregister" => {
+                let gone: HashSet<&str> = names().collect();
+                self.channels.retain(|c| !gone.contains(c.as_str()));
+            }
             _ => return false,
         }
         true
@@ -765,6 +786,7 @@ async fn write_socket(
                     break;
                 }
                 Out::Later(mut l) => {
+                    queued.bytes.fetch_sub(LATER, Ordering::Relaxed);
                     if let Ok(frame) = l.wait_for(Option::is_some).await {
                         out.extend_from_slice(frame.as_ref().expect("just checked"));
                     }
@@ -791,6 +813,7 @@ async fn write_pipe(mut rx: mpsc::UnboundedReceiver<Out>, queued: Arc<Queued>, m
         let (p, len) = match rx.recv().await {
             Some(Out::Packet(p)) => (p.clone(), p.len()),
             Some(Out::Later(mut l)) => {
+                queued.bytes.fetch_sub(LATER, Ordering::Relaxed);
                 let Ok(frame) = l.wait_for(Option::is_some).await.map(|f| f.clone()) else { continue };
                 let mut frame = BytesMut::from(&frame.expect("just checked")[..]);
                 let Ok(Some(p)) = frame::decode(&mut frame, compressed) else { continue };
@@ -827,5 +850,18 @@ mod tests {
         assert!(c.queued.bytes.load(Ordering::Relaxed) <= MAX_QUEUED + big.len());
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         rt.block_on(c.queued.overflow.notified());
+        // chunks that are still being packed count too
+        let (c, _rx) = Conn::new(2, "127.0.0.1:1".parse().unwrap());
+        let (_tx, later) = tokio::sync::watch::channel(None);
+        (0..MAX_QUEUED / LATER + 1).for_each(|_| c.send_later(later.clone()));
+        c.send_bytes(big);
+        rt.block_on(c.queued.overflow.notified());
+    }
+    #[test]
+    fn channels_come_and_go() {
+        let mut info = ClientInfo::default();
+        assert!(info.payload("minecraft:register", b"a:b\0c:d\0a:b"));
+        assert!(info.payload("minecraft:unregister", b"a:b\0x:y"));
+        assert_eq!(info.channels, ["c:d"]);
     }
 }

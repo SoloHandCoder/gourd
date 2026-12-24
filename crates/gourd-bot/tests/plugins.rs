@@ -395,6 +395,9 @@ fn examples_run() {
     b.idle(500).unwrap();
     let [x, y, z] = b.pos;
     assert!(y > 200.0, "{y}");
+    let under = (x.floor() as i32, y as i32 - 1, z.floor() as i32);
+    b.dig(0, under, 1);
+    assert_eq!(b.wait_block(under).unwrap(), state::AIR);
     for i in 1..6 {
         b.move_to([x, y - i as f64, z], false);
     }

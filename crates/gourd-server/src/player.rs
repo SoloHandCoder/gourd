@@ -63,6 +63,8 @@ pub struct Player {
     pub enchant_seed: i32,
     /// Health, hunger, experience, effects: see `survival.rs`.
     pub vitals: crate::survival::Vitals,
+    /// Keeps an eye on what the client sends, see `guard.rs`.
+    pub guard: crate::guard::Guard,
     /// Things shown to this player only, see `viewer.rs`.
     pub viewer: crate::viewer::Viewer,
     /// Advancements, statistics, known recipes.
@@ -189,6 +191,7 @@ impl Server {
             ender_chest: vec![ItemStack::EMPTY; 27],
             enchant_seed: rand::random(),
             vitals: Default::default(),
+            guard: Default::default(),
             viewer: Default::default(),
             progress: Default::default(),
             dead: false,
@@ -330,6 +333,11 @@ impl Server {
             && let Some(v) = self.body_mut(v)
         {
             v.passengers.retain(|p| *p != id);
+            // a client that still sits would go back to the vehicle as soon as it hears that it got off
+            let off = v.passengers_packet();
+            if let Some(p) = self.players.get(&id) {
+                p.conn.send_bytes(off);
+            }
         }
         let Some(p) = self.players.get_mut(&id) else { return };
         let t = p.next_teleport;
@@ -337,6 +345,7 @@ impl Server {
         p.teleport = Some(t);
         (p.body.pos, p.body.yaw, p.body.pitch, p.body.head_yaw) = (pos, yaw, pitch, yaw);
         p.body.fall_distance = 0.0;
+        p.guard.moved_to(pos);
         let mut k = Packet::new(s2c::PLAYER_POSITION).varint(t);
         for c in pos.into_iter().chain([0.0; 3]) {
             k = k.f64(c);

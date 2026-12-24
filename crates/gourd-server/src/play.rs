@@ -1,17 +1,57 @@
 //! Dispatches packets of players in the world.
 use crate::entity::EntityId;
 use crate::events::Event;
+use crate::player::GameMode;
 use crate::server::Server;
 use anyhow::{Result, ensure};
 use gourd_data::packet::play_c2s as c2s;
 use gourd_data::{metadata, packet::play_s2c as s2c};
 use gourd_protocol::{ItemStack, Packet, Reader};
 
+/// Packets that do something in the world, which takes somebody who is alive.
+fn needs_hands(packet: i32) -> bool {
+    matches!(
+        packet,
+        c2s::ATTACK
+            | c2s::BUNDLE_ITEM_SELECTED
+            | c2s::CONTAINER_BUTTON_CLICK
+            | c2s::CONTAINER_CLICK
+            | c2s::CONTAINER_SLOT_STATE_CHANGED
+            | c2s::EDIT_BOOK
+            | c2s::INTERACT
+            | c2s::MOVE_VEHICLE
+            | c2s::PADDLE_BOAT
+            | c2s::PICK_ITEM_FROM_BLOCK
+            | c2s::PICK_ITEM_FROM_ENTITY
+            | c2s::PLACE_RECIPE
+            | c2s::PLAYER_ACTION
+            | c2s::PLAYER_COMMAND
+            | c2s::PUNCH
+            | c2s::RENAME_ITEM
+            | c2s::SELECT_TRADE
+            | c2s::SET_BEACON
+            | c2s::SET_CREATIVE_MODE_SLOT
+            | c2s::SIGN_UPDATE
+            | c2s::USE_ITEM
+            | c2s::USE_ITEM_ON
+    )
+}
+
 impl Server {
     pub fn handle_packet(&mut self, id: EntityId, data: &[u8]) -> Result<()> {
         let mut r = Reader::new(data);
         let packet = r.varint()?;
         let Some(p) = self.players.get_mut(&id) else { return Ok(()) };
+        if needs_hands(packet) {
+            let absent = p.dead || p.credits;
+            // spectators may click, which only shows them things; blocks they clicked must be sent again
+            let looks = p.gamemode == GameMode::Spectator
+                && (matches!(packet, c2s::USE_ITEM | c2s::EDIT_BOOK | c2s::SIGN_UPDATE | c2s::SET_BEACON | c2s::SELECT_TRADE)
+                    || matches!(packet, c2s::PICK_ITEM_FROM_BLOCK | c2s::PICK_ITEM_FROM_ENTITY));
+            if absent || looks {
+                return Ok(());
+            }
+        }
         match packet {
             c2s::ACCEPT_TELEPORTATION => {
                 if p.teleport == Some(r.varint()?) {
@@ -79,15 +119,19 @@ impl Server {
             c2s::CHAT => {
                 p.viewer.active();
                 let m = r.string(256)?.to_owned();
-                self.chat(id, m);
+                if self.may_talk(id, &m, false) {
+                    self.chat(id, m);
+                }
             }
             c2s::CHAT_COMMAND | c2s::CHAT_COMMAND_SIGNED => {
+                p.viewer.active();
                 let c = r.string(32767)?.to_owned();
-                self.player_ran_command(id, c);
+                if self.may_talk(id, &c, true) {
+                    self.player_ran_command(id, c);
+                }
             }
             c2s::COMMAND_SUGGESTION => {
-                let (n, text) = (r.varint()?, r.string(32500)?.to_owned());
-                crate::commands::suggest(self, id, n, &text);
+                p.guard.question = Some((r.varint()?, r.string(32500)?.to_owned()));
             }
             c2s::SET_COMMAND_BLOCK => crate::command_block::edit(self, id, &mut r)?,
             c2s::SET_COMMAND_MINECART => crate::command_block::edit_cart(self, id, &mut r)?,
@@ -200,16 +244,17 @@ impl Server {
         let to = pos.filter(|_| p.body.vehicle.is_none()).unwrap_or(from);
         let (yaw, pitch) = rot.unwrap_or((p.body.yaw, p.body.pitch));
         ensure!(to.iter().all(|c| c.is_finite() && c.abs() < 3.2E7) && yaw.is_finite() && pitch.is_finite(), "invalid movement");
-        if crate::entity::distance(from, to) > 100.0 {
-            tracing::warn!("{} moved too fast", p.profile.name);
-            self.teleport(id, from, yaw, pitch);
+        // in bed only the head turns
+        let to = if p.vitals.sleeping.is_some() { from } else { to };
+        if pos.is_some() && p.body.vehicle.is_none() && p.vitals.sleeping.is_none() && !crate::guard::player_moves(self, id, to) {
+            self.put_back(id, yaw, pitch);
             return Ok(());
         }
         if to != from {
             let mut e = Event::Move { player: id, from, to, cancelled: false };
             self.fire(&mut e);
             if let Event::Move { cancelled: true, .. } = e {
-                self.teleport(id, from, yaw, pitch);
+                self.put_back(id, yaw, pitch);
                 return Ok(());
             }
         }
@@ -226,6 +271,29 @@ impl Server {
         }
         crate::survival::moved(self, id, from, to, on_ground);
         Ok(())
+    }
+
+    /// Refuses a movement. Whoever is falling goes on falling.
+    fn put_back(&mut self, id: EntityId, yaw: f32, pitch: f32) {
+        let Some((pos, fallen)) = self.players.get(&id).map(|p| (p.body.pos, p.body.fall_distance)) else { return };
+        self.teleport(id, pos, yaw, pitch);
+        if let Some(p) = self.players.get_mut(&id) {
+            p.body.fall_distance = fallen;
+        }
+    }
+    /// Throws out players who flood the chat or send what can't be typed. Operators may write as much as they like.
+    fn may_talk(&mut self, id: EntityId, text: &str, command: bool) -> bool {
+        let Some(p) = self.players.get_mut(&id) else { return false };
+        let count = if command { &mut p.guard.commands } else { &mut p.guard.chat };
+        let why = if !crate::guard::typeable(text) {
+            "multiplayer.disconnect.illegal_characters"
+        } else if p.op_level == 0 && !count.allow(crate::guard::TALK_LIMIT) {
+            "disconnect.spam"
+        } else {
+            return true;
+        };
+        self.kick(id, gourd_protocol::Text::translate(why, []));
+        false
     }
 
     fn player_command(&mut self, id: EntityId, action: i32, _data: i32) {

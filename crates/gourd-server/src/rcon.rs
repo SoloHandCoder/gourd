@@ -15,7 +15,16 @@ const LOGIN: i32 = 3;
 const MAX_TEXT: usize = 4096;
 
 pub async fn listen(listener: TcpListener, shared: Arc<NetShared>) {
-    while let Ok((s, addr)) = listener.accept().await {
+    loop {
+        let (s, addr) = match listener.accept().await {
+            Ok(x) => x,
+            Err(e) => {
+                // such as too many open files, which passes
+                tracing::warn!("remote console: accept failed: {e}");
+                sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         if !shared.throttle.lock().unwrap().allow(addr.ip(), shared.config.connections_per_address, std::time::Instant::now()) {
             continue;
         }

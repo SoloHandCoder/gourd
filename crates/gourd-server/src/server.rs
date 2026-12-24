@@ -295,36 +295,10 @@ impl Server {
     pub fn tick(&mut self) {
         self.profile.begin();
         while let Ok(e) = self.net_rx.try_recv() {
-            match e {
-                NetEvent::Join { conn, profile, info } => self.join(conn, profile, info),
-                NetEvent::Leave { conn } => {
-                    if let Some(id) = self.conns.get(&conn).copied() {
-                        self.leave(id);
-                    }
-                }
-                NetEvent::Account { name, found, src, line } => match found {
-                    Ok(user) => {
-                        self.access.known.insert(name.to_lowercase(), user);
-                        crate::commands::run(self, src, &line);
-                    }
-                    Err(e) => self.reply(src, Text::plain(format!("Could not look up {name}: {e:#}")).color("red")),
-                },
-                NetEvent::Answer { src, text } => self.reply(src, text),
-                NetEvent::Remote { line, reply } => {
-                    tracing::info!("Remote console ran /{line}");
-                    let _ = reply.send(self.run_captured(line.trim().trim_start_matches('/')));
-                }
-                NetEvent::Connecting { id, profile, addr, steps } => crate::plugins::connections::connecting(self, id, profile, addr, steps),
-                NetEvent::ConnectingPayload { id, channel, data } => crate::plugins::connections::connecting_payload(self, id, channel, &data),
-                NetEvent::Packet { conn, data } => {
-                    if let Some(id) = self.conns.get(&conn).copied() {
-                        self.actor = Some(id);
-                        if let Err(e) = self.handle_packet(id, &data) {
-                            self.kick(id, Text::plain(format!("Bad packet: {e}")));
-                        }
-                        self.actor = None;
-                    }
-                }
+            let conn = e.conn();
+            if self.guarded(|s| s.net_event(e)).is_none() {
+                self.actor = None;
+                self.drop_client(conn);
             }
         }
         while let Ok(line) = self.console.try_recv() {
@@ -378,6 +352,7 @@ impl Server {
         self.profile.mark("progress");
         crate::maps::tick(self);
         self.profile.mark("maps");
+        crate::guard::tick(self);
         self.tick_players();
         self.profile.mark("tick_players");
         self.tick_chunks();
@@ -385,6 +360,63 @@ impl Server {
         self.track_entities();
         self.profile.mark("track_entities");
         self.profile.end(self.tick, &self.worlds);
+    }
+    /// Runs something a client caused. A mistake in the server's code must cost that client the connection, not everybody.
+    fn guarded<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))).ok()
+    }
+    /// Ends the connection of somebody whose packet made the server panic.
+    fn drop_client(&mut self, conn: Option<ConnId>) {
+        let Some(id) = conn.and_then(|c| self.conns.get(&c).copied()) else {
+            return tracing::error!("an event from the network caused a panic, please report this");
+        };
+        let name = self.players.get(&id).map_or_else(String::new, |p| p.profile.name.clone());
+        tracing::error!("something {name} did caused a panic, please report this");
+        self.guarded(|s| s.kick(id, Text::plain("Internal server error")));
+        if !self.players.contains_key(&id) {
+            return;
+        }
+        // leaving failed as well: the rest of the server must not trip over what is left
+        self.guarded(|s| crate::mobs::dismount(s, id));
+        self.guarded(|s| s.save_player(id));
+        self.conns.retain(|_, p| *p != id);
+        if let Some(p) = self.players.remove(&id) {
+            p.conn.close();
+            self.broadcast(Packet::new(gourd_data::packet::play_s2c::PLAYER_INFO_REMOVE).varint(1).uuid(p.profile.uuid));
+        }
+    }
+    fn net_event(&mut self, e: NetEvent) {
+        match e {
+            NetEvent::Join { conn, profile, info } => self.join(conn, profile, info),
+            NetEvent::Leave { conn } => {
+                if let Some(id) = self.conns.get(&conn).copied() {
+                    self.leave(id);
+                }
+            }
+            NetEvent::Account { name, found, src, line } => match found {
+                Ok(user) => {
+                    self.access.known.insert(name.to_lowercase(), user);
+                    crate::commands::run(self, src, &line);
+                }
+                Err(e) => self.reply(src, Text::plain(format!("Could not look up {name}: {e:#}")).color("red")),
+            },
+            NetEvent::Answer { src, text } => self.reply(src, text),
+            NetEvent::Remote { line, reply } => {
+                tracing::info!("Remote console ran /{line}");
+                let _ = reply.send(self.run_captured(line.trim().trim_start_matches('/')));
+            }
+            NetEvent::Connecting { id, profile, addr, steps } => crate::plugins::connections::connecting(self, id, profile, addr, steps),
+            NetEvent::ConnectingPayload { id, channel, data } => crate::plugins::connections::connecting_payload(self, id, channel, &data),
+            NetEvent::Packet { conn, data } => {
+                if let Some(id) = self.conns.get(&conn).copied() {
+                    self.actor = Some(id);
+                    if let Err(e) = self.handle_packet(id, &data) {
+                        self.kick(id, Text::plain(format!("Bad packet: {e}")));
+                    }
+                    self.actor = None;
+                }
+            }
+        }
     }
 
     fn shutdown(&mut self) {

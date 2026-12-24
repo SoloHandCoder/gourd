@@ -835,9 +835,9 @@ fn advancements_and_maps() {
     r.s.players.get_mut(&me).unwrap().sneaking = false;
 
     // a map in a frame reaches players who don't hold it
-    r.set((2, -60, 6), "stone", &[]);
+    r.set((2, -60, 5), "stone", &[]);
     r.hold(ItemStack::new(ITEM_FRAME, 1));
-    r.click((2, -60, 6), 2);
+    r.click((2, -60, 5), 2);
     let frame = r.all(entity::ITEM_FRAME)[0];
     r.hold(ItemStack::new(MAP, 1));
     assert!(gourd_server::maps::use_empty(&mut r.s, me, 0));

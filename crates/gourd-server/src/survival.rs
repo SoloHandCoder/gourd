@@ -1006,7 +1006,7 @@ fn pose(w: &World, p: &crate::player::Player) -> i32 {
 }
 
 /// Fall damage when a body touches the ground.
-fn land(s: &mut Server, id: EntityId) {
+pub(crate) fn land(s: &mut Server, id: EntityId) {
     let Some(b) = s.body_mut(id).filter(|b| b.fall_distance > 0.0) else { return };
     let distance = b.fall_distance;
     let (dim, pos) = (b.dim, b.pos);

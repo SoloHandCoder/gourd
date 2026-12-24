@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::net::IpAddr;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,12 +33,21 @@ fn md5(data: &[u8]) -> [u8; 16] {
     Md5::digest(data).into()
 }
 
+/// Time after which a failed look into the service directory is tried again.
+const RETRY: Duration = Duration::from_secs(60);
+
 /// Client for Mojang's web services. Calls block, so use them from `spawn_blocking`.
 pub struct Mojang {
     agent: ureq::Agent,
     discovery_url: String,
     /// Service directory, kept once it was fetched.
-    directory: Mutex<Option<Value>>,
+    directory: Mutex<Directory>,
+}
+#[derive(Default)]
+struct Directory {
+    services: Option<Value>,
+    /// When it could not be fetched. Everybody who logs in would wait for it otherwise, one after the other.
+    failed: Option<Instant>,
 }
 impl Mojang {
     pub fn new(discovery_url: &str) -> Self {
@@ -48,7 +57,7 @@ impl Mojang {
             .proxy(None)
             .user_agent("Gourd")
             .build();
-        Self { agent: config.into(), discovery_url: discovery_url.into(), directory: Mutex::new(None) }
+        Self { agent: config.into(), discovery_url: discovery_url.into(), directory: Mutex::default() }
     }
     /// `None` when the service has no answer for the question (unknown player, invalid session).
     fn get(&self, url: &str, query: &[(&str, &str)]) -> Result<Option<Value>> {
@@ -63,13 +72,14 @@ impl Mojang {
     /// Address of a service, from the directory official servers use too.
     fn endpoint(&self, service: &str, name: &str, fallback: &str) -> String {
         let mut dir = self.directory.lock().unwrap();
-        if dir.is_none() {
+        if dir.services.is_none() && dir.failed.is_none_or(|t| t.elapsed() > RETRY) {
             match self.get(&self.discovery_url, &[]) {
-                Ok(d) => *dir = d,
+                Ok(d) => dir.services = d,
                 Err(e) => tracing::warn!("service discovery failed: {e:#}"),
             }
+            dir.failed = dir.services.is_none().then(Instant::now);
         }
-        let found = dir.as_ref().and_then(|d| d["discovery"][service]["endpoints"][name]["uri"].as_str());
+        let found = dir.services.as_ref().and_then(|d| d["discovery"][service]["endpoints"][name]["uri"].as_str());
         found.unwrap_or(fallback).to_owned()
     }
     /// Asks whether a client authenticated for this key exchange. `Err` means the service is unavailable.
@@ -103,6 +113,19 @@ impl Mojang {
 
 #[cfg(test)]
 mod tests {
+    /// With the services down, logins must not wait for the directory one after the other.
+    #[test]
+    fn broken_directory_is_asked_once() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let m = super::Mojang::new(&format!("http://{}", l.local_addr().unwrap()));
+        let hangs_up = std::thread::spawn(move || drop(l.accept().unwrap()));
+        assert_eq!(m.endpoint("session", "verify", "x"), "x");
+        // nobody listens any more, but a second attempt would show in the time of the last failure
+        hangs_up.join().unwrap();
+        let first = m.directory.lock().unwrap().failed.unwrap();
+        m.endpoint("session", "verify", "x");
+        assert_eq!(m.directory.lock().unwrap().failed.unwrap(), first);
+    }
     #[test]
     fn offline_uuid_matches_java() {
         assert_eq!(super::offline_profile("Notch").uuid.to_string(), "b50ad385-829d-3141-a216-7e7d7539ba7f");

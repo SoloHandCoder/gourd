@@ -114,7 +114,7 @@ pub fn restore(s: &mut Server, rider: EntityId) {
 /// Takes someone off whatever they ride and puts them next to it.
 pub fn dismount(s: &mut Server, rider: EntityId) {
     let Some(b) = s.body_mut(rider) else { return };
-    let Some(vehicle) = b.vehicle.take() else { return };
+    let Some(vehicle) = b.vehicle else { return };
     let (mut to, half, height) = (b.pos, b.ty().width / 2.0, b.ty().height);
     if let Some(v) = s.body_mut(vehicle) {
         v.passengers.retain(|p| *p != rider);
@@ -133,6 +133,7 @@ pub fn dismount(s: &mut Server, rider: EntityId) {
         let (yaw, pitch) = (p.body.yaw, p.body.pitch);
         s.teleport(rider, to, yaw, pitch);
     } else if let Some(b) = s.body_mut(rider) {
+        b.vehicle = None;
         b.pos = to;
     }
 }
@@ -149,16 +150,29 @@ pub fn move_vehicle(s: &mut Server, player: EntityId, pos: Vec3, yaw: f32, pitch
             _ => false,
         };
     let sane = pos.iter().all(|c| c.is_finite() && c.abs() < 3.2E7) && yaw.is_finite() && pitch.is_finite();
-    if !steers || !sane || distance(b.pos, pos) > 10.0 {
+    let id = b.id;
+    if !steers || !sane || !crate::guard::vehicle_moves(s, player, id, pos) {
+        let (Some(p), Some(b)) = (s.players.get(&player), s.body(id)) else { return };
         let k = Packet::new(gourd_data::packet::play_s2c::MOVE_VEHICLE);
         return p.send(b.pos.into_iter().fold(k, Packet::f64).f32(b.yaw).f32(b.pitch));
     }
-    let id = b.id;
-    if let Some(b) = s.body_mut(id) {
-        // velocity would be sent back to the rider's client, which adds it to its own
-        b.vel = [0.0; 3];
-        (b.pos, b.yaw, b.head_yaw, b.pitch, b.on_ground) = (pos, yaw, yaw, pitch.clamp(-90.0, 90.0), on_ground);
-        b.fall_distance = 0.0;
+    let living = crate::survival::is_living(s, id);
+    let Some(b) = s.body_mut(id) else { return };
+    // velocity would be sent back to the rider's client, which adds it to its own
+    b.vel = [0.0; 3];
+    let falls = living && b.kind != e::HAPPY_GHAST;
+    b.fall_distance = if falls { b.fall_distance + (b.pos[1] - pos[1]).max(0.0) } else { 0.0 };
+    (b.pos, b.yaw, b.head_yaw, b.pitch, b.on_ground) = (pos, yaw, yaw, pitch.clamp(-90.0, 90.0), on_ground);
+    if on_ground && b.fall_distance > 0.0 {
+        // whoever sits on it feels the landing too
+        let (fallen, riders) = (b.fall_distance, b.passengers.clone());
+        crate::survival::land(s, id);
+        for r in riders {
+            if let Some(b) = s.body_mut(r) {
+                b.fall_distance = fallen;
+            }
+            crate::survival::land(s, r);
+        }
     }
 }
 pub fn paddle(s: &mut Server, player: EntityId, left: bool, right: bool) {

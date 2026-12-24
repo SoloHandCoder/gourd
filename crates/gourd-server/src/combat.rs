@@ -18,6 +18,15 @@ pub fn charge(ticks: u32, attack_speed: f64) -> f32 {
     ((ticks as f64 + 0.5) * attack_speed / 20.0).clamp(0.0, 1.0) as f32
 }
 
+fn closest(area: &Aabb, to: Vec3) -> Vec3 {
+    std::array::from_fn(|i| to[i].clamp(area.min[i], area.max[i]))
+}
+/// Can a player touch an entity with this box? With some slack for latency.
+pub fn in_reach(p: &crate::player::Player, area: &Aabb) -> bool {
+    let eye = p.body.eye();
+    distance(eye, closest(area, eye)) <= attribute(&p.body, attr::ENTITY_INTERACTION_RANGE) + if p.creative() { 5.0 } else { 3.0 }
+}
+
 /// Left click on an entity.
 pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
     let Some(p) = s.players.get(&attacker) else { return };
@@ -26,10 +35,8 @@ pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
     if p.dead || p.gamemode == crate::player::GameMode::Spectator || attacker == target || t.dim != p.body.dim {
         return;
     }
-    // distance from the eyes to the closest point of the target
-    let (eye, area) = (p.body.eye(), part.map_or_else(|| body_box(t), |p| p.1));
-    let closest: Vec3 = std::array::from_fn(|i| eye[i].clamp(area.min[i], area.max[i]));
-    if distance(eye, closest) > attribute(&p.body, attr::ENTITY_INTERACTION_RANGE) + if p.creative() { 5.0 } else { 3.0 } {
+    let area = part.map_or_else(|| body_box(t), |p| p.1);
+    if !in_reach(p, &area) {
         return;
     }
     if let Some((part, _)) = part {
