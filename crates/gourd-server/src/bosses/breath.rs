@@ -83,7 +83,7 @@ pub fn tick(s: &mut Server) {
     for (id, target, attacker, list) in hits {
         for e in list {
             if effects::instant(e.id) {
-                effects::apply_instant(s, target, e, 0.5, Cause { kind: damage_type::INDIRECT_MAGIC, attacker, direct: Some(id) });
+                effects::apply_instant(s, target, e, 0.5, Cause { kind: damage_type::INDIRECT_MAGIC, attacker, direct: Some(id), at: None });
             } else {
                 effects::add(s, target, e);
             }

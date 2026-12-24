@@ -55,7 +55,7 @@ pub fn tick(s: &mut Server) {
         let hit = players.chain(s.world(dim).entities.values().filter(|e| e.mob().is_some()).map(|e| &e.body));
         let hit = hit.filter(|b| b.id != owner && b.dim == dim && distance(b.pos, pos) < 0.9).map(|b| b.id);
         for target in hit.collect::<Vec<_>>() {
-            hurt(s, target, 6.0, Cause { kind: damage_type::INDIRECT_MAGIC, attacker: Some(owner), direct: Some(id) });
+            hurt(s, target, 6.0, Cause { kind: damage_type::INDIRECT_MAGIC, attacker: Some(owner), direct: Some(id), at: None });
         }
     }
 }
