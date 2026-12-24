@@ -308,6 +308,7 @@ fn main(server: &mut Setup) {
         p.heal(3);
         same!(p.health(), 9.0);
         p.effect("speed", 2, seconds(5));
+        same!(p.effects(), [("speed".to_string(), 2)]);
         p.set_level(7);
         same!(p.level(), 7);
         w.drop_item(p, "dirt").ok_or("drop")?;
@@ -318,6 +319,51 @@ fn main(server: &mut Setup) {
         ctx.reply("survive ok");
         Ok(())
     });
+    // ---- causes, death and food ----
+    let gentle = shared(false);
+    server.command("t gentle", move |ctx| {
+        let p = ctx.player()?;
+        gentle.set(true);
+        p.set_gamemode(GameMode::Survival);
+        p.set_max_health(30.0);
+        same!(p.max_health(), 30.0);
+        p.set_food(5);
+        p.set_held_item(item("apple").count(3));
+        set_weather("rain");
+        same!(weather(), "rain");
+        let cow = overworld().spawn("cow", (12.0, -60.0, 12.0)).ok_or("cow")?;
+        cow.set_on_fire(seconds(60));
+        cow.set_health(1.0);
+        ctx.reply("gentle ok");
+        Ok(())
+    });
+    server.on_consume(move |e| {
+        broadcast(format!("ate {} {}", e.item.kind(), e.is_drink()));
+        if gentle.get() && e.player.food() == 6 {
+            e.cancel();
+        }
+    });
+    server.on_death(move |e| {
+        if !gentle.get() {
+            return;
+        }
+        if e.player().is_some() {
+            broadcast(format!("cause {} with {:?}", e.cause(), e.message().is_some()));
+            e.set_message(Some("&dthat went wrong".into()));
+            e.keep_inventory();
+        } else {
+            broadcast(format!("{} died by {}", e.entity.kind(), e.cause()));
+            e.no_drops();
+        }
+    });
+    server.command("t burn", |ctx| {
+        let p = ctx.player()?;
+        set_weather("clear");
+        p.set_health(1);
+        p.set_on_fire(seconds(60));
+        Ok(())
+    });
+    server.command("t kept", |ctx| Ok(ctx.reply(format!("kept {}", ctx.player()?.count("apple")))));
     server.command("t die", |ctx| Ok(ctx.player()?.kill()));
 
     // ---- mistakes ----

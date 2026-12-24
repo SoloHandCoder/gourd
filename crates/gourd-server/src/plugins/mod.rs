@@ -93,6 +93,8 @@ pub struct Plugins {
     env: Option<Arc<workers::Env>>,
     /// Players in the configuration phase, if a plugin wants to know.
     joining: HashMap<ConnId, connections::Joining>,
+    /// For the damage or death event that is being handled.
+    pub harm: Option<crate::events::Harm>,
     /// Players need a new command tree.
     commands_changed: bool,
 }

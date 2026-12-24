@@ -516,3 +516,23 @@ fn survival_through_a_plugin() {
     a.wait(s2c::PLAYER_POSITION).unwrap();
     assert_eq!(a.pos[0], 20.5);
 }
+
+#[test]
+fn causes_of_death_and_food() {
+    let Some(f) = Folder::new("causes", &["probe"]) else { return };
+    let s = f.start();
+    let mut a = Bot::join(s.addr, "Alice").unwrap();
+    a.command("t gentle");
+    say(&mut a, "gentle ok");
+    // burning, and nothing of it is left to pick up
+    say(&mut a, "cow died by on_fire");
+    a.use_item();
+    say(&mut a, "ate apple false");
+    a.command("t kept");
+    say(&mut a, "kept 2");
+    a.command("t burn");
+    say(&mut a, "cause on_fire with true");
+    say(&mut a, "that went wrong");
+    a.command("t kept");
+    say(&mut a, "kept 2");
+}

@@ -55,6 +55,7 @@ pub fn kind(e: &Event) -> Option<EventKind> {
         Event::Explode { .. } => EventKind::Explode,
         Event::ProjectileHit { .. } => EventKind::ProjectileHit,
         Event::Tick => EventKind::Tick,
+        Event::Consume { .. } => EventKind::Consume,
         Event::MenuClick { .. } | Event::MenuClose { .. } => return None,
     })
 }
@@ -137,6 +138,7 @@ pub fn encode_event(s: &Server, e: &Event) -> Option<Vec<u8>> {
             encode(&ProjectileHitEvent { projectile, shooter, location: place(dim, *pos), target })
         }
         Event::Tick => encode(&TickEvent { tick: s.tick }),
+        Event::Consume { player, hand: h, .. } => encode(&ConsumeEvent { player: who(player)?, item: hand(player, *h), cancelled }),
         Event::MenuClick { .. } | Event::MenuClose { .. } => return None,
     })
 }
@@ -207,6 +209,7 @@ pub fn apply(e: &mut Event, data: &[u8]) {
             PickupItem: get::<PickupItemEvent>(data).map(|v| v.cancelled),
             InventoryClick: get::<InventoryClickEvent>(data).map(|v| v.cancelled),
             MobSpawn: get::<MobSpawnEvent>(data).map(|v| v.cancelled),
+            Consume: get::<ConsumeEvent>(data).map(|v| v.cancelled),
             ToggleFlight: get::<ToggleFlightEvent>(data).map(|v| v.cancelled)
         },
     }

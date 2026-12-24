@@ -377,6 +377,8 @@ if let Some(block) = player.target_block(20.0) {
 }
 if let Some(entity) = player.target_entity(20.0) {
     entity.set_glowing(true);
+    entity.set_on_fire(seconds(3)); // seconds(0) puts it out
+    entity.set_max_health(40.0); // two rows of hearts, for players too
 }
 ```
 
@@ -389,7 +391,7 @@ for p in players() {
     p.message("&bHi!");
 }
 for p in player.world().players_near(player, 10.0) {
-    p.effect("glowing", 1, seconds(5));
+    p.effect("glowing", 1, seconds(5)); // p.effects() tells which ones someone has
 }
 ```
 
@@ -496,7 +498,7 @@ world.explode(place, 3.0);
 
 ```rust
 set_time_of_day(1000); // morning; noon is 6000, midnight 18000
-set_weather("thunder"); // or "clear", "rain"
+set_weather("thunder"); // or "clear", "rain"; weather() tells what it is now
 ```
 
 ### Entities
@@ -998,8 +1000,9 @@ Everything has `e.player` unless noted. Those with a ✋ can be stopped with `e.
 | `on_use_item` ✋ | right click with an item | `item` |
 | `on_swing` | any left click | `item` |
 | `on_click_entity` ✋ | right click on an entity | `entity`, `item` |
-| `on_damage` ✋ | anything living is hurt | `target`, `attacker`, `amount` (can be changed), `player()` |
-| `on_death` | anything living dies | `entity`, `killer` |
+| `on_damage` ✋ | anything living is hurt | `target`, `attacker`, `amount` (can be changed), `player()`, `cause()` such as `"fall"` |
+| `on_death` | anything living dies | `entity`, `killer`, `player()`, `cause()`, `message()`, `set_message(...)`, `keep_inventory()`, `no_drops()` |
+| `on_consume` ✋ | someone finishes eating or drinking | `item`, `is_drink()` |
 | `on_respawn` | | `location` (can be changed) |
 | `on_drop_item` ✋, `on_pickup_item` ✋ | | `item` |
 | `on_inventory_click` ✋ | a click in a normal inventory; not in creative mode, where the client decides alone | `slot`, `button`, `item` |

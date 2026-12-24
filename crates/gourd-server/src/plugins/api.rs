@@ -152,6 +152,25 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             crate::commands::run(s, Source::Console, &format!("weather {w}"));
             ok(())
         }
+        Request::Weather => ok(match (s.weather.rain, s.weather.thunder) {
+            (true, true) => "thunder",
+            (true, false) => "rain",
+            _ => "clear",
+        }),
+        Request::HarmCause => ok(s.plugins.harm.as_ref().map_or("", |h| h.cause)),
+        Request::DeathMessage => ok(s.plugins.harm.as_ref().and_then(|h| h.message.as_ref()).map(|m| text::to_legacy(&m.to_nbt()))),
+        Request::SetDeathMessage(m) => {
+            if let Some(h) = &mut s.plugins.harm {
+                h.message = m.map(|m| text::parse(&m));
+            }
+            ok(())
+        }
+        Request::SetDeathDrops(d) => {
+            if let Some(h) = &mut s.plugins.harm {
+                h.drops = d;
+            }
+            ok(())
+        }
         Request::Tick => ok(s.tick),
         Request::SpawnPoint => {
             let (x, y, z) = s.spawn;
@@ -160,6 +179,10 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
 
         Request::Entity(e) => ok(entity_info(s, e)),
         Request::Player(e) => ok(player_id(s, e).map(|id| player_info(&s.players[&id])).unwrap_or_default()),
+        Request::Effects(e) => {
+            let all = find(s, e).and_then(|id| s.body(id)).map(|b| &b.living.effects);
+            ok(all.into_iter().flatten().map(|e| (gourd_data::name_of("mob_effect", e.id), e.level, e.ticks)).collect::<Vec<_>>())
+        }
         Request::Exists(e) => ok(find(s, e).is_some_and(|id| !is_removed(s, id)) || ui::hologram(s, e).is_some()),
         Request::ChangeEntity(e, c) => {
             if ui::change_hologram(s, e, &c)? {
@@ -496,7 +519,7 @@ fn entity_info(s: &Server, r: EntityRef) -> EntityInfo {
             .unwrap_or_default();
     };
     let Some(b) = s.body(id) else { return EntityInfo::default() };
-    let max = b.ty().attributes.get("max_health").copied().unwrap_or(0.0) as f32;
+    let max = if b.ty().attributes.contains_key("max_health") { crate::stats::max_health(b) } else { 0.0 };
     let (player, entity) = (s.players.get(&id), s.world(b.dim).entities.get(&id));
     let (health, item) = match (player, entity.map(|e| &e.kind)) {
         (Some(p), _) => (p.vitals.health, None),
@@ -649,6 +672,23 @@ fn change_entity(s: &mut Server, id: EntityId, c: EntityChange) -> Result<(), St
             }
             if let Some(v) = vehicle.and_then(|v| s.body_mut(v)) {
                 v.passengers.push(id);
+            }
+        }
+        EntityChange::Fire(0) => {
+            if let Some(b) = s.body_mut(id) {
+                b.living.fire = 0;
+                b.meta.set_bit(flags, 0, false);
+            }
+        }
+        EntityChange::Fire(ticks) => survival::ignite(s, id, ticks.clamp(1, 1_000_000)),
+        EntityChange::MaxHealth(h) => {
+            let h = number(h)?.clamp(1.0, 1024.0);
+            if let Some(b) = s.body_mut(id).filter(|b| !b.ty().attributes.is_empty()) {
+                b.attributes.insert("max_health", h as f64);
+                let most = crate::stats::max_health(b);
+                if let Some(now) = survival::health(s, id).filter(|h| *h > most) {
+                    set_health(s, id, now.min(most));
+                }
             }
         }
         EntityChange::Text(_) => return Err("only holograms have text".into()),

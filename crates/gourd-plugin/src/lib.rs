@@ -339,6 +339,10 @@ pub fn set_time_of_day(ticks: u64) {
 pub fn set_weather(weather: &str) {
     rt::act(Request::SetWeather(weather.into()));
 }
+/// The weather now: `"clear"`, `"rain"` or `"thunder"`.
+pub fn weather() -> String {
+    rt::ask(Request::Weather)
+}
 
 #[doc(hidden)]
 pub fn __log(level: u8, text: std::fmt::Arguments) {

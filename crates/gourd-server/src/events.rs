@@ -151,6 +151,20 @@ pub enum Event {
         target: Option<EntityId>,
     },
     Tick,
+    /// Eating or drinking is about to end.
+    Consume {
+        player: EntityId,
+        hand: i32,
+        cancelled: bool,
+    },
+}
+/// What plugins can ask and change while someone is hurt or dies.
+#[derive(Clone, Debug, Default)]
+pub struct Harm {
+    /// Name of the damage type.
+    pub cause: &'static str,
+    pub message: Option<gourd_protocol::Text>,
+    pub drops: gourd_plugin_types::DeathDrops,
 }
 
 impl Event {
@@ -171,6 +185,7 @@ impl Event {
             | PickupItem { cancelled, .. }
             | InventoryClick { cancelled, .. }
             | MobSpawn { cancelled, .. }
+            | Consume { cancelled, .. }
             | ToggleFlight { cancelled, .. }
             | Explode { cancelled, .. } => *cancelled,
             _ => false,
@@ -183,6 +198,12 @@ impl Server {
     pub fn fire(&mut self, e: &mut Event) {
         crate::plugins::fire(self, e);
     }
+    /// Fires a damage or death event. Handlers can ask about `harm` and change it.
+    pub fn fire_harm(&mut self, e: &mut Event, harm: Harm) -> Harm {
+        let outer = self.plugins.harm.replace(harm);
+        self.fire(e);
+        std::mem::replace(&mut self.plugins.harm, outer).unwrap_or_default()
+    }
     /// Fires an event that can be cancelled and tells whether it may happen. Also false if its player was kicked meanwhile.
     pub fn allowed(&mut self, mut e: Event) -> bool {
         self.fire(&mut e);
@@ -194,6 +215,7 @@ impl Server {
             | DropItem { player, .. }
             | PickupItem { player, .. }
             | InventoryClick { player, .. }
+            | Consume { player, .. }
             | ToggleFlight { player, .. } => self.players.contains_key(player),
             _ => true,
         };

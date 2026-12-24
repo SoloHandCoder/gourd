@@ -2,7 +2,7 @@
 use crate::blocks::family::tagged;
 use crate::effects::{self, Effect};
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos};
-use crate::events::Event;
+use crate::events::{Event, Harm};
 use crate::server::Server;
 use crate::stats::{Hit, attribute, enchant, enchant_bonus, max_health};
 use crate::world::World;
@@ -11,6 +11,7 @@ use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{
     DAMAGE_TYPES, State, attribute as attr, block, block_of, damage_type, effect, enchantment, id_of, in_tag, info, item, metadata, name_of, sound,
 };
+use gourd_plugin_types::DeathDrops;
 use gourd_protocol::{ItemStack, Packet, Text};
 use gourd_world::{BlockPos, Dim};
 
@@ -274,7 +275,7 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
         }
     }
     let mut e = Event::Damage { target, source: cause.attacker, amount, cancelled: false };
-    s.fire(&mut e);
+    s.fire_harm(&mut e, Harm { cause: name_of("damage_type", cause.kind), ..Harm::default() });
     let Event::Damage { mut amount, cancelled: false, .. } = e else { return false };
     // a plugin may have healed, killed or removed it meanwhile
     let Some(old) = health(s, target).filter(|h| *h > 0.0) else { return false };
@@ -487,14 +488,15 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     let (dim, pos) = (b.dim, b.pos);
     let cause = Cause { attacker: cause.attacker.or(recent.filter(|_| !s.players.contains_key(&id))), ..cause };
     let message = death_message(s, id, cause, recent);
-    s.fire(&mut Event::Death { entity: id, killer: cause.attacker.or(recent) });
+    let harm = Harm { cause: name_of("damage_type", cause.kind), message: Some(message), ..Harm::default() };
+    let harm = s.fire_harm(&mut Event::Death { entity: id, killer: cause.attacker.or(recent) }, harm);
     s.count_kill(cause.attacker.or(recent), id);
     crate::devices::vibration::emit(s, dim, gourd_data::game_event::ENTITY_DIE, pos, cause.attacker.or(Some(id)));
     crate::progress::killed(s, id, Cause { attacker: cause.attacker.or(recent), ..cause });
     let rules = s.rules.clone();
     let Some(p) = s.players.get_mut(&id) else {
         if is_living(s, id) {
-            crate::mobs::died(s, id, cause);
+            crate::mobs::died(s, id, cause, harm.drops == DeathDrops::Drop);
         }
         return;
     };
@@ -506,24 +508,31 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     p.body.meta.set(metadata::ENTITY_DATA_POSE, |m| m.varint(7));
     let (dim, eye) = (p.body.dim, p.body.eye());
     let xp = p.vitals.xp_level.saturating_mul(7).min(100);
-    if !rules.keep_inventory {
+    let keep = harm.drops == DeathDrops::Keep || rules.keep_inventory && harm.drops == DeathDrops::Drop;
+    if !keep {
         (p.vitals.xp_level, p.vitals.xp_progress, p.vitals.xp_total) = (0, 0.0, 0);
     }
     // event 11: whether the client skips the death screen
     p.send(Packet::new(s2c::GAME_EVENT).u8(11).f32(rules.immediate_respawn as i32 as f32));
-    p.send(Packet::new(s2c::PLAYER_COMBAT_KILL).varint(id).text(&message));
+    let shown = harm.message.clone().unwrap_or_else(|| Text::plain(String::new()));
+    p.send(Packet::new(s2c::PLAYER_COMBAT_KILL).varint(id).text(&shown));
     crate::using::stop(s, id);
     crate::containers::close(s, id);
     effects::clear(s, id, None);
     s.entity_event(id, 3);
-    s.tell_death(id, message);
-    if rules.keep_inventory {
+    if let Some(m) = harm.message {
+        s.tell_death(id, m);
+    }
+    if keep {
         return;
     }
     let p = s.players.get_mut(&id).unwrap();
     let mut items: Vec<ItemStack> = p.inventory.slots[1..].iter_mut().map(std::mem::take).collect();
     items.push(std::mem::take(&mut p.inventory.cursor));
     s.send_inventory(id);
+    if harm.drops == DeathDrops::Nothing {
+        return;
+    }
     for i in items.into_iter().filter(|i| !i.is_empty() && enchant(i, enchantment::VANISHING_CURSE) == 0) {
         let (speed, angle) = (rand::random::<f64>() * 0.5, rand::random::<f64>() * std::f64::consts::TAU);
         s.drop_item(dim, [eye[0], eye[1] - 0.3, eye[2]], [-angle.sin() * speed, 0.2, angle.cos() * speed], i, 40);
