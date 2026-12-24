@@ -8,6 +8,8 @@ const REPOSITORY: &str = "https://github.com/SoloHandCoder/gourd";
 
 const HELP: &str = "Usage:
   gourd                                    start the server
+  gourd init                               write gourd.toml if it is missing, and check it
+  gourd --version                          show the version
   gourd new-plugin <name>                  make a new plugin project
       --gourd <folder>                     use the plugin API from a local copy of Gourd
   gourd build-plugin [folder]              build a plugin and copy it to the plugins folder
@@ -26,6 +28,11 @@ pub fn run(args: &[String]) -> Option<Result<()>> {
         "build-plugin" => {
             let to = option("--to").unwrap_or_else(|| "plugins".into());
             build_plugin(Path::new(first.map_or(".", |f| f)), &to).map(|_| ())
+        }
+        "init" => crate::Config::load("gourd.toml").map(|_| println!("gourd.toml is ready")),
+        "--version" | "-V" => {
+            println!("gourd {} for Minecraft {}", env!("CARGO_PKG_VERSION"), gourd_data::VERSION);
+            Ok(())
         }
         "help" | "--help" | "-h" => {
             println!("{HELP}");

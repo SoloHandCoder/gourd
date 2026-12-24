@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 /// `gourd.toml`. Missing keys take their defaults; the file is created on first start.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     pub address: String,
     pub motd: String,
@@ -93,7 +93,12 @@ impl Config {
             std::fs::write(path, toml::to_string_pretty(&c)?)?;
             return Ok(c);
         }
-        let mut c: Self = toml::from_str(&std::fs::read_to_string(path)?)?;
+        let text = std::fs::read_to_string(path)?;
+        let mut c: Self = toml::from_str(&text)?;
+        // not an error, so that settings of other versions don't stop the server
+        for key in unknown_keys(&text)? {
+            tracing::warn!("{} has an unknown setting: {key}", path.display());
+        }
         c.dir = dir;
         c.view_distance = c.view_distance.clamp(2, 32);
         c.simulation_distance = c.simulation_distance.clamp(2, c.view_distance);
@@ -135,8 +140,17 @@ fn set_key(text: &str, key: &str, value: &toml::Value) -> String {
     lines.join("\n") + "\n"
 }
 
+fn unknown_keys(text: &str) -> anyhow::Result<Vec<String>> {
+    let known = toml::Table::try_from(Config::default())?;
+    Ok(text.parse::<toml::Table>()?.into_iter().map(|(k, _)| k).filter(|k| !known.contains_key(k)).collect())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unknown_settings_are_named() {
+        assert_eq!(super::unknown_keys("motd = \"hi\"\nmax_player = 3\nseed = \"\"").unwrap(), ["max_player"]);
+    }
     #[test]
     fn set_key_keeps_the_rest() {
         let old = "# mine\npvp = true # comment\nwhitelist = false\n[other]\npvp = 1\n";
