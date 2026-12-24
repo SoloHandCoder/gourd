@@ -316,8 +316,9 @@ pub fn text_component(v: &Json) -> Result<Text, String> {
         let text = || v.as_str().map(Json::from).ok_or(format!("'{k}' must be a string"));
         let value = match k.as_str() {
             "text" if v.is_number() || v.is_boolean() => v.to_string().into(),
-            "text" | "translate" | "keybind" | "fallback" | "insertion" => text()?,
-            "bold" | "italic" | "underlined" | "strikethrough" | "obfuscated" => {
+            "text" | "translate" | "keybind" | "fallback" | "insertion" | "font" | "selector" | "nbt" | "block" | "entity" | "storage" | "sprite"
+            | "atlas" => text()?,
+            "bold" | "italic" | "underlined" | "strikethrough" | "obfuscated" | "interpret" | "plain" | "hat" => {
                 v.as_bool().or(v.as_i64().map(|n| n != 0)).ok_or(format!("'{k}' must be true or false"))?.into()
             }
             "color" => {
@@ -332,12 +333,31 @@ pub fn text_component(v: &Json) -> Result<Text, String> {
                 l if l.is_empty() => continue,
                 l => l.into(),
             },
+            "separator" => text_component(v)?.0,
+            "score" if v["name"].is_string() && v["objective"].is_string() => v.clone(),
+            "player" if v.is_string() || v.is_object() => v.clone(),
+            "shadow_color" if v.is_i64() || v.as_array().is_some_and(|a| a.len() == 4 && a.iter().all(Json::is_number)) => v.clone(),
             "type" => continue,
             "click_event" => {
                 let (action, key) = match v["action"].as_str().unwrap_or("") {
                     a @ "open_url" => (a, "url"),
                     a @ ("run_command" | "suggest_command") => (a, "command"),
                     a @ "copy_to_clipboard" => (a, "value"),
+                    a @ "change_page" if v["page"].as_i64().is_some_and(|p| p > 0) => {
+                        out.insert(k.clone(), serde_json::json!({ "action": a, "page": v["page"] }));
+                        continue;
+                    }
+                    a @ "show_dialog" if !v["dialog"].is_null() => {
+                        out.insert(k.clone(), serde_json::json!({ "action": a, "dialog": v["dialog"] }));
+                        continue;
+                    }
+                    a @ "custom" => {
+                        let mut o = v.clone();
+                        o["id"] = v["id"].as_str().ok_or("Click action 'custom' needs 'id'")?.into();
+                        o["action"] = a.into();
+                        out.insert(k.clone(), o);
+                        continue;
+                    }
                     a => return Err(format!("Unknown click action '{a}'")),
                 };
                 let value = v[key].as_str().ok_or(format!("Click action '{action}' needs '{key}'"))?;
@@ -350,13 +370,31 @@ pub fn text_component(v: &Json) -> Result<Text, String> {
             "hover_event" if v["action"] == "show_text" => {
                 serde_json::json!({ "action": "show_text", "value": text_component(&v["value"])?.0 })
             }
-            "hover_event" => return Err("Only 'show_text' is supported on hover".into()),
+            "hover_event" if v["action"] == "show_item" => {
+                let id = v["id"].as_str().map(gourd_data::strip_ns).filter(|i| gourd_data::id_of("item", i).is_some()).ok_or("Unknown item")?;
+                let count = v["count"].as_i64().unwrap_or(1).clamp(1, 99);
+                let mut o = serde_json::json!({ "action": "show_item", "id": id, "count": count });
+                v.get("components").filter(|c| c.is_object()).into_iter().for_each(|c| o["components"] = c.clone());
+                o
+            }
+            "hover_event" if v["action"] == "show_entity" => {
+                let id =
+                    v["id"].as_str().map(gourd_data::strip_ns).filter(|i| gourd_data::id_of("entity_type", i).is_some()).ok_or("Unknown entity")?;
+                let uuid = v["uuid"].as_str().and_then(|u| uuid::Uuid::parse_str(u).ok());
+                let uuid = uuid.or(Nbt::from_json(&v["uuid"]).as_uuid()).ok_or("'uuid' is missing or wrong")?;
+                let mut o = serde_json::json!({ "action": "show_entity", "id": id, "uuid": uuid.to_string() });
+                if let Some(name) = v.get("name") {
+                    o["name"] = text_component(name)?.0;
+                }
+                o
+            }
+            "hover_event" => return Err("Unknown hover action".into()),
             k => return Err(format!("Unknown text property '{k}'")),
         };
         out.insert(k.clone(), value);
     }
-    if !["text", "translate", "keybind"].iter().any(|k| out.contains_key(*k)) {
-        return Err("A text needs 'text', 'translate' or 'keybind'".into());
+    if !["text", "translate", "keybind", "selector", "score", "nbt", "sprite", "player"].iter().any(|k| out.contains_key(*k)) {
+        return Err("A text needs one of text, translate, keybind, selector, score, nbt, sprite and player".into());
     }
     Ok(Text(out.into()))
 }
@@ -1014,7 +1052,7 @@ impl Arg {
             Arg::IntRange => {
                 let r = Range::parse(c)?;
                 if c.line[start.at..c.at].replace("..", "").contains('.') {
-                    return start.fail(tr!("argument.range.ints"));
+                    return start.fail(tr!("parsing.int.invalid", &c.line[start.at..c.at]));
                 }
                 Value::Range(r)
             }
@@ -1025,7 +1063,7 @@ impl Arg {
             },
             Arg::Inline(..) if matches!(c.peek(), Some('{' | '[')) => Value::Json(c.snbt()?),
             Arg::Inline(parser, _) => match (c.id(), parser.contains("provider")) {
-                ("", _) => return start.fail(tr!("argument.resource_or_id.invalid")),
+                ("", _) => return start.fail(tr!("argument.id.invalid")),
                 // a plain number is a provider too
                 (n, true) if n.parse::<f64>().is_ok() => Value::Json(serde_json::from_str(n).unwrap_or(Json::Null)),
                 (n, _) => Value::Json(n.into()),

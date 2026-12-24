@@ -237,30 +237,30 @@ pub(super) fn register(c: &mut Commands) {
                     removed => to.change(c, n, removed),
                 }
             });
-        for how in ["<how:append|prepend|set|merge>", "<how:insert> <index:int>"] {
+        for how in ["<how:append|prepend|set|merge>", "<how:=insert> <index:int>"] {
             let start = format!("modify {to} <targetPath:path> {how}");
-            b = b.on(&format!("{start} <with:value> <value:tag>"), modify);
+            b = b.on(&format!("{start} <with:=value> <value:tag>"), modify);
             for from in places("source") {
                 b = b
-                    .on(&format!("{start} <with:from> {from} [sourcePath:path]"), modify)
-                    .on(&format!("{start} <with:string> {from} [sourcePath:path] [start:int] [end:int]"), modify);
+                    .on(&format!("{start} <with:=from> {from} [sourcePath:path]"), modify)
+                    .on(&format!("{start} <with:=string> {from} [sourcePath:path] [start:int] [end:int]"), modify);
             }
             for (at, _) in SCENES {
                 b = b
-                    .on(&format!("{start} <with:compute> {at} <kind:float> <provider:float_provider({})>", context(at)), modify)
-                    .on(&format!("{start} <with:compute> {at} <kind:integer> <provider:int_provider({})>", context(at)), modify);
+                    .on(&format!("{start} <with:=compute> {at} <kind:=float> <provider:float_provider({})>", context(at)), modify)
+                    .on(&format!("{start} <with:=compute> {at} <kind:=integer> <provider:int_provider({})>", context(at)), modify);
             }
         }
     }
     let mut b = c.add("compute", 2, "Shows the result of a number provider");
     for (at, _) in SCENES {
         b = b
-            .on(&format!("{at} <kind:float> <provider:float_provider({})> [scale:double]", context(at)), |c| {
+            .on(&format!("{at} <kind:=float> <provider:float_provider({})> [scale:double]", context(at)), |c| {
                 let n = compute(c)?.as_f64().unwrap_or(0.0);
                 let scaled = n * c.float("scale").unwrap_or(1.0);
                 c.tell(tr!("commands.compute.result.unnamed.exact", n), scaled.floor() as i32)
             })
-            .on(&format!("{at} <kind:integer> <provider:int_provider({})>", context(at)), |c| {
+            .on(&format!("{at} <kind:=integer> <provider:int_provider({})>", context(at)), |c| {
                 let n = compute(c)?.as_i64().unwrap_or(0) as i32;
                 c.tell(tr!("commands.compute.result.unnamed.exact", n), n)
             });

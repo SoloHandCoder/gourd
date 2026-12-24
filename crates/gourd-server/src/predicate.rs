@@ -12,10 +12,15 @@ use serde_json::Value;
 
 /// References deeper than this are taken for loops.
 const DEEPEST: usize = 32;
+/// Those that branch into many are cut off after this much work.
+const MOST_WORK: usize = 100_000;
+thread_local!(static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 thread_local!(static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 fn deeper<T: Default>(f: impl FnOnce() -> T) -> T {
     let depth = DEPTH.get();
-    if depth >= DEEPEST {
+    let work = if depth == 0 { 0 } else { WORK.get() + 1 };
+    WORK.set(work);
+    if depth >= DEEPEST || work > MOST_WORK {
         return T::default();
     }
     DEPTH.set(depth + 1);
@@ -110,6 +115,9 @@ pub fn in_range(r: &Value, n: f64) -> bool {
 pub fn number(v: &Value, c: &Context) -> f64 {
     if let Some(n) = v.as_f64() {
         return n;
+    }
+    if !v.is_object() {
+        return 0.0;
     }
     deeper(|| compute(v, c).filter(|n| n.is_finite()).unwrap_or(0.0))
 }

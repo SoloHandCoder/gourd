@@ -10,7 +10,7 @@ impl Cursor<'_> {
     /// Reads the text form of any value.
     pub fn nbt(&mut self, depth: usize) -> Parsed<Nbt> {
         if depth > MAX_DEPTH {
-            return self.fail(tr!("snbt.parser.too_deep"));
+            return self.fail("Too many lists and compounds in each other");
         }
         self.skip_spaces();
         match self.peek() {

@@ -399,7 +399,10 @@ fn clone(c: &mut Ctx) -> Outcome {
             place(c.s, dim, *p, (state::AIR, None), how);
         }
     }
-    let n = copy.into_iter().filter(|(p, s, data)| place(c.s, to_dim, shift(*p), (*s, data.as_ref()), how)).count();
+    let n = copy.len();
+    for (p, s, data) in copy {
+        place(c.s, to_dim, shift(p), (s, data.as_ref()), how);
+    }
     if n == 0 { Err(tr!("commands.clone.failed")) } else { c.done(tr!("commands.clone.success", n), n) }
 }
 
