@@ -293,12 +293,17 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
         Request::Spawn(d, p, kind) => {
             let (d, p) = (dim_back(d), position(p)?);
             let kind = names::id(NameKind::Entity, &kind)?;
-            if kind == gourd_data::entity::PLAYER {
-                return Err("players can't be spawned".into());
+            if [gourd_data::entity::PLAYER, gourd_data::entity::FISHING_BOBBER].contains(&kind) {
+                return Err("players and fishing hooks can't be spawned".into());
             }
             let b = block_pos(p);
             s.load_chunk_now(d, (b.0 >> 4, b.2 >> 4));
-            let id = crate::mobs::spawn_mob(s, d, p, kind).ok_or("it could not be spawned here")?;
+            // boats, minecarts, TNT and so on are no mobs
+            let id = crate::mobs::spawn_mob(s, d, p, kind).or_else(|| {
+                let name = format!("minecraft:{}", gourd_data::entity_type(kind).name);
+                crate::mobs::spawn_nbt(s, d, &gourd_protocol::compound! { "id" => name, "Pos" => p.map(Nbt::Double).to_vec() })
+            });
+            let id = id.ok_or("it could not be spawned here")?;
             ok(entity_ref(s, id).filter(|_| !is_removed(s, id)).ok_or("another plugin stopped it from spawning")?)
         }
         Request::DropItem(d, p, i) => {

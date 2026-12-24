@@ -136,6 +136,16 @@ fn main(server: &mut Setup) {
         zombie.set_gravity(false);
         same!(states(zombie), (true, true, true, true, false));
         same!((me.is_sleeping(), me.is_gliding(), me.is_swimming(), wolf.is_sitting()), (false, false, false, false));
+        for (kind, seat) in [("oak_boat", true), ("bamboo_chest_raft", true), ("minecart", true), ("tnt", false)] {
+            let e = w.spawn(kind, at).unwrap();
+            same!((e.kind(), e.position()), (kind.to_owned(), at.into()));
+            if seat {
+                wolf.ride(e);
+                same!(wolf.vehicle(), Some(e));
+                wolf.stop_riding();
+            }
+            e.remove();
+        }
         // these only get a warning in the log
         stand.set_baby(true);
         stand.tame(me);
