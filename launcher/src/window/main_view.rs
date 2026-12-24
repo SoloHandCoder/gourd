@@ -1,5 +1,6 @@
 //! The launcher itself: start and stop, console, players, settings, plugins.
 use super::style::{card, choose, dim, filled, notice, palette, right_to_left, small, title};
+use super::upgrade_view::{Outcome, UpgradeView};
 use crate::install::Folder;
 use crate::plain;
 use crate::server::{Kind, Server, State};
@@ -29,6 +30,8 @@ pub struct MainView {
     version: Option<Version>,
     tab: Tab,
     dialog: Option<Dialog>,
+    /// The world is outdated, and this deals with it.
+    upgrade: Option<UpgradeView>,
     pub close_when_stopped: bool,
     restart: bool,
     command: String,
@@ -65,6 +68,7 @@ impl MainView {
             version: None,
             tab: Tab::Console,
             dialog: None,
+            upgrade: None,
             close_when_stopped: false,
             restart: false,
             command: String::new(),
@@ -111,14 +115,35 @@ impl MainView {
             }
             self.files.read = None;
             self.needs_restart = false;
+            if self.server.state == State::Outdated && !self.close_when_stopped {
+                self.upgrade = Some(UpgradeView::new(self.folder.clone(), self.server.wake.clone()));
+            }
             if std::mem::take(&mut self.restart) && self.server.state == State::Stopped && !self.close_when_stopped {
                 self.start();
             }
         }
+        let Some(outcome) = self.upgrade.as_mut().and_then(UpgradeView::poll) else { return };
+        self.upgrade = None;
+        if let Outcome::Ready(said) = outcome
+            && !self.close_when_stopped
+        {
+            self.start();
+            said.into_iter().for_each(|l| self.server.note(if l.starts_with("Careful") { Kind::Warning } else { Kind::Info }, l));
+        }
+    }
+
+    /// The window has to stay open for now.
+    pub fn is_busy(&self) -> bool {
+        self.server.is_active() || self.upgrade.as_ref().is_some_and(UpgradeView::is_working)
     }
 
     pub fn ask_to_close(&mut self) {
-        if !self.close_when_stopped {
+        if self.close_when_stopped {
+            return;
+        }
+        if let Some(upgrade) = self.upgrade.as_mut().filter(|u| u.is_working()) {
+            upgrade.ask_to_close();
+        } else {
             self.dialog = Some(Dialog::Close);
         }
     }
@@ -178,6 +203,11 @@ impl MainView {
             });
         });
         self.dialogs(ui);
+        if let Some(upgrade) = &mut self.upgrade
+            && upgrade.show(ui)
+        {
+            self.close_when_stopped = true;
+        }
         update
     }
 
@@ -207,7 +237,7 @@ impl MainView {
             State::Starting => (p.yellow, "Starting"),
             State::Online { .. } => (p.green, "Online"),
             State::Stopping => (p.yellow, "Stopping"),
-            State::Crashed(_) => (p.red, "Not running"),
+            State::Crashed(_) | State::Outdated => (p.red, "Not running"),
         };
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(14.0, 24.0), egui::Sense::hover());
@@ -225,11 +255,12 @@ impl MainView {
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
                 dim(ui, "Saving the world …")
             }
+            State::Outdated => notice(ui, p.yellow, "The world is of an older version of Minecraft and has to be upgraded first."),
             State::Crashed(why) => ScrollArea::vertical().id_salt("why").max_height(130.0).show(ui, |ui| notice(ui, p.red, why)).inner,
         };
         let size = vec2(ui.available_width(), 46.0);
         match state {
-            State::Stopped | State::Crashed(_) => {
+            State::Stopped | State::Crashed(_) | State::Outdated => {
                 if filled(ui, "Start", p.go, size).clicked() {
                     self.start();
                 }

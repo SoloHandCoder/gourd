@@ -34,11 +34,12 @@ pub fn spawn(c: &mut Command) -> std::io::Result<Child> {
     }
 }
 
-/// Runs a program that takes its time, and hands on what it prints line by line.
-pub fn follow(program: &Path, folder: &Path, args: &[&str], cancel: &AtomicBool, line: &dyn Fn(&str)) -> Result<()> {
-    let mut command = hidden(program, folder);
-    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = spawn(&mut command).with_context(|| format!("{} doesn't start", program.display()))?;
+/// Runs a program that takes its time, and hands on what it prints line by line. If `cancel` is set its input ends, and it
+/// has `patience` to end by itself. Then the result is what it makes of it, because it may have been done already.
+pub fn follow(mut command: Command, cancel: &AtomicBool, patience: Duration, line: &dyn Fn(&str)) -> Result<()> {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = spawn(&mut command).with_context(|| format!("{} doesn't start", command.get_program().to_string_lossy()))?;
+    let mut input = child.stdin.take();
     let (to, from) = channel();
     let out = BufReader::new(child.stdout.take().context("no output")?);
     std::thread::spawn(move || out.lines().map_while(Result::ok).try_for_each(|l| to.send(l)));
@@ -48,6 +49,7 @@ pub fn follow(program: &Path, folder: &Path, args: &[&str], cancel: &AtomicBool,
         let _ = err.read_to_end(&mut all);
         String::from_utf8_lossy(&all).into_owned()
     });
+    let mut cancelled = None;
     loop {
         match from.recv_timeout(Duration::from_millis(100)) {
             Ok(l) => line(&l),
@@ -55,11 +57,15 @@ pub fn follow(program: &Path, folder: &Path, args: &[&str], cancel: &AtomicBool,
             Err(RecvTimeoutError::Disconnected) => break,
         }
         if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("The download was cancelled.");
+            input = None;
+            if cancelled.get_or_insert_with(Instant::now).elapsed() >= patience {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("This was cancelled.");
+            }
         }
     }
+    drop(input);
     let status = child.wait()?;
     let err = err.join().unwrap_or_default();
     if !status.success() {

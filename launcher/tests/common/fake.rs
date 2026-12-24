@@ -34,6 +34,40 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(60));
             }
         }
+        // like the real one, for the world "old": files next to it say what goes wrong
+        Some("upgrade-world") => upgrade(std::env::args().nth(2).as_deref() == Some("--plan")),
+        None if env!("FAKE_NAME") == "old" && std::path::Path::new("old").exists() => {
+            eprintln!("Error: old was last saved by Minecraft 1.20.4");
+            std::process::exit(26);
+        }
         _ => println!("fake server {} running", env!("FAKE_VERSION")),
     }
+}
+
+fn upgrade(plan: bool) {
+    let there = |name: &str| std::path::Path::new(name).exists();
+    let fail = |why: &str| {
+        eprintln!("Error: {why} Your world was not changed.");
+        std::process::exit(1)
+    };
+    if plan {
+        // the last line counts
+        println!("Preparing");
+        return match there("old") {
+            true => println!(r#"{{"world":"old","from":"1.20.4","to":"26.4.1","bytes":5,"download":6,"java":true,"eula":"https://a.b","new":1}}"#),
+            false => println!("null"),
+        };
+    }
+    println!("The world is outdated\n\n[1/6] Downloading\n50 %\n[4/6] Upgrading\n7 %");
+    if there("broken") {
+        fail("The disk is full.");
+    }
+    if there("slow") {
+        // until the launcher cancels, or dies
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::fs::write("cleaned", "").unwrap();
+        fail("The upgrade was cancelled.");
+    }
+    std::fs::rename("old", "old-backup-1.20.4").unwrap();
+    println!("[6/6] Checking\nCareful: 2 chunks\nThe world is upgraded");
 }

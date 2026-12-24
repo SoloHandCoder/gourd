@@ -5,6 +5,7 @@ pub mod release;
 pub mod server;
 pub mod settings;
 pub mod terminal;
+pub mod upgrade;
 pub mod window;
 
 /// An error and its causes as sentences for the user.
