@@ -143,6 +143,10 @@ pub fn open(config: &mut Config) -> Result<Level> {
         tracing::warn!("the existing world is of type {world_type}, ignoring world_type = {:?}", config.world_type);
         config.world_type = world_type.into();
     }
+    // Gourds that didn't mark theirs yet never wrote a brand either
+    if world_type == "flat" && saved.get("ServerBrands").is_none() {
+        saved.set(FLAT, true);
+    }
     let generator =
         if world_type == "flat" && saved.i64(FLAT).is_none() { Arc::new(Layers::new(settings, seed)) } else { generator(world_type, seed)? };
     let spawn = saved.get("spawn").and_then(|s| match s.get("pos")? {
@@ -291,5 +295,74 @@ impl Server {
         if let Err(e) = self.storage.write_file("level.dat", file).and_then(|_| clocks()).and_then(|_| self.save_state()) {
             tracing::error!("could not save level.dat: {e:#}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    /// A new world whose `level.dat` was changed by `f` afterwards.
+    fn changed(name: &str, world_type: &str, f: impl Fn(&mut Nbt)) -> (Dir, Config) {
+        let dir = Dir(std::env::temp_dir().join(format!("gourd-level-{}-{name}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let world_dir = dir.0.to_string_lossy().into_owned();
+        let mut c = Config { world_dir, world_type: world_type.into(), seed: "5".into(), ..Config::default() };
+        let l = open(&mut c).unwrap();
+        let mut data = l.saved.clone();
+        data.set("DataVersion", DATA_VERSION);
+        f(&mut data);
+        l.storage.write_file("level.dat", compound! { "Data" => data }).unwrap();
+        l.storage.save(Dim::Overworld, &l.generator.generate(Dim::Overworld, (0, 0))).unwrap();
+        l.storage.flush().unwrap();
+        (dir, c)
+    }
+
+    #[test]
+    fn worlds_of_other_versions_stay_as_they_are() {
+        for (name, version, say) in [("older", DATA_VERSION - 100, "--forceUpgrade"), ("newer", DATA_VERSION + 1, "Choose another")] {
+            let (dir, mut c) = changed(name, "normal", |d| d.set("DataVersion", version));
+            let before = std::fs::read(dir.0.join("level.dat")).unwrap();
+            let error = format!("{:#}", open(&mut c).err().unwrap());
+            assert!(error.contains(say), "{error}");
+            assert_eq!(std::fs::read(dir.0.join("level.dat")).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn flat_worlds_of_vanilla() {
+        let own = |c: &mut Config| open(c).unwrap().generator.generate(Dim::Nether, (0, 0)).get(0, 31, 0);
+        let (_dir, mut c) = changed("own", "flat", |d| d.remove(FLAT));
+        assert_eq!(own(&mut c), 0);
+        let (_dir, mut c) = changed("flat", "flat", |d| {
+            d.remove(FLAT);
+            d.set("ServerBrands", vec![Nbt::from("vanilla")]);
+        });
+        let layers = vec![compound! { "block" => "minecraft:stone", "height" => 3 }, compound! { "block" => "minecraft:sand", "height" => 1 }];
+        let l = open(&mut c).unwrap();
+        let mut g = read_data(&*l.storage, "world_gen_settings").unwrap().unwrap();
+        let mut dims = g.get("dimensions").unwrap().clone();
+        let settings = compound! { "layers" => layers, "biome" => "minecraft:desert" };
+        let flat = compound! { "type" => "minecraft:flat", "settings" => settings };
+        dims.set("minecraft:overworld", compound! { "type" => "minecraft:overworld", "generator" => flat });
+        g.set("dimensions", dims);
+        write_data(&*l.storage, "world_gen_settings", g).unwrap();
+        l.storage.flush().unwrap();
+        drop(l);
+        let g = open(&mut c).unwrap().generator;
+        let chunk = g.generate(Dim::Overworld, (3, -2));
+        let column: Vec<_> = (-64..-59).map(|y| gourd_data::state_string(chunk.get(48, y, -32))).collect();
+        assert_eq!(column, ["minecraft:stone", "minecraft:stone", "minecraft:stone", "minecraft:sand", "minecraft:air"]);
+        assert_eq!(chunk.biome(48, 100, -32), gourd_data::id_of("worldgen/biome", "desert").unwrap());
+        // the other dimensions are as always
+        let nether = g.generate(Dim::Nether, (0, 0));
+        assert_eq!(gourd_data::info(nether.get(0, 0, 0)).block, gourd_data::block::BEDROCK);
+        assert_eq!(gourd_data::info(nether.get(0, 127, 0)).block, gourd_data::block::BEDROCK);
     }
 }

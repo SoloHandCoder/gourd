@@ -151,3 +151,17 @@ fn ticks_of_unchanged_blocks() {
     away_and_back(&mut s);
     assert_eq!(s.world(D).ticks.values().flatten().count(), 1);
 }
+
+/// Nobody writes positions of passengers into commands.
+#[test]
+fn riders_come_along() {
+    let w = World::new("riders");
+    let mut s = w.start();
+    let n = |id: &str, on: Vec<gourd_protocol::Nbt>| gourd_protocol::compound! { "id" => id, "NoAI" => true, "Passengers" => on };
+    let mut cart = n("minecraft:minecart", vec![n("minecraft:pig", vec![n("minecraft:chicken", vec![])])]);
+    cart.set("Pos", AT.map(gourd_protocol::Nbt::Double).to_vec());
+    crate::mobs::spawn_nbt(&mut s, D, &cart).unwrap();
+    away_and_back(&mut s);
+    let [cart, pig, chicken] = [entity::MINECART, entity::PIG, entity::CHICKEN].map(|k| all(&s, k)[0]);
+    assert_eq!((pig.body.vehicle, chicken.body.vehicle), (Some(cart.body.id), Some(pig.body.id)));
+}

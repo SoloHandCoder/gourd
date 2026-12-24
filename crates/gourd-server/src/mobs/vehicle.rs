@@ -95,7 +95,10 @@ pub fn restore(s: &mut Server, rider: EntityId) {
     p.saved.remove("RootVehicle");
     let dim = p.body.dim;
     let Some(n) = root.get("Entity") else { return };
-    let Some(vehicle) = super::spawn_nbt(s, dim, n) else {
+    // after a crash it can already be in the world
+    let there = n.get("UUID").and_then(super::save::uuid);
+    let there = s.world(dim).entities.values().find(|e| Some(e.body.uuid) == there && !e.removed).map(|e| e.body.id);
+    let Some(vehicle) = there.or_else(|| super::spawn_nbt(s, dim, n)) else {
         // not something we know, so vanilla may have it back
         if let Some(p) = s.players.get_mut(&rider) {
             p.saved.set("RootVehicle", root);

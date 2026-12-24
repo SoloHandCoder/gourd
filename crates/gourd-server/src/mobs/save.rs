@@ -519,7 +519,12 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
     // passengers are entities of their own from now on, except those we can't make
     let (mut riders, mut unknown) = (vec![], vec![]);
     for p in n.get("Passengers").map_or(&[][..], Nbt::as_list) {
-        match spawn_nbt(s, dim, p) {
+        let mut there = p.clone();
+        if there.get("Pos").is_none() {
+            // commands leave it out
+            there.set("Pos", pos.map(Nbt::Double).to_vec());
+        }
+        match spawn_nbt(s, dim, &there) {
             Some(p) => riders.push(p),
             None => unknown.push(p.clone()),
         }

@@ -681,7 +681,7 @@ fn read_chunk(dim: Dim, pos: ChunkPos, mut n: Nbt) -> Result<Option<Chunk>> {
     for (key, fluids) in [("block_ticks", false), ("fluid_ticks", true)] {
         for t in n.get(key).map_or(&[][..], Nbt::as_list) {
             let name = t.str("i").unwrap_or("");
-            // a flowing fluid is no block of its own
+            // older versions and earlier Gourds gave flowing fluids a name of their own, vanilla has only the one now
             let block = gourd_data::block_by_name(&if fluids { name.replace("flowing_", "") } else { name.to_owned() });
             match (block, t.i64("x"), t.i64("y"), t.i64("z")) {
                 (Some(b), Some(x), Some(y), Some(z)) => {
@@ -734,10 +734,7 @@ fn write_chunk(c: &Chunk) -> Nbt {
     sections.extend(kept.sections.iter().cloned());
     let ticks = |fluids: bool| {
         let list = c.ticks.iter().filter(|(_, b, _)| is_fluid(*b) == fluids).map(|&((x, y, z), block, delay)| {
-            // vanilla forgets the tick if the name doesn't tell whether the fluid flows
-            let here = c.get(x, y, z);
-            let flows = fluids && gourd_data::info(here).block == block && gourd_data::prop(here, "level") != Some("0");
-            let id = format!("minecraft:{}{}", if flows { "flowing_" } else { "" }, gourd_data::block(block).name);
+            let id = format!("minecraft:{}", gourd_data::block(block).name);
             compound! { "i" => id, "x" => x, "y" => y, "z" => z, "t" => delay, "p" => 0 }
         });
         list.chain(if fluids { &kept.fluid_ticks } else { &kept.block_ticks }.iter().cloned()).collect::<Vec<_>>()
@@ -1026,7 +1023,7 @@ mod tests {
         }
         let n = write_chunk(&c);
         let names: Vec<_> = n.get("fluid_ticks").unwrap().as_list().iter().map(|t| t.str("i").unwrap()).collect();
-        assert_eq!(names, ["minecraft:water", "minecraft:flowing_water", "minecraft:water", "minecraft:lava"]);
+        assert_eq!(names, ["minecraft:water", "minecraft:water", "minecraft:water", "minecraft:lava"]);
         assert_eq!(read_chunk(c.dim, c.pos, n).unwrap().unwrap().ticks, c.ticks);
     }
 

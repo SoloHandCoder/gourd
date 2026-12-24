@@ -297,4 +297,21 @@ mod tests {
         write_inventory(&inv, &mut n);
         assert!(read_inventory(&n).slots.contains(&inv.cursor));
     }
+
+    #[test]
+    fn effects_keep_their_looks() {
+        let effect = |flags: [bool; 3]| {
+            compound! {
+                "id" => "minecraft:speed", "amplifier" => 1i8, "duration" => -1,
+                "ambient" => flags[0], "show_particles" => flags[1], "show_icon" => flags[2]
+            }
+        };
+        let list = vec![effect([true, false, true]), effect([false, true, false])];
+        let n = compound! { "active_effects" => list.clone(), "Air" => 6000i16 };
+        let (mut l, mut back) = (Living::default(), n.clone());
+        read_living(&mut l, &n);
+        write_living(&l, &mut back);
+        assert_eq!(back.get("active_effects").unwrap().as_list(), list);
+        assert_eq!(back.i64("Air"), Some(6000));
+    }
 }
