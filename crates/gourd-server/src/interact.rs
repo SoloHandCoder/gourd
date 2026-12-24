@@ -13,8 +13,9 @@ impl Server {
         let Some(p) = self.players.get(&id).filter(|p| !p.dead) else { return false };
         let (eye, low) = (p.body.eye(), [pos.0 as f64, pos.1 as f64, pos.2 as f64]);
         let nearest = std::array::from_fn(|i| eye[i].clamp(low[i], low[i] + 1.0));
-        // with some slack for latency
-        crate::entity::distance(eye, nearest) <= attribute(&p.body, attr::BLOCK_INTERACTION_RANGE) + 1.0
+        // clients add the half block in creative mode; the rest is slack for latency
+        let slack = if p.creative() { 1.5 } else { 1.0 };
+        crate::entity::distance(eye, nearest) <= attribute(&p.body, attr::BLOCK_INTERACTION_RANGE) + slack
     }
     fn acknowledge(&mut self, id: EntityId, seq: i32) {
         if let Some(p) = self.players.get_mut(&id) {

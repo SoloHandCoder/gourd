@@ -24,7 +24,7 @@ fn closest(area: &Aabb, to: Vec3) -> Vec3 {
 /// Can a player touch an entity with this box? With some slack for latency.
 pub fn in_reach(p: &crate::player::Player, area: &Aabb) -> bool {
     let eye = p.body.eye();
-    distance(eye, closest(area, eye)) <= attribute(&p.body, attr::ENTITY_INTERACTION_RANGE) + 3.0
+    distance(eye, closest(area, eye)) <= attribute(&p.body, attr::ENTITY_INTERACTION_RANGE) + if p.creative() { 5.0 } else { 3.0 }
 }
 
 /// Left click on an entity.

@@ -525,6 +525,79 @@ fn riders_get_off_before_they_are_moved() {
     assert_eq!(first, s2c::SET_PASSENGERS);
 }
 
+/// Puts the player on something new at a place. Returns its id.
+fn ride(s: &mut Server, id: i32, what: &str, at: [f64; 3]) -> i32 {
+    let old: Vec<i32> = s.world(W).entities.keys().copied().collect();
+    put(s, id, at);
+    run(s, Source::Console, &format!("summon {what}"));
+    let new = *s.world(W).entities.keys().find(|e| !old.contains(e)).unwrap();
+    s.body_mut(new).unwrap().pos = at;
+    assert!(gourd_server::mobs::mount(s, id, new));
+    s.tick();
+    new
+}
+/// Steers there. True if the server believes it.
+fn steer(s: &mut Server, id: i32, vehicle: i32, to: [f64; 3], on_ground: bool) -> bool {
+    let p = Packet::new(c2s::MOVE_VEHICLE).f64(to[0]).f64(to[1]).f64(to[2]).f32(0.0).f32(0.0).bool(on_ground);
+    send(s, id, p);
+    s.body(vehicle).unwrap().pos == to
+}
+const HORSE: &str = "horse 0 -60 0 {Tame:1b,equipment:{saddle:{id:saddle,count:1}}}";
+const GHAST: &str = "happy_ghast 0 -60 0 {equipment:{body:{id:white_harness,count:1}}}";
+
+#[test]
+fn vehicles_obey_the_same_rules() {
+    use gourd_data::packet::play_s2c as s2c;
+    let (mut s, mut bot, id) = cheater(GameMode::Survival);
+    wall(&mut s, 5);
+    for what in [HORSE, "oak_boat 0 -60 0", "camel 0 -60 0 {Tame:1b,equipment:{saddle:{id:saddle,count:1}}}"] {
+        let v = ride(&mut s, id, what, HOME);
+        assert!(steer(&mut s, id, v, [2.5, -60.0, 0.5], true), "{what} walks");
+        s.tick();
+        bot.log.clear();
+        assert!(!steer(&mut s, id, v, [4.6, -60.0, 0.5], true) && !steer(&mut s, id, v, [8.5, -60.0, 0.5], true), "{what} in a wall");
+        bot.wait(s2c::MOVE_VEHICLE).unwrap();
+        assert!(!steer(&mut s, id, v, [2.5, -60.0, 40.5], true), "{what} 40 blocks at once");
+        let far = (1..40).take_while(|i| steer(&mut s, id, v, [2.5, -60.0, 0.5 - *i as f64 * 9.0], true)).count();
+        assert!(far <= 3, "{what} jumped {far} times in one tick");
+    }
+    // up a block without jumping
+    s.set_block(W, (0, -60, 2), state::STONE);
+    let horse = ride(&mut s, id, HORSE, HOME);
+    assert!(steer(&mut s, id, horse, [0.5, -59.0, 1.6], true), "a horse climbs a block");
+}
+
+#[test]
+fn riders_fall_and_hover_like_everybody() {
+    let (mut s, _bot, id) = cheater(GameMode::Survival);
+    let horse = ride(&mut s, id, HORSE, [0.5, -40.0, 0.5]);
+    let before = gourd_server::survival::health(&s, horse).unwrap();
+    for y in (-60..-40).rev() {
+        assert!(steer(&mut s, id, horse, [0.5, y as f64, 0.5], y == -60));
+        s.tick();
+    }
+    assert!(gourd_server::survival::health(&s, horse).unwrap() < before, "the horse");
+    assert!(s.players[&id].vitals.health < 20.0, "the rider");
+    s.players.get_mut(&id).unwrap().vitals.health = 20.0;
+    let hover = |s: &mut Server, v: i32| {
+        for i in 0..100 {
+            if !s.players.contains_key(&id) {
+                return false;
+            }
+            steer(s, id, v, [0.5 + (i % 2) as f64 * 0.1, -30.0, 0.5], false);
+            s.tick();
+        }
+        true
+    };
+    let ghast = ride(&mut s, id, GHAST, [0.5, -30.0, 0.5]);
+    assert!(hover(&mut s, ghast), "happy ghasts fly");
+    // which could carry the boat
+    run(&mut s, Source::Console, "kill @e[type=happy_ghast]");
+    s.world_mut(W).entities.remove(&ghast);
+    let boat = ride(&mut s, id, "oak_boat 0 -60 0", [0.5, -30.0, 0.5]);
+    assert!(!hover(&mut s, boat), "boats don't");
+}
+
 #[test]
 fn hovering_is_noticed() {
     let (mut s, _bot, id) = cheater(GameMode::Survival);

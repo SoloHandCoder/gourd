@@ -412,7 +412,7 @@ impl Bot {
             if far <= 9.0 {
                 break;
             }
-            self.jump_to(std::array::from_fn(|i| self.pos[i] + d[i] * STEP / far), on_ground);
+            self.jump_to(std::array::from_fn(|i| self.pos[i] + d[i] * STEP / far), on_ground && d[1] == 0.0);
             std::thread::sleep(Duration::from_millis(50));
         }
         self.jump_to(pos, on_ground);
