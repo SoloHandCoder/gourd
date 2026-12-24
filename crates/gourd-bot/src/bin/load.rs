@@ -152,6 +152,8 @@ fn scenarios() -> Vec<Scenario> {
         spread("spread50", 50),
         spread("spread100", 100),
         Scenario { name: "spread200", spread: 140.0, ..spread("", 200) },
+        Scenario { name: "settled20", about: "20 players build around their homes, without new terrain", speed: 1.0, ..spread("", 20) },
+        Scenario { name: "settled100", about: "100 players build around their homes, without new terrain", speed: 1.0, ..spread("", 100) },
         Scenario { name: "crowd", about: "50 players fight in one spot", players: 50, speed: 3.0, play: Play::Fight, ..BASE },
         Scenario {
             name: "fly",
@@ -268,6 +270,8 @@ impl Drop for Gourd {
 struct Tick {
     wall: f64,
     cpu: f64,
+    /// Loaded chunks and entities.
+    size: [usize; 2],
     phases: Vec<(String, f64, f64)>,
 }
 impl Tick {
@@ -276,11 +280,13 @@ impl Tick {
         let ms = |s: &str| s.parse::<f64>().ok().map(|v| v / 1000.0);
         parts.next()?;
         let (wall, cpu) = (ms(parts.next()?)?, ms(parts.next()?)?);
+        let mut counts = parts.clone().map_while(|p| p.parse().ok());
+        let size = [counts.next().unwrap_or(0), counts.next().unwrap_or(0)];
         let phase = |p: &str| {
             let mut p = p.split(':');
             Some((p.next()?.to_owned(), ms(p.next()?)?, ms(p.next()?)?))
         };
-        Some(Self { wall, cpu, phases: parts.filter_map(phase).collect() })
+        Some(Self { wall, cpu, size, phases: parts.filter_map(phase).collect() })
     }
 }
 fn percentiles(mut v: Vec<f64>) -> [f64; 4] {
@@ -540,6 +546,9 @@ fn run(o: &Options, s: &Scenario, keep: Option<&Path>) -> Result<()> {
                 (shared.bytes.load(Ordering::Relaxed) - bytes) as f64 / 1024.0 / secs / s.players as f64,
                 (shared.chunks.load(Ordering::Relaxed) - chunks) as f64 / secs,
             )?;
+            if let Some(t) = ticks.last() {
+                write!(line, " | {} chunks, {} entities", t.size[0], t.size[1])?;
+            }
             if gone > 0 {
                 write!(line, " | {gone} BOTS LOST")?;
             }
