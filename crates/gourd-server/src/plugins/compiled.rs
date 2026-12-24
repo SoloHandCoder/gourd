@@ -16,15 +16,7 @@ const KEEP: Duration = Duration::from_secs(60 * 24 * 3600);
 
 /// The folder, if there is one that belongs to this user alone.
 fn folder() -> Option<PathBuf> {
-    let var = |k| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
-    let base = if cfg!(windows) {
-        var("LOCALAPPDATA")?
-    } else if cfg!(target_os = "macos") {
-        var("HOME")?.join("Library/Caches")
-    } else {
-        var("XDG_CACHE_HOME").or_else(|| Some(var("HOME")?.join(".cache")))?
-    };
-    let dir = base.join("gourd").join("plugins");
+    let dir = gourd_data::cache_folder()?.join("plugins");
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

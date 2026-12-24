@@ -12,7 +12,7 @@ Or build it yourself:
 cargo run --release
 ```
 
-The first start writes `gourd.toml`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it is built.
+The first start writes `gourd.toml` and gets [Minecraft's own files](#minecrafts-own-files). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it is built.
 
 Players join without operator rights. Type `op YourName` in the server console to get them. Account login is on by default; for tests on your own computer, set `online_mode = false`.
 
@@ -48,4 +48,10 @@ gourd new-plugin hello
 gourd build-plugin hello
 ```
 
-Not affiliated with Mojang or Microsoft. `data/` is extracted from the official server by `tools/extract`: ids, numbers, recipes and building templates. That data belongs to Mojang.
+## Minecraft's own files
+
+Not affiliated with Mojang or Microsoft. A Minecraft server needs recipes, loot tables, advancements, texts, biomes, building templates and more. They belong to Mojang, so Gourd doesn't contain them: the installation, or else the first start, downloads the official server from Mojang (64 MB), checks it, takes out what is needed and keeps only that in the folder `minecraft-data` (0.6 MB). Mojang's [EULA](https://aka.ms/MinecraftEULA) applies to these files. `gourd setup` does this without starting the server.
+
+**No internet on that computer?** Download the [official server.jar of 26.4.1](https://piston-data.mojang.com/v1/objects/20079a472e74225dc17f924ae69eb7710b372f58/server.jar) on another one, put it into the folder `minecraft-data` next to the server (make the folder if it's missing) and start again. It isn't needed any more afterwards.
+
+What this repository does contain are tables of numbers and names that exist in no file of Mojang's, but only while the official server runs: ids, block shapes, hardness, item properties, sizes of mobs, climates of biomes. `tools/extract` reads them out, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#minecrafts-data).

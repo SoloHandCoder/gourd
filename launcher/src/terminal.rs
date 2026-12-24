@@ -1,7 +1,7 @@
 //! The launcher without a window: the same questions as text.
 use crate::install::{Folder, Installed, Next, Step, install_server, update_launcher};
 use crate::plain;
-use crate::release::{Release, Source, megabytes, server_asset};
+use crate::release::{EULA, Release, Source, megabytes, server_asset};
 use anyhow::Result;
 use std::io::{Write, stdin, stdout};
 use std::sync::Mutex;
@@ -18,6 +18,7 @@ pub fn run(folder: &Folder, source: &Source) -> Result<()> {
                 let size = release.asset(&server_asset()).map_or(0, |a| a.size);
                 println!("\nThis will install the Gourd server {} ({}) into\n  {}\n", release.version, megabytes(size), folder.path.display());
                 println!("It adds the server, a plugins folder and the settings file gourd.toml.");
+                println!("Minecraft's own files (64 MB) are downloaded from Mojang. Mojang's EULA applies to them: {EULA}");
                 if !other_files.is_empty() {
                     println!("Careful: this folder has other files in it ({}). A folder of its own is tidier.", list(&other_files));
                 }
@@ -118,11 +119,15 @@ fn server(folder: &Folder, source: &Source, release: &Release) -> Result<()> {
         if *last == (Some(step), percent) {
             return;
         }
+        let first = last.0 != Some(step);
         *last = (Some(step), percent);
         match step {
             Step::Download => print!("\r  Downloading ... {percent} %"),
             Step::Verify if percent == 0 => print!("\n  Checking the download ..."),
             Step::Verify => println!(" fine"),
+            Step::Files if part < 1.0 => print!("\r  Downloading Minecraft's own files from Mojang ... {percent} %"),
+            Step::Files if first => println!("  Minecraft's own files are there already"),
+            Step::Files => println!("\r  Downloading Minecraft's own files from Mojang ... done"),
             Step::Place => println!("  Server put in place"),
             Step::Settings => println!("  Plugins folder and settings are ready"),
             Step::Launcher => {}

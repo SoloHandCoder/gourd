@@ -10,6 +10,12 @@ fn main() -> anyhow::Result<()> {
     // with nobody left to read the output, complaining about it would panic, and the world would not be saved
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).log_internal_errors(false).init();
     let config = Config::load("gourd.toml")?;
+    gourd_data::setup(&|step| {
+        if let Some(text) = gourd_server::plugins::cli::explain(step) {
+            tracing::info!("{text}");
+        }
+    })?;
+    gourd_data::tidy();
     // the game thread takes part in what it hands out, so a tick doesn't have to wait for other threads to wake up
     let pool = rayon::ThreadPoolBuilder::new().use_current_thread().thread_name(|i| format!("tick {i}"));
     pool.build_global()?;

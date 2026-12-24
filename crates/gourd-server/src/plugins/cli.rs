@@ -1,5 +1,6 @@
-//! `gourd new-plugin <name>` and `gourd build-plugin <folder>`.
+//! Everything the program does besides running the server: `gourd setup`, `gourd new-plugin <name>`...
 use anyhow::{Context, Result, bail, ensure};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -9,6 +10,7 @@ const REPOSITORY: &str = "https://github.com/SoloHandCoder/gourd";
 const HELP: &str = "Usage:
   gourd                                    start the server
   gourd init                               write gourd.toml if it is missing, and check it
+  gourd setup                              download Minecraft's own files from Mojang, if they are missing
   gourd --version                          show the version
   gourd new-plugin <name>                  make a new plugin project
       --gourd <folder>                     use the plugin API from a local copy of Gourd
@@ -32,6 +34,11 @@ pub fn run(args: &[String]) -> Option<Result<()>> {
             build_plugin(dir, &to).map(|_| ())
         }
         "init" => crate::Config::load("gourd.toml").map(|_| println!("gourd.toml is ready")),
+        "setup" => {
+            // whoever listened may be gone, that is no reason to stop
+            let say = |text: String| drop(writeln!(std::io::stdout(), "{text}"));
+            gourd_data::setup(&|step| explain(step).into_iter().for_each(say)).map(|_| say("Minecraft's own files are ready".into()))
+        }
         "--version" | "-V" => {
             println!("gourd {} for Minecraft {}", env!("CARGO_PKG_VERSION"), gourd_data::VERSION);
             Ok(())
@@ -41,6 +48,19 @@ pub fn run(args: &[String]) -> Option<Result<()>> {
             Ok(())
         }
         other => Err(anyhow::anyhow!("unknown command {other}\n{HELP}")),
+    })
+}
+
+/// Tells in plain words how Minecraft's own files are getting on. The launcher reads the lines that end with %.
+pub fn explain(step: gourd_data::Step) -> Option<String> {
+    use gourd_data::Step::*;
+    Some(match step {
+        Waiting => "Another program is preparing Minecraft's own files, waiting for it".into(),
+        WrongFile => format!("The server.jar for Minecraft's own files isn't the official one of {}, so it isn't used", gourd_data::VERSION),
+        Downloading(0) => format!("Downloading Minecraft's own files from Mojang, which happens once. Mojang's EULA applies: {}", gourd_data::EULA),
+        Downloading(p) if p % 10 == 0 => format!("{p} %"),
+        Downloading(_) => return None,
+        Preparing => "Preparing Minecraft's own files".into(),
     })
 }
 

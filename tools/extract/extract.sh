@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates data/ and crates/gourd-data/src/generated.rs from the official server jar.
+# Regenerates crates/gourd-data/tables/ and crates/gourd-data/src/generated.rs with the official server.
 # usage: tools/extract/extract.sh <version> <work-dir>     (needs curl, python3 and Java 25+)
 set -euo pipefail
 VER=$1; WORK=$(mkdir -p "$2" && cd "$2" && pwd); ROOT=$(cd "$(dirname "$0")/../.." && pwd); JAVA=${JAVA:-java}
@@ -15,3 +15,4 @@ for f in Extract ExtractBlocks; do
   "$JAVA" -cp "$(find gen/libraries -name '*.jar' | tr '\n' ':')gen/versions/$VER/server-$VER.jar" "$ROOT/tools/extract/$f.java" ex
 done
 python3 "$ROOT/tools/extract/pack.py" "$VER" gen/out ex "$ROOT"
+rustfmt --edition 2024 --config-path "$ROOT" "$ROOT/crates/gourd-data/src/generated.rs"

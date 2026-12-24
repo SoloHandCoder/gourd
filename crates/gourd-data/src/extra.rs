@@ -1,5 +1,5 @@
-//! Block sounds, block entities, fire behaviour, doors and tool transformations, from `data/block_extra.json`.
-use crate::{State, block_by_name, blocks, id_of, info, tag};
+//! Block sounds, block entities, fire behaviour, doors and tool transformations, from `tables/block_extra.json` and Mojang's files.
+use crate::{State, block_by_name, blocks, id_of, info, store::json, table, tag};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -47,7 +47,8 @@ struct Data {
 }
 
 static DATA: LazyLock<Data> = LazyLock::new(|| {
-    let v: Value = serde_json::from_str(include_str!("../../../data/block_extra.json")).expect("block_extra.json");
+    let all: Value = serde_json::from_str(table!("block_extra.json")).expect("block_extra.json");
+    let (sound_sets, transforms) = (json("sound_sets"), json("transforms"));
     let sound = |v: &Value| v.as_str().and_then(|s| id_of("sound_event", s));
     let set = |v: &Value| SoundSet {
         break_sound: sound(&v["break_sound"]),
@@ -58,9 +59,9 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
         volume: v["volume"].as_f64().unwrap_or(1.0) as f32,
         pitch: v["pitch"].as_f64().unwrap_or(1.0) as f32,
     };
-    let sets: HashMap<&str, SoundSet> = v["sound_sets"].as_object().unwrap().iter().map(|(k, v)| (k.as_str(), set(v))).collect();
+    let sets: HashMap<&str, SoundSet> = sound_sets.as_object().unwrap().iter().map(|(k, v)| (k.as_str(), set(v))).collect();
     let extra = |name: &str| {
-        let b = &v["blocks"][name];
+        let b = &all[name];
         Extra {
             sounds: b["sounds"].as_str().and_then(|s| sets.get(s)).copied().unwrap_or_else(|| set(&Value::Null)),
             fire: (b["fire"][0].as_u64().unwrap_or(0) as u8, b["fire"][1].as_u64().unwrap_or(0) as u8),
@@ -89,12 +90,7 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
     };
     Data {
         blocks: blocks().iter().map(|b| extra(b.name)).collect(),
-        transforms: v["transforms"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (k.clone(), v.as_array().unwrap().iter().map(transform).collect()))
-            .collect(),
+        transforms: transforms.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_array().unwrap().iter().map(transform).collect())).collect(),
     }
 });
 

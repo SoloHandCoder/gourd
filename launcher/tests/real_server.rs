@@ -43,6 +43,10 @@ fn install_start_stop() {
     assert_eq!(folder.installed(), Installed::Yes(version.parse().unwrap()));
     assert_eq!(Settings::load(&folder.path).unwrap(), Settings::default(), "the launcher knows the server's defaults");
     assert!(!folder.path.join("world").exists());
+    // Mojang's files are there and prepared, unless they are kept elsewhere
+    let prepared = || std::fs::read_dir(folder.path.join("minecraft-data")).unwrap().map(|f| f.unwrap().path()).find(|p| p.extension().is_some());
+    let shared = std::env::var_os("GOURD_DATA_DIR").is_some();
+    assert!(shared || prepared().unwrap().metadata().unwrap().len() > 400_000);
 
     let taken = TcpListener::bind("0.0.0.0:0").unwrap();
     let port = taken.local_addr().unwrap().port();
@@ -53,8 +57,13 @@ fn install_start_stop() {
     assert!(matches!(&server.state, State::Crashed(why) if why.contains(&format!("Port {port} is already in use"))), "{:?}", server.state);
     drop(taken);
 
+    // what an older server left is deleted by the first start
+    if !shared {
+        std::fs::write(folder.path.join("minecraft-data/older.bin"), "").unwrap();
+    }
     server.start();
     wait(&mut server, |s| matches!(s.state, State::Online { ms: 1.. }));
+    assert!(!folder.path.join("minecraft-data/older.bin").exists());
     assert!(folder.is_running());
     let first = seed(&mut server);
     server.stop();

@@ -14,7 +14,7 @@ use tempfile::TempDir;
 pub const PROGRAM: &str = if cfg!(windows) { "gourd.exe" } else { "gourd" };
 const LAUNCHER: &str = if cfg!(windows) { "gourd-launcher.exe" } else { "gourd-launcher" };
 
-/// Compiles a stand-in. `name` is `server`, `launcher`, `picky` or `broken`, see fake.rs.
+/// Compiles a stand-in. `name` is `server`, `launcher`, `picky`, `broken`, `offline` or `slow`, see fake.rs.
 pub fn fake(name: &str, version: &str) -> Vec<u8> {
     static BUILT: Mutex<Option<HashMap<String, Vec<u8>>>> = Mutex::new(None);
     let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
