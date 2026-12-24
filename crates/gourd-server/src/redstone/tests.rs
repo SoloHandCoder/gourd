@@ -28,6 +28,8 @@ impl Test {
             address: "127.0.0.1:0".into(),
             online_mode: false,
             world_type: "flat".into(),
+            // animals of new chunks would step on plates and tripwires
+            spawn_mobs: false,
             world_dir: String::new(),
             plugin_dir: String::new(),
             ..Config::default()

@@ -37,7 +37,11 @@ pub struct Villager {
     pub level: i32,
     pub xp: i32,
     pub offers: Vec<Offer>,
+    /// `Server::game_time` when goods last came back.
+    pub restocked: u64,
 }
+/// Ticks between two restocks, half a day.
+const RESTOCK: u64 = 12000;
 /// An open trading window.
 #[derive(Clone, Debug)]
 pub struct Session {
@@ -59,7 +63,7 @@ impl Villager {
             _ if b.contains("taiga") || b.contains("windswept") => "taiga",
             _ => "plains",
         };
-        Self { home: id_of("villager_type", home).unwrap_or(0), profession: NONE, level: 1, xp: 0, offers: vec![] }
+        Self { home: id_of("villager_type", home).unwrap_or(0), profession: NONE, level: 1, xp: 0, offers: vec![], restocked: 0 }
     }
     /// Wandering traders sell a bit of everything.
     pub fn wandering() -> Self {
@@ -465,12 +469,17 @@ pub fn tick(s: &mut Server) {
         s.players[&id].send(Packet::new(s2c::CONTAINER_CLOSE).varint(WINDOW));
         close(s, id);
     }
-    if s.day_time % 24000 == 2000 || s.day_time % 24000 == 8000 {
-        for e in s.worlds.iter_mut().flat_map(|w| w.entities.values_mut()) {
-            if e.body.kind == e::VILLAGER
-                && let Some(v) = e.mob_mut().and_then(|m| m.villager.as_mut())
+    // by the clock of each villager: nobody misses it for being unloaded or because the time was changed
+    if s.tick.is_multiple_of(100) {
+        let now = s.game_time;
+        let busy: Vec<EntityId> = s.players.values().filter_map(|p| Some(p.trade.as_ref()?.merchant)).collect();
+        for e in s.worlds.iter_mut().flat_map(|w| w.entities.values_mut()).filter(|e| e.body.kind == e::VILLAGER && !busy.contains(&e.body.id)) {
+            if let Some(v) = e.mob_mut().and_then(|m| m.villager.as_mut())
+                && (now >= v.restocked + RESTOCK || now < v.restocked)
+                && v.offers.iter().any(|o| o.uses > 0)
             {
                 v.offers.iter_mut().for_each(|o| o.uses = 0);
+                v.restocked = now;
             }
         }
     }

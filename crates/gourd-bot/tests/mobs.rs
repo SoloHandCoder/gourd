@@ -356,6 +356,133 @@ fn everything_alive_survives_a_minute() {
     assert!(alive.len() > 20 && moved * 3 > alive.len() * 2, "{moved} of {} moved", alive.len());
 }
 
+#[test]
+fn crowds_crush() {
+    let mut t = Sim::new(|_| {});
+    let me = t.pos(t.me);
+    // a pit of one block
+    let (x, z) = (me[0] as i32 + 6, me[2] as i32);
+    for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+        (0..3).for_each(|y| _ = t.s.world_mut(D).set_raw((x + dx, -60 + y, z + dz), state::STONE));
+    }
+    let fill = |t: &mut Sim| (0..40).for_each(|_| _ = t.spawn(e::CHICKEN, x as f64 + 0.5, z as f64 + 0.5));
+    t.s.rules.max_entity_cramming = 0;
+    fill(&mut t);
+    t.ticks(200);
+    assert_eq!(t.count(e::CHICKEN), 40);
+    t.s.rules.max_entity_cramming = 24;
+    t.ticks(400);
+    let left = t.count(e::CHICKEN);
+    assert!((18..=24).contains(&left), "{left}");
+}
+
+#[test]
+fn golden_apples_cure_weak_zombie_villagers() {
+    let mut t = Sim::new(|_| {});
+    t.s.day_time = 18000;
+    let me = t.pos(t.me);
+    let z = t.spawn(e::ZOMBIE_VILLAGER, me[0] + 3.0, me[2]);
+    t.hold(ItemStack::new(item::GOLDEN_APPLE, 2));
+    t.click(z);
+    assert!(t.mob(z).cure.is_none(), "it has to be weak");
+    gourd_server::survival::add_effect(&mut t.s, z, gourd_data::effect::WEAKNESS, 0, 1000);
+    t.click(z);
+    let (left, by) = t.mob(z).cure.unwrap();
+    assert!((3600..=6000).contains(&left) && by == Some(t.s.players[&t.me].profile.uuid));
+    assert_eq!(t.s.players[&t.me].inventory.held().count, 1);
+    t.s.mob_mut(z).unwrap().cure = Some((20, by));
+    assert!(t.until(40, |s| s.world(D).entities.values().any(|e| e.body.kind == e::VILLAGER)));
+}
+
+#[test]
+fn phantoms_visit_the_sleepless() {
+    let mut t = Sim::new(|c| c.difficulty = "hard".into());
+    // the ground of flat worlds is far below the sea, where they don't come
+    for y in [-60, 80] {
+        t.s.world_mut(D).set_raw((0, y, 0), state::STONE);
+    }
+    (t.s.rules.advance_time, t.s.day_time, t.s.config.spawn_mobs) = (false, 18000, true);
+    t.s.rules.spawn_mobs = true;
+    let me = t.me;
+    let since = gourd_server::progress::Stat::custom("time_since_rest");
+    let visited = |t: &mut Sim| {
+        (0..12000).any(|i| {
+            let p = t.s.players.get_mut(&me).unwrap();
+            p.body.pos = [0.5, 81.0, 0.5];
+            p.body.fall_distance = 0.0;
+            p.vitals.health = 20.0;
+            p.progress.stats.set(since, i32::MAX / 2);
+            t.s.tick();
+            if i % 100 == 0 {
+                t.bot.idle(1).unwrap();
+            }
+            t.count(e::PHANTOM) > 0
+        })
+    };
+    t.s.rules.spawn_phantoms = false;
+    assert!(!visited(&mut t));
+    t.s.rules.spawn_phantoms = true;
+    assert!(visited(&mut t));
+}
+
+#[test]
+fn rain_puts_out_the_undead_and_hurts_endermen() {
+    let mut t = Sim::new(|_| {});
+    let me = t.pos(t.me);
+    let z = t.spawn(e::ZOMBIE, me[0] + 20.0, me[2]);
+    t.s.mob_mut(z).unwrap().look.size = 1;
+    gourd_server::weather::set(&mut t.s, true, false, 100000);
+    (0..100).for_each(|_| gourd_server::weather::tick(&mut t.s));
+    let blaze = t.spawn(e::BLAZE, me[0] + 20.0, me[2] + 5.0);
+    let hurt = t.until(200, |s| s.mob(blaze).is_none_or(|m| m.health < 20.0));
+    assert!(hurt && t.s.body(z).is_some_and(|b| b.living.fire <= 0));
+}
+
+#[test]
+fn players_come_back_somewhere_around_the_spawn() {
+    let mut t = Sim::new(|_| {});
+    let me = t.me;
+    t.s.rules.keep_inventory = true;
+    t.s.rules.respawn_radius = 5;
+    let p = t.s.players.get_mut(&me).unwrap();
+    (p.vitals.xp_level, p.vitals.xp_progress, p.vitals.xp_total) = (7, 0.5, 90);
+    let spawn = t.s.spawn;
+    let mut places = std::collections::HashSet::new();
+    for _ in 0..12 {
+        gourd_server::survival::hurt(&mut t.s, me, 1000.0, Cause::new(damage_type::GENERIC_KILL));
+        assert!(t.s.players[&me].dead);
+        gourd_server::survival::respawn(&mut t.s, me);
+        let p = &t.s.players[&me];
+        let at = p.body.block_pos();
+        assert!((at.0 - spawn.0).abs() <= 5 && (at.2 - spawn.2).abs() <= 5 && at.1 == -60, "{at:?}");
+        places.insert(at);
+        assert_eq!((p.vitals.xp_level, p.vitals.xp_progress, p.vitals.xp_total), (7, 0.5, 90));
+    }
+    assert!(places.len() > 3);
+    // the exact place was built over: on top of it, not inside
+    t.s.rules.respawn_radius = 0;
+    for y in -60..-55 {
+        t.s.world_mut(D).set_raw((spawn.0, y, spawn.2), state::STONE);
+    }
+    assert_eq!(gourd_server::survival::spawn_place(&mut t.s)[1], -55.0);
+}
+
+#[test]
+fn storage_carts_have_no_seat_and_wild_wolves_no_love() {
+    let mut t = Sim::new(|_| {});
+    let me = t.pos(t.me);
+    let cart = |t: &mut Sim, kind: &str| {
+        mobs::spawn_nbt(&mut t.s, D, &compound! { "id" => kind, "Pos" => vec![Nbt::from(me[0] + 1.0), Nbt::from(FLOOR), Nbt::from(me[2])] }).unwrap()
+    };
+    let chest = cart(&mut t, "minecraft:chest_minecart");
+    t.click(chest);
+    assert_eq!(t.s.players[&t.me].body.vehicle, None);
+    let wolf = t.spawn(e::WOLF, me[0] + 2.0, me[2]);
+    t.hold(ItemStack::new(item::BEEF, 4));
+    t.click(wolf);
+    assert_eq!((t.mob(wolf).love, t.s.players[&t.me].inventory.held().count), (0, 4));
+}
+
 /// `cargo test --release -p gourd-bot --test mobs -- --ignored --nocapture`
 #[test]
 #[ignore = "measures speed"]

@@ -31,6 +31,7 @@ pub struct Snap {
     pub held: [u16; 2],
     /// Wears a carved pumpkin.
     pub masked: bool,
+    pub riding: bool,
 }
 impl Snap {
     pub fn of(b: &Body) -> Self {
@@ -50,6 +51,7 @@ impl Snap {
             look: [0.0; 3],
             held: [b.equipment[0].id, b.equipment[1].id],
             masked: false,
+            riding: b.vehicle.is_some(),
         }
     }
     pub fn eyes(&self) -> Vec3 {
@@ -67,6 +69,9 @@ pub struct Senses {
     pub active: HashSet<EntityId>,
     /// Merchants with an open window.
     pub trading: Vec<EntityId>,
+    pub raining: bool,
+    /// The rule `max_entity_cramming`.
+    cramming: usize,
     crowd: Crowd,
 }
 
@@ -80,6 +85,8 @@ impl Senses {
             players: vec![],
             active: HashSet::default(),
             trading: vec![],
+            raining: s.weather.raining() && w.dim == gourd_world::Dim::Overworld,
+            cramming: s.rules.max_entity_cramming.max(0) as usize,
             crowd: Crowd::default(),
         };
         for p in s.players.values().filter(|p| p.body.dim == w.dim && p.gamemode != GameMode::Spectator && !p.dead) {
@@ -114,6 +121,15 @@ impl Senses {
             out.cells.entry(chunk(s.pos)).or_default().push(i as u32);
         }
         out
+    }
+    /// Is somebody being crushed by the crowd right now? To be asked every other tick: it hurts one time in two.
+    pub fn crammed(&self, b: &Body) -> bool {
+        let (half, height) = (b.ty().width * b.scale / 2.0, b.ty().height * b.scale);
+        let touches = |s: &&Snap| {
+            let gap = (s.pos[0] - b.pos[0]).abs().max((s.pos[2] - b.pos[2]).abs());
+            s.id != b.id && !s.riding && gap < half + s.half && b.pos[1] < s.pos[1] + s.height && s.pos[1] < b.pos[1] + height
+        };
+        self.cramming > 0 && self.near(b.pos, half + 1.5).filter(touches).take(self.cramming).count() == self.cramming && rand::random()
     }
     pub fn get(&self, id: EntityId) -> Option<&Snap> {
         self.by_id.get(&id).map(|i| &self.all[*i as usize])

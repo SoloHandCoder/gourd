@@ -5,9 +5,10 @@ use super::senses::Snap;
 use crate::entity::{Body, EntityId, Kind, Vec3, distance};
 use crate::physics::{self, Travel, body_box};
 use crate::server::Server;
+use crate::stats::attribute;
 use crate::world::World;
-use gourd_data::{Aabb, State, block_in_tag, block_of, entity as e, flag, id_of, info, item, metadata as md, prop, state};
-use gourd_protocol::{ItemStack, Packet};
+use gourd_data::{Aabb, State, attribute as attr, block_in_tag, block_of, entity as e, flag, id_of, info, item, metadata as md, prop, state};
+use gourd_protocol::{ItemStack, Nbt, Packet};
 use gourd_world::BlockPos;
 
 #[derive(Clone, Debug, Default)]
@@ -142,24 +143,46 @@ pub fn attack(s: &mut Server, player: EntityId, target: EntityId) -> bool {
     let Some(p) = s.players.get(&player) else { return false };
     let (creative, dim, eye) = (p.creative(), p.body.dim, p.body.eye());
     let may = !p.dead && p.gamemode != crate::player::GameMode::Spectator;
-    let Some(entity) = s.entity_mut(target) else { return false };
-    let Kind::Vehicle(v) = &mut entity.kind else { return false };
-    if !may || entity.body.dim != dim || distance(eye, entity.body.pos) > 7.0 || entity.removed {
-        return true;
-    }
-    v.damage += 10.0;
-    v.rocking = 10;
-    if creative || v.damage > 40.0 {
-        entity.removed = true;
-        let (pos, kind) = (entity.body.pos, entity.body.kind);
-        for p in entity.body.passengers.clone() {
-            dismount(s, p);
-        }
-        if let Some(i) = id_of("item", gourd_data::entity_type(kind).name).filter(|_| !creative) {
-            s.drop_item(dim, pos, [0.0, 0.1, 0.0], ItemStack::new(i, 1), 10);
-        }
+    let charge = crate::combat::charge(p.vitals.swing, attribute(&p.body, attr::ATTACK_SPEED));
+    let damage = attribute(&p.body, attr::ATTACK_DAMAGE) as f32 * (0.2 + charge * charge * 0.8);
+    let Some(entity) = s.entity(target).filter(|e| matches!(e.kind, Kind::Vehicle(_))) else { return false };
+    if may && entity.body.dim == dim && distance(eye, entity.body.pos) <= 7.0 {
+        s.players.get_mut(&player).unwrap().vitals.swing = 0;
+        hurt(s, target, damage, creative);
     }
     true
+}
+pub fn is_one(s: &Server, id: EntityId) -> bool {
+    s.entity(id).is_some_and(|e| matches!(e.kind, Kind::Vehicle(_)))
+}
+/// Damages a boat or minecart until it breaks and drops itself and what it carries. In creative mode it is just gone.
+pub fn hurt(s: &mut Server, id: EntityId, damage: f32, creative: bool) {
+    let Some(entity) = s.entity_mut(id).filter(|e| !e.removed) else { return };
+    let Kind::Vehicle(v) = &mut entity.kind else { return };
+    v.damage += damage * 10.0;
+    v.rocking = 10;
+    let broken = v.damage > 40.0;
+    if !creative && !broken {
+        return;
+    }
+    entity.removed = true;
+    let (dim, pos, kind) = (entity.body.dim, entity.body.pos, entity.body.kind);
+    let nbt = std::mem::replace(&mut entity.body.nbt, Nbt::Compound(vec![]));
+    for p in entity.body.passengers.clone() {
+        dismount(s, p);
+    }
+    if !s.rules.entity_drops {
+        return;
+    }
+    let mut cargo: Vec<ItemStack> = nbt.get("Items").map_or(vec![], |l| l.as_list().iter().map(ItemStack::from_nbt).collect());
+    if let Some(table) = nbt.str("LootTable") {
+        cargo.extend(crate::loot::roll(gourd_data::strip_ns(table), Default::default()));
+        crate::maps::explore(s, dim, crate::entity::block_pos(pos), &mut cargo);
+    }
+    cargo.extend(id_of("item", gourd_data::entity_type(kind).name).filter(|_| !creative).map(|i| ItemStack::new(i, 1)));
+    for i in cargo.into_iter().filter(|i| !i.is_empty()) {
+        s.drop_item(dim, pos, [0.0, 0.1, 0.0], i, 10);
+    }
 }
 
 /// Puts a boat or minecart into the world.
@@ -223,6 +246,13 @@ fn seat_passengers(s: &mut Server, world: usize) {
             let d = forward(b.yaw);
             seats.push((b.id, *p, [b.pos[0] + d[0] * back, b.pos[1] + seat(b), b.pos[2] + d[2] * back]));
         }
+    }
+    // whoever rode something that is gone now has to walk
+    let w = &s.worlds[world];
+    let lost = |e: &&crate::entity::Entity| e.body.vehicle.is_some_and(|v| w.entities.get(&v).is_none_or(|v| v.removed));
+    let lost: Vec<EntityId> = w.entities.values().filter(lost).map(|e| e.body.id).collect();
+    for id in lost {
+        dismount(s, id);
     }
     for (vehicle, rider, mut pos) in seats {
         if s.players.contains_key(&rider) {

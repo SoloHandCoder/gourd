@@ -145,7 +145,7 @@ impl Spot<'_> {
             e::GLOW_SQUID => y <= 30 && self.light == (0, 0),
             e::AXOLOTL => (1..6).any(|d| block_in_tag(self.near(-d), "axolotls_spawnable_on")),
             _ => match entity_type(kind).category {
-                "creature" => block_in_tag(self.near(-1), ground_tag(kind)) && self.brightness() > 8,
+                "creature" => block_in_tag(self.near(-1), ground_tag(kind)) && self.light.0.max(self.light.1) > 8,
                 c if c.starts_with("water") => (50..64).contains(&y) || self.is_biome("allows_tropical_fish_spawns_at_any_height"),
                 _ => self.dark(rng),
             },
@@ -181,11 +181,17 @@ pub fn tick(s: &mut Server) {
     if s.tick.is_multiple_of(20) {
         find_spawners(s);
     }
-    run_spawners(s);
+    if s.rules.spawner_blocks_work {
+        run_spawners(s);
+    }
     if s.config.spawn_mobs && s.rules.spawn_mobs {
         (0..s.worlds.len()).for_each(|i| natural(s, i));
         if s.tick.is_multiple_of(24000) {
             wandering_trader(s);
+        }
+        // every one or two minutes
+        if s.rules.spawn_monsters && s.rules.spawn_phantoms && s.tick.is_multiple_of(20) && rand::random_range(0..90) == 0 {
+            phantoms(s);
         }
     }
 }
@@ -278,7 +284,7 @@ fn natural(s: &mut Server, i: usize) {
         }
     }
     let home = (dim == Dim::Overworld).then_some([s.spawn.0 as f64, s.spawn.1 as f64, s.spawn.2 as f64]);
-    let darkness = sky_darkness(s.day_time);
+    let darkness = if s.weather.thundering() { 10 } else { s.sky_darken() as i32 };
     let mut left: [usize; CATEGORIES.len()] = std::array::from_fn(|c| {
         let (name, cap, every) = CATEGORIES[c];
         let now = s.tick.is_multiple_of(every) && (name != "monster" || !peaceful && s.rules.spawn_monsters);
@@ -404,6 +410,32 @@ pub fn populate(c: &mut Chunk) {
     c.entities.extend(born);
 }
 
+/// Phantoms come at night for those who haven't slept for three days.
+fn phantoms(s: &mut Server) {
+    let difficulty = s.difficulty();
+    if s.sky_darken() < 5 || difficulty == 0 {
+        return;
+    }
+    let mut rng = SmallRng::from_rng(&mut rand::rng());
+    let w = s.world(Dim::Overworld);
+    let mut born = vec![];
+    for p in s.players.values().filter(|p| p.body.dim == Dim::Overworld && p.gamemode != crate::player::GameMode::Spectator) {
+        let (x, y, z) = p.body.block_pos();
+        let outside = y >= 63 && w.chunk_at((x, y, z)).is_some_and(|c| y >= c.surface(x, z));
+        let awake = p.progress.stats.get(crate::progress::Stat::custom("time_since_rest")).max(1);
+        if !outside || rng.random::<f32>() * 3.0 >= difficulty as f32 || rng.random_range(0..awake) < 72000 {
+            continue;
+        }
+        let at = (x + rng.random_range(-10..=10), y + rng.random_range(20..35), z + rng.random_range(-10..=10));
+        if w.loaded(at) && w.get(at) == state::AIR {
+            born.extend(std::iter::repeat_n([at.0 as f64 + 0.5, at.1 as f64, at.2 as f64 + 0.5], rng.random_range(1..=difficulty as usize + 1)));
+        }
+    }
+    for at in born {
+        spawn_with(s, Dim::Overworld, at, e::PHANTOM, |_, _| {});
+    }
+}
+
 /// Now and then a trader with two llamas visits someone.
 fn wandering_trader(s: &mut Server) {
     let mut rng = SmallRng::from_rng(&mut rand::rng());
@@ -477,7 +509,7 @@ fn run_spawners(s: &mut Server) {
             let (w, p) = (s.world(dim), crate::entity::block_pos(at));
             let Some(c) = w.chunk_at(p) else { continue };
             let (sky, block) = c.light(p.0, p.1, p.2);
-            let dark = (sky as i32 - sky_darkness(s.day_time)).max(block as i32) <= 7;
+            let dark = (sky as i32 - s.sky_darken() as i32).max(block as i32) <= 7;
             let dark = dark || matches!(kind, e::BLAZE | e::MAGMA_CUBE | e::SILVERFISH); // they do not mind light
             if room(w, kind, at) && (dark || entity_type(kind).category != "monster") {
                 spawn_with(s, dim, at, kind, |_, _| {});
