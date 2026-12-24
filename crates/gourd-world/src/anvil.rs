@@ -319,9 +319,6 @@ impl Shared {
                 }
             }
         }
-        if files.len() > 8 {
-            tracing::info!("Checking {} region files, once", files.len());
-        }
         let (next, found) = (AtomicUsize::new(0), Mutex::new(Outdated::default()));
         std::thread::scope(|s| {
             for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()).min(files.len()) {

@@ -28,7 +28,11 @@ Players join without operator rights. Type `op YourName` in the server console t
 
 ## Your own Minecraft worlds
 
-Put the world folder next to the server and write its name after `world_dir` in `gourd.toml`. Worlds saved by the official 26.4.1 server loaded and saved without losing anything in our tests, and opened in the official server again afterwards. **Still make a copy first.** Worlds of other versions are refused and left untouched.
+Put the world folder next to the server and write its name after `world_dir` in `gourd.toml`. Worlds saved by the official 26.4.1 server loaded and saved without losing anything in our tests, and opened in the official server again afterwards. **Still make a copy first.**
+
+**Worlds of older versions** (1.2 and later) have to be upgraded once. The launcher asks when you start the server; without it, `gourd` asks in the terminal, or you run `gourd upgrade-world`. With your yes, which includes Mojang's [EULA](https://aka.ms/MinecraftEULA), Gourd downloads the official server, and Java if you have none that fits, and lets it upgrade a copy. The old world stays next to the new one as `<world>-backup-<version>`. Things from mods and data packs may get lost. [More about it](docs/LAUNCHER.md#worlds-of-older-versions)
+
+Worlds of newer versions are refused and left untouched.
 
 ## What is missing
 

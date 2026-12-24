@@ -152,6 +152,7 @@ pub fn open(config: &mut Config) -> Result<Level> {
     }
     if saved.i64(CHECKED) != Some(DATA_VERSION as i64) {
         // vanilla converts a chunk only when somebody goes there, and a player only when they join
+        tracing::info!("Checking all chunks of the world, once");
         let old = anvil.outdated()?.count() + old_players(&config.world_dir);
         if old > 0 {
             bail!(Outdated { world, from: name.unwrap_or(VERSION.into()), parts: old });

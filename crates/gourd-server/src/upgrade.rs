@@ -109,9 +109,9 @@ impl Plan {
             n => format!("The world {world} is partly outdated: {n} chunks or players were last saved by an older version than {VERSION}.\n"),
         };
         text += "Gourd can upgrade it now:\n";
-        let java = if self.java.is_some() { "" } else { " and Java" };
+        let what = if self.java.is_some() { "is" } else { "and Java are" };
         text +=
-            &format!("  - The official Minecraft server{java} is downloaded from Mojang ({}) and deleted afterwards.\n", megabytes(self.download()));
+            &format!("  - The official Minecraft server {what} downloaded from Mojang ({}) and deleted afterwards.\n", megabytes(self.download()));
         text += &format!("  - It upgrades a copy of the world ({}). This can take minutes, or longer for large worlds.\n", megabytes(self.bytes));
         text += &format!("  - Your old world is kept in the folder {}.\n", self.backup_name());
         text += "Things from mods and data packs may get lost. Older versions of Minecraft can't open the upgraded world.\n";

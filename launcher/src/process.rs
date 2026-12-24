@@ -69,9 +69,17 @@ pub fn follow(mut command: Command, cancel: &AtomicBool, patience: Duration, lin
     let status = child.wait()?;
     let err = err.join().unwrap_or_default();
     if !status.success() {
-        bail!("{}", err.trim().trim_start_matches("Error: "));
+        bail!(reason(&err));
     }
     Ok(())
+}
+
+/// What a program that failed said last, or that it said nothing.
+fn reason(err: &str) -> String {
+    match err.trim().trim_start_matches("Error: ") {
+        "" => "It was ended before it was done.".into(),
+        why => why.into(),
+    }
 }
 
 /// Runs a program that only prints a few lines, and returns them.
@@ -96,7 +104,7 @@ pub fn output(program: &Path, folder: &Path, args: &[&str]) -> Result<String> {
     child.stdout.take().context("no output")?.read_to_string(&mut out)?;
     child.stderr.take().context("no output")?.read_to_string(&mut err)?;
     if !status.success() {
-        bail!("{}", err.trim().trim_start_matches("Error: "));
+        bail!(reason(&err));
     }
     Ok(out)
 }

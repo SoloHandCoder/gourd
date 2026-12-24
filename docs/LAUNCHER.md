@@ -41,6 +41,26 @@ Windows and macOS warn about every program whose author hasn't paid for a certif
 
 **Friends** in the same network use the second address in the launcher. For friends elsewhere, your router has to forward port 25565 (TCP) to your computer; they join with your public address.
 
+### Worlds of older versions
+
+If the world was saved by an older version of Minecraft, a window asks whether to upgrade it. After **Yes** the launcher does everything, and then starts the server:
+
+1. It downloads the official Minecraft server from Mojang (64 MB), and Java (about 120 MB) if your computer has none that fits. **Yes** also means that you accept Mojang's [EULA](https://aka.ms/MinecraftEULA), because the official server only runs then.
+2. The official server upgrades a **copy** of the world, and finishes all places where players were. Nobody can join it meanwhile.
+3. If Gourd can open the result, the new world takes the place of the old one. Everything that was downloaded for this is deleted.
+
+Good to know:
+
+- **Your old world is kept** in a folder next to the new one, for example `world-backup-1.20.4`. Delete it when you are sure that all is well.
+- **Until the very end your world stays as it is.** If you cancel, the computer turns off, or something fails, the next start asks again.
+- **It takes a while:** small worlds need a minute or two, large ones hours. It needs free space for about three times the size of the world.
+- Things from **mods and data packs** may get lost.
+- Gourd's new land doesn't always fit to the old land. Expect straight edges where they meet.
+- Worlds of **Paper and Spigot** have the Nether and the End in folders of their own (`world_nether`, `world_the_end`). These are not taken over; the question says so.
+- Worlds of **newer** versions can't be used.
+
+Without the launcher, `gourd` asks the same in the terminal. `gourd upgrade-world --yes` does it without a question, for servers where nobody can answer. If the official server fails, everything it said is in `world-upgrade.log`.
+
 ### Without a window
 
 `gourd-launcher --terminal` asks the same questions as text and then shows the server's own console. This also happens by itself where no window can be opened, for example on a rented server. `--folder <folder>` uses another folder, `--help` shows all options.
@@ -78,6 +98,10 @@ The launcher is a separate workspace in `launcher/`, so the server builds withou
 - `gourd setup` gets Minecraft's own files if they are missing, without touching those of other versions in `minecraft-data`. It prints a line that starts with `Downloading` if it has to download, and then its progress in lines like `40 %`. If it fails, it says why in one line that starts with `Error: Minecraft's own files`
 - `gourd init` writes `gourd.toml` if it is missing, and fails if the file can't be read
 - the console lines `Done! Online in <n> ms`, `Stopping`, `<name> joined from <address>`, `<name> left`, and the answer to `list`
+- `gourd` ends with the code 26 if the world has to be upgraded first
+- `gourd upgrade-world --plan` prints what an upgrade would do as JSON in its last line, or `null` if there is nothing to do. The fields are in `launcher/src/upgrade.rs`; `problem` says why it can't work
+- `gourd upgrade-world --yes` does it, with a yes to the EULA. It prints lines like `[4/6] Upgrading the copy` and `40 %`, and what follows the last step is for the user. If it fails, the reason is in a line that starts with `Error: `
+- with `GOURD_LAUNCHER` set, an upgrade is cancelled when its input ends, and cleans up
 - with `GOURD_LAUNCHER` set, the server stops when its input ends, so it doesn't outlive a launcher that crashed
 
 ```bash

@@ -179,10 +179,13 @@ fn question(ui: &mut Ui, plan: &Plan) -> Option<bool> {
         ui.add_space(12.0);
         return yes_no(ui, "Try again", "Close");
     }
-    let java = if plan.java { " and Java" } else { "" };
+    let what = if plan.java { "and Java are" } else { "is" };
     for line in [
         format!("Your old world is kept in the folder \"{}\".", plan.backup),
-        format!("The official Minecraft server{java} is downloaded from Mojang ({}), upgrades a copy, and is deleted.", megabytes(plan.download)),
+        format!(
+            "The official Minecraft server {what} downloaded from Mojang ({}) to upgrade a copy, and deleted afterwards.",
+            megabytes(plan.download)
+        ),
         format!("The world has {}. This can take minutes, or longer for large worlds.", megabytes(plan.bytes)),
     ] {
         ui.horizontal_top(|ui| {
