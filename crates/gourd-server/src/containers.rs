@@ -632,7 +632,11 @@ fn store(s: &mut Server, id: EntityId, v: View) {
     }
     for item in v.drops {
         let item = crate::maps::finished(s, item);
-        s.throw_item(id, item);
+        if s.allowed(Event::DropItem { player: id, item: item.clone(), cancelled: false }) {
+            s.throw_item(id, item);
+        } else {
+            s.give(id, item);
+        }
     }
     let (dim, pos) = at;
     for fx in v.fx {

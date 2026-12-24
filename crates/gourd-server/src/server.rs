@@ -287,6 +287,8 @@ impl Server {
             }
         }
         self.shutdown();
+        // doesn't wait for the answers of slow web servers
+        self._runtime.shutdown_timeout(Duration::from_secs(1));
     }
 
     pub fn tick(&mut self) {

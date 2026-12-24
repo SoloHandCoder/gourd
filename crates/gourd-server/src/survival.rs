@@ -222,7 +222,9 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     if let Some(done) = crate::devices::hurt(s, target, amount, cause) {
         return done;
     }
-    let Some(old) = health(s, target).filter(|h| *h > 0.0) else { return false };
+    if health(s, target).is_none_or(|h| h <= 0.0) {
+        return false;
+    }
     let unstoppable = cause.is("bypasses_invulnerability");
     let b = s.body(target).expect("living entities have a body");
     let is_fire = cause.is("is_fire");
@@ -267,9 +269,8 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     let mut e = Event::Damage { target, source: cause.attacker, amount, cancelled: false };
     s.fire(&mut e);
     let Event::Damage { mut amount, cancelled: false, .. } = e else { return false };
-    if health(s, target).is_none() {
-        return false;
-    }
+    // a plugin may have healed, killed or removed it meanwhile
+    let Some(old) = health(s, target).filter(|h| *h > 0.0) else { return false };
     let Some(shielded) = crate::bosses::shield(s, target, amount, cause) else { return false };
     amount = shielded;
     crate::sleep::wake(s, target);
@@ -497,7 +498,7 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     p.body.living.fire = 0;
     p.body.meta.set(metadata::ENTITY_DATA_POSE, |m| m.varint(7));
     let (dim, eye) = (p.body.dim, p.body.eye());
-    let xp = (p.vitals.xp_level * 7).min(100);
+    let xp = p.vitals.xp_level.saturating_mul(7).min(100);
     if !rules.keep_inventory {
         (p.vitals.xp_level, p.vitals.xp_progress, p.vitals.xp_total) = (0, 0.0, 0);
     }
@@ -601,7 +602,7 @@ pub fn add_xp(s: &mut Server, player: EntityId, points: i32) {
     }
     while have >= level_cost(v.xp_level) as i64 && v.xp_level < i32::MAX {
         have -= level_cost(v.xp_level) as i64;
-        v.xp_level += 1;
+        v.xp_level = v.xp_level.saturating_add(1);
     }
     v.xp_progress = (have.max(0) as f64 / level_cost(v.xp_level) as f64).min(1.0) as f32;
     let level = v.xp_level;

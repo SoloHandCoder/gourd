@@ -87,7 +87,9 @@ impl Server {
             return;
         }
         if slot == -1 {
-            self.throw_item(id, item);
+            if self.allowed(crate::events::Event::DropItem { player: id, item: item.clone(), cancelled: false }) {
+                self.throw_item(id, item);
+            }
         } else if (1..=45).contains(&slot) {
             p.inventory.slots[slot as usize] = item;
             crate::containers::client_set(self, id, slot as usize);

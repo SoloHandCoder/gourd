@@ -13,6 +13,8 @@ use gourd_world::Dim;
 use serde::Serialize;
 
 type Answer = Result<Vec<u8>, String>;
+/// Chunks one fill may load, or make if nobody was there yet.
+const LOAD_LIMIT: usize = 400;
 /// Blocks one fill may touch.
 const FILL_LIMIT: i64 = 500_000;
 
@@ -96,14 +98,12 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
         Request::RegisterCommand(id, spec) => super::register_command(s, plugin, id, spec).and_then(ok),
         Request::RegisterService(name) => {
             if let Some(p) = s.plugins.slot(plugin) {
+                super::room(p.services.len(), "services")?;
                 p.services.push(name);
             }
             ok(())
         }
-        Request::Timer { id, delay, period } => {
-            super::set_timer(s, plugin, id, delay, period);
-            ok(())
-        }
+        Request::Timer { id, delay, period } => super::set_timer(s, plugin, id, delay, period).and_then(ok),
         Request::CancelTimer(id) => {
             super::cancel_timer(s, plugin, id);
             ok(())
@@ -141,7 +141,7 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
         }
         Request::Time => ok(s.day_time),
         Request::SetTime(t) => {
-            s.day_time = t;
+            s.day_time = t.min(i64::MAX as u64 / 2);
             s.broadcast(s.time_packet());
             ok(())
         }
@@ -284,7 +284,7 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
         }
         Request::Hologram(d, p, t) => {
             let (d, p) = place_at(s, d, p, 0)?;
-            ok(ui::new_hologram(s, plugin, d, p, t))
+            ok(ui::new_hologram(s, plugin, d, p, t)?)
         }
         Request::Shoot { owner, kind, world, pos, velocity: v, damage } => {
             let kind = names::id(NameKind::Entity, &kind)?;
@@ -635,6 +635,9 @@ fn change_entity(s: &mut Server, id: EntityId, c: EntityChange) -> Result<(), St
             if above(vehicle) {
                 return Err("an entity can't ride itself".into());
             }
+            if vehicle.is_some_and(|v| s.body(v).map(|b| b.dim) != s.body(id).map(|b| b.dim)) {
+                return Err("the vehicle is in another world".into());
+            }
             if let Some(old) = s.body_mut(id).and_then(|b| std::mem::replace(&mut b.vehicle, vehicle))
                 && let Some(o) = s.body_mut(old)
             {
@@ -664,9 +667,15 @@ fn teleport(s: &mut Server, id: EntityId, d: Dim, pos: Vec3, look: Option<(f32, 
             s.teleport(id, pos, yaw, pitch);
         } else {
             (p.body.yaw, p.body.pitch) = (yaw, pitch);
+            crate::mobs::dismount(s, id);
             s.change_dim(id, d, pos);
         }
         return;
+    }
+    if old != d {
+        // nobody rides from one world into another
+        let riders = s.body(id).map_or(vec![], |b| b.passengers.clone());
+        riders.into_iter().chain([id]).for_each(|r| crate::mobs::dismount(s, r));
     }
     let Some(mut e) = s.world_mut(old).entities.remove(&id) else { return };
     e.body.pos = pos;
@@ -776,6 +785,13 @@ fn fill(s: &mut Server, d: Dim, a: types::BlockPos, b: types::BlockPos, state: &
     let n = size(lo[0], hi[0]).saturating_mul(size(lo[2], hi[2])).saturating_mul(size(y0, y1));
     if n > FILL_LIMIT {
         return Err(format!("this box has {n} blocks, at most {FILL_LIMIT} can be filled at once"));
+    }
+    if n == 0 {
+        return Ok(0); // above or below the world
+    }
+    let chunks = (lo[0] >> 4..=hi[0] >> 4).flat_map(|x| (lo[2] >> 4..=hi[2] >> 4).map(move |z| (x << 4, 0, z << 4)));
+    if chunks.filter(|p| !s.world(d).loaded(*p)).nth(LOAD_LIMIT).is_some() {
+        return Err(format!("this box touches more than {LOAD_LIMIT} chunks that are not loaded; fill it in smaller parts"));
     }
     if let Some(o) = only {
         names::state_matches(0, o)?;

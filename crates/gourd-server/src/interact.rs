@@ -2,9 +2,10 @@
 use crate::blocks::{center, offset, shape, usage};
 use crate::entity::EntityId;
 use crate::events::Event;
-use crate::player::GameMode;
+use crate::player::{GameMode, Player};
 use crate::server::Server;
-use gourd_data::{State, flag, info};
+use gourd_data::{State, flag, info, packet::play_s2c as s2c};
+use gourd_protocol::Packet;
 use gourd_world::BlockPos;
 
 /// Distance from the eyes at which blocks can still be touched, with some slack for latency.
@@ -26,14 +27,15 @@ impl Server {
             0 | 3 => {
                 self.acknowledge(id, seq);
                 let p = &self.players[&id];
+                let dim = p.body.dim;
                 if !self.in_reach(id, pos) || matches!(p.gamemode, GameMode::Spectator | GameMode::Adventure) {
                     return self.resend(id, pos);
                 }
                 if action == 0 && !self.allowed(Event::HitBlock { player: id, pos, cancelled: false }) {
                     return self.resend(id, pos);
                 }
-                let Some(p) = self.players.get(&id) else { return };
-                let dim = p.body.dim;
+                // a plugin may have sent the player to another world
+                let Some(p) = self.players.get(&id).filter(|p| p.body.dim == dim) else { return };
                 if p.creative() && action == 0 {
                     self.break_block(id, pos);
                 } else {
@@ -82,8 +84,19 @@ impl Server {
     pub fn resend(&mut self, id: EntityId, pos: BlockPos) {
         if let Some(p) = self.players.get(&id) {
             let s = self.block(p.body.dim, pos);
-            p.send(gourd_protocol::Packet::new(gourd_data::packet::play_s2c::BLOCK_UPDATE).pos(pos).varint(s as i32));
+            p.send(Packet::new(s2c::BLOCK_UPDATE).pos(pos).varint(s as i32));
+            // the client forgot the text of a sign it thought was gone
+            let be = self.world(p.body.dim).chunk_at(pos).and_then(|c| c.block_entities.get(&pos));
+            if let Some((be, nbt)) = be.and_then(|b| Some((b, b.client_nbt()?))) {
+                p.send(Packet::new(s2c::BLOCK_ENTITY_DATA).pos(pos).varint(be.kind as i32).nbt(&nbt));
+            }
         }
+    }
+    /// The same for a click that may have used up an item.
+    fn refuse_click(&mut self, id: EntityId, pos: BlockPos, face: usize) {
+        self.resend(id, pos);
+        self.resend(id, offset(pos, face));
+        self.send_inventory(id);
     }
     /// Breaks a block as a player, with event, effects and drops. False if it was refused.
     pub fn break_block(&mut self, id: EntityId, pos: BlockPos) -> bool {
@@ -100,6 +113,11 @@ impl Server {
         let mut e = Event::BlockBreak { player: id, pos, state, cancelled: false };
         self.fire(&mut e);
         if matches!(e, Event::BlockBreak { cancelled: true, .. }) || !self.players.contains_key(&id) {
+            self.resend(id, pos);
+            return false;
+        }
+        // broken or replaced by a plugin already, or the player is far away now
+        if self.players[&id].body.dim != dim || self.block(dim, pos) != state {
             self.resend(id, pos);
             return false;
         }
@@ -133,23 +151,26 @@ impl Server {
         }
         let mut e = Event::Interact { player: id, pos, cancelled: false };
         self.fire(&mut e);
-        if matches!(e, Event::Interact { cancelled: true, .. }) || !self.players.contains_key(&id) {
-            self.resend(id, pos);
-            return self.resend(id, target);
-        }
-        let p = &self.players[&id];
+        // a plugin may also have sent the player to another world
+        let Some(p) = self.players.get(&id).filter(|p| !e.is_cancelled() && p.body.dim == dim) else {
+            return self.refuse_click(id, pos, face);
+        };
         let holds = (0..2).any(|h| !p.inventory.slots[p.inventory.hand_slot(h)].is_empty());
         let before = self.block(dim, pos);
         let held = p.inventory.slots[p.inventory.hand_slot(hand)].clone();
         let block_did = !(p.sneaking && holds) && usage::use_on(self, id, hand, dim, pos, face, cursor);
+        let mut refused = false;
         let item_did = !block_did
             && (usage::item_on_block(self, id, hand, dim, pos, face)
                 || crate::maps::use_on(self, id, hand, pos)
                 || crate::devices::use_entity_item(self, id, hand, pos, face)
                 || crate::mobs::use_item_on_block(self, id, hand, pos, face)
                 || crate::bosses::crystal::place(self, id, hand, pos)
-                || self.place_block(id, hand, pos, face, cursor)
+                || self.place_block(id, hand, pos, face, cursor, &mut refused)
                 || crate::using::use_on(self, id, hand, pos, face, cursor));
+        if refused {
+            return self.refuse_click(id, pos, face);
+        }
         if item_did {
             crate::progress::used_on(self, id, &held, pos);
         }
@@ -161,7 +182,8 @@ impl Server {
         }
     }
 
-    fn place_block(&mut self, id: EntityId, hand: i32, clicked: BlockPos, face: usize, cursor: [f32; 3]) -> bool {
+    /// True if the click is over, also if a plugin `refused` it.
+    fn place_block(&mut self, id: EntityId, hand: i32, clicked: BlockPos, face: usize, cursor: [f32; 3], refused: &mut bool) -> bool {
         let p = &self.players[&id];
         let dim = p.body.dim;
         let slot = p.inventory.hand_slot(hand);
@@ -179,8 +201,12 @@ impl Server {
         }
         let mut e = Event::BlockPlace { player: id, pos, state, cancelled: false };
         self.fire(&mut e);
-        let Event::BlockPlace { state, cancelled: false, .. } = e else { return false };
-        let Some(p) = self.players.get(&id) else { return false };
+        // a plugin may have taken the item away, or sent the player to another world
+        let held = |p: &&Player| p.body.dim == dim && p.inventory.hand_slot(hand) == slot && p.inventory.slots[slot].stacks_with(&item);
+        let Some(p) = self.players.get(&id).filter(|p| !e.is_cancelled() && held(p)) else {
+            *refused = true;
+            return true;
+        };
         if !p.creative() {
             let mut left = p.inventory.slots[slot].clone();
             left.take(1);
@@ -230,9 +256,10 @@ impl Server {
             return;
         }
         let held = p.inventory.slots[p.inventory.hand_slot(hand)].clone();
-        if self.allowed(Event::InteractEntity { player: id, target, cancelled: false })
-            && (crate::devices::interact(self, id, target, hand, height) || crate::mobs::interact(self, id, target, hand))
-        {
+        if !self.allowed(Event::InteractEntity { player: id, target, cancelled: false }) {
+            return self.send_inventory(id); // the client thinks that it fed or named it
+        }
+        if crate::devices::interact(self, id, target, hand, height) || crate::mobs::interact(self, id, target, hand) {
             let facts = crate::progress::Facts { item: Some(&held), entity: Some(target), ..Default::default() };
             crate::progress::trigger(self, id, "player_interacted_with_entity", facts);
         }

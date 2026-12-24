@@ -4,13 +4,15 @@ use super::{PluginId, api, io};
 use crate::server::Server;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use gourd_plugin_types::{self as types, decode, decode_part, encode};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use wasmtime::{Caller, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, UpdateDeadline};
+use wasmtime::{Caller, Engine, Extern, Linker, Memory, Module, ResourceLimiter, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, UpdateDeadline};
 
-/// How long one call may take, without time spent in other plugins.
+/// How long one call may work, without time spent in other plugins and with the disk.
 const TIME_LIMIT: Duration = Duration::from_secs(2);
+/// How much longer than that a call can take in all. The game waits for it, so it can't be endless.
+const EXTRA_LIMIT: Duration = Duration::from_secs(8);
 /// The same for the first call of a worker, which may have a lot to read.
 pub const START_LIMIT: Duration = Duration::from_secs(30);
 pub const MEMORY_LIMIT: usize = 128 << 20;
@@ -25,8 +27,10 @@ unsafe impl Send for ServerPtr {}
 pub struct Ctx {
     pub plugin: PluginId,
     server: ServerPtr,
-    limits: StoreLimits,
+    limits: Limits,
     start: Instant,
+    /// [`work_time`] then.
+    worked: Duration,
     limit: Duration,
     /// Part of the time since `start` that other plugins and the disk used.
     pub excluded: Duration,
@@ -40,9 +44,77 @@ pub struct Ctx {
     /// Ends the current call soon.
     kill: Arc<AtomicBool>,
 }
+/// Memory of one instance, taken from what the whole plugin may have.
+struct Limits {
+    own: StoreLimits,
+    pool: Pool,
+    used: usize,
+}
+/// Bytes that all workers of a plugin have.
+pub type Pool = Arc<AtomicUsize>;
+const POOL: usize = 1 << 30;
+impl ResourceLimiter for Limits {
+    fn memory_growing(&mut self, current: usize, desired: usize, maximum: Option<usize>) -> wasmtime::Result<bool> {
+        let more = desired - current;
+        if self.pool.load(Ordering::Relaxed) + more > POOL || !self.own.memory_growing(current, desired, maximum)? {
+            return Ok(false);
+        }
+        self.pool.fetch_add(more, Ordering::Relaxed);
+        self.used += more;
+        Ok(true)
+    }
+    fn table_growing(&mut self, current: usize, desired: usize, maximum: Option<usize>) -> wasmtime::Result<bool> {
+        self.own.table_growing(current, desired, maximum)
+    }
+    fn instances(&self) -> usize {
+        self.own.instances()
+    }
+    fn tables(&self) -> usize {
+        self.own.tables()
+    }
+    fn memories(&self) -> usize {
+        self.own.memories()
+    }
+}
+impl Drop for Limits {
+    fn drop(&mut self) {
+        self.pool.fetch_sub(self.used, Ordering::Relaxed);
+    }
+}
 pub struct Instance {
     pub store: Store<Ctx>,
     entry: TypedFunc<(u32, u32), u64>,
+    budget: Budget,
+}
+
+/// Stops a plugin that takes most of the game's time with many calls, each of them short enough.
+struct Budget {
+    /// Time used beyond half of what passed.
+    debt: Duration,
+    since: Instant,
+}
+impl Budget {
+    const MAX: Duration = Duration::from_secs(10);
+
+    fn spend(&mut self, time: Duration) -> Result<()> {
+        let passed = std::mem::replace(&mut self.since, Instant::now()).elapsed();
+        self.debt = (self.debt + time).saturating_sub(passed / 2);
+        ensure!(self.debt < Self::MAX, "it used nearly all the time of the game for a while. Do less at once, or move long work to a worker");
+        Ok(())
+    }
+}
+
+/// How long this thread has been working, without the time that it waited because the computer had other things to do: a
+/// busy computer is no reason to turn a plugin off.
+#[cfg(unix)]
+fn work_time() -> Duration {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+#[cfg(not(unix))]
+fn work_time() -> Duration {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
 }
 
 fn engine() -> &'static Engine {
@@ -77,12 +149,14 @@ pub fn compile(wasm: &[u8], keep: bool) -> Result<Module> {
 }
 
 impl Instance {
-    pub fn new(module: &Module, memory: usize) -> Result<Self> {
+    pub fn new(module: &Module, memory: usize, pool: Pool) -> Result<Self> {
+        let own = StoreLimitsBuilder::new().memory_size(memory).table_elements(100_000).instances(1).memories(1).tables(4).build();
         let ctx = Ctx {
             plugin: 0,
             server: ServerPtr(std::ptr::null_mut()),
-            limits: StoreLimitsBuilder::new().memory_size(memory).table_elements(100_000).instances(1).memories(1).build(),
+            limits: Limits { own, pool, used: 0 },
             start: Instant::now(),
+            worked: work_time(),
             limit: TIME_LIMIT,
             excluded: Duration::ZERO,
             panic: None,
@@ -100,7 +174,8 @@ impl Instance {
             if c.kill.load(Ordering::Relaxed) {
                 return Err(wasmtime::Error::msg("it was stopped"));
             }
-            if c.start.elapsed().saturating_sub(c.excluded) > c.limit {
+            let worked = work_time().saturating_sub(c.worked);
+            if worked.saturating_sub(c.excluded) > c.limit || c.start.elapsed() > c.limit + EXTRA_LIMIT {
                 return Err(wasmtime::Error::msg(format!("it took longer than {} seconds, maybe an endless loop", c.limit.as_secs())));
             }
             Ok(UpdateDeadline::Continue(1))
@@ -120,7 +195,7 @@ impl Instance {
         let entry = i.get_typed_func(&mut store, "gourd_call").map_err(not_ours)?;
         store.data_mut().memory = Some(i.get_export(&mut store, "memory").and_then(Extern::into_memory).context("it exports no memory")?);
         store.data_mut().alloc = Some(alloc);
-        Ok(Self { store, entry })
+        Ok(Self { store, entry, budget: Budget { debt: Duration::ZERO, since: Instant::now() } })
     }
     pub fn stop_with(&mut self, kill: Arc<AtomicBool>) {
         self.store.data_mut().kill = kill;
@@ -134,7 +209,7 @@ impl Instance {
     }
     pub fn call_within(&mut self, input: &[u8], limit: Duration) -> Result<Vec<u8>> {
         let c = self.store.data_mut();
-        (c.start, c.limit, c.excluded, c.panic) = (Instant::now(), limit, Duration::ZERO, None);
+        (c.start, c.worked, c.limit, c.excluded, c.panic) = (Instant::now(), work_time(), limit, Duration::ZERO, None);
         let (memory, alloc) = (c.memory.context("no memory")?, c.alloc.clone().context("no alloc")?);
         let mut run = || -> wasmtime::Result<Vec<u8>> {
             let ptr = alloc.call(&mut self.store, input.len() as u32)?;
@@ -175,7 +250,8 @@ fn reply(caller: &mut Caller<'_, Ctx>, first: &[u8], rest: &[u8]) -> wasmtime::R
 fn request(mut caller: Caller<'_, Ctx>, ptr: u32, len: u32) -> wasmtime::Result<u64> {
     let c = caller.data();
     let (plugin, server) = (c.plugin, c.server.0);
-    let Some(memory) = c.memory else { return Err(wasmtime::Error::msg("called too early")) };
+    // while it is only asked for its name, nobody would clean up after it
+    let Some(memory) = c.memory.filter(|_| c.shared.is_some()) else { return Err(wasmtime::Error::msg("called too early")) };
     let input = memory.data(&caller).get(ptr as usize..ptr as usize + len as usize).ok_or_else(|| wasmtime::Error::msg("bad request"))?.to_vec();
     let decoded = match decode::<types::Request>(&input) {
         Ok(types::Request::Log(4, reason)) => {
@@ -223,6 +299,8 @@ pub fn call_instance(s: &mut Server, i: &mut Instance, input: &[u8]) -> Result<V
     let r = i.call(input);
     i.store.data_mut().server = ServerPtr(std::ptr::null_mut());
     s.plugins.depth -= 1;
-    s.plugins.spent = spent + start.elapsed();
+    let (all, others) = (start.elapsed(), s.plugins.spent - spent);
+    s.plugins.spent = spent + all;
+    i.budget.spend(all.saturating_sub(others))?;
     r
 }

@@ -4,7 +4,7 @@
 //! The part of a plugin that sees the game has a mailbox too; `plugins::tick` empties it.
 use super::connections::{ClientEnd, Op};
 use super::files::Folder;
-use super::instance::{Instance, START_LIMIT};
+use super::instance::{Instance, Pool, START_LIMIT};
 use super::permits::Permits;
 use super::sockets::{Http, Room, Socket, Waiting};
 use crate::net::NetShared;
@@ -53,6 +53,7 @@ pub struct Shared {
     pub http: Http,
     mailboxes: RwLock<HashMap<u32, Mailbox>>,
     workers: Mutex<HashMap<u32, Worker>>,
+    memory: Pool,
     next: AtomicU32,
     /// Asked for, but not allowed. The owner hears of each once.
     refused: Mutex<HashSet<Permit>>,
@@ -131,16 +132,23 @@ pub enum Event {
 #[derive(Clone)]
 pub struct Mailbox(Arc<(mpsc::Sender<Event>, AtomicUsize)>);
 impl Mailbox {
+    /// Bytes of messages and web answers that may wait there.
+    pub const LIMIT: usize = 64 << 20;
     pub fn new() -> (Self, mpsc::Receiver<Event>) {
         let (tx, rx) = mpsc::channel();
         (Self(Arc::new((tx, AtomicUsize::new(0)))), rx)
     }
     /// Lost if the other end is gone.
     pub fn push(&self, e: Event) {
-        if let Event::Message { data, .. } = &e {
-            self.0.1.fetch_add(data.len(), Ordering::Relaxed);
-        }
+        self.0.1.fetch_add(Self::size(&e), Ordering::Relaxed);
         let _ = self.0.0.send(e);
+    }
+    /// What counts against [`Self::LIMIT`].
+    fn size(e: &Event) -> usize {
+        match e {
+            Event::Message { data, .. } | Event::Http { body: data, .. } => data.len() + size_of::<Event>(),
+            _ => 0,
+        }
     }
     /// Bytes of messages there, with some more.
     pub fn waiting(&self, more: usize) -> usize {
@@ -148,9 +156,7 @@ impl Mailbox {
     }
     /// Call for every event taken out.
     pub fn taken(&self, e: &Event) {
-        if let Event::Message { data, .. } = e {
-            self.0.1.fetch_sub(data.len(), Ordering::Relaxed);
-        }
+        self.0.1.fetch_sub(Self::size(e), Ordering::Relaxed);
     }
 }
 
@@ -226,6 +232,7 @@ impl Shared {
             http: super::sockets::new_http(),
             mailboxes: RwLock::new(HashMap::from([(MAIN, main)])),
             workers: Default::default(),
+            memory: Default::default(),
             next: AtomicU32::new(1),
             refused: Default::default(),
             closed: AtomicBool::new(false),
@@ -254,9 +261,11 @@ impl Shared {
         ok
     }
     fn refuse(&self, wanted: &[Permit]) -> String {
+        /// Different ones that are worth a line in the log.
+        const MAX: usize = 50;
         let mut refused = self.refused.lock().unwrap();
         let before = refused.len();
-        refused.extend(wanted.iter().filter(|p| !self.permits.has(p)).cloned());
+        refused.extend(wanted.iter().filter(|p| !self.permits.has(p)).take(MAX.saturating_sub(before)).cloned());
         if refused.len() > before {
             // everything so far, so that the last message is complete
             let mut all: Vec<Permit> = refused.iter().cloned().collect();
@@ -288,7 +297,10 @@ impl Shared {
             shared.workers.lock().unwrap().remove(&id);
             drop(done_tx);
         });
-        thread.map_err(|e| format!("can't start a worker: {e}"))?;
+        if let Err(e) = thread {
+            self.mailboxes.write().unwrap().remove(&id);
+            return Err(format!("can't start a worker: {e}"));
+        }
         workers.insert(id, Worker { kill, done });
         Ok(id)
     }
@@ -361,7 +373,7 @@ fn run(shared: &Arc<Shared>, id: u32, job: Job, rx: mpsc::Receiver<Event>, kill:
 
 /// Runs one copy until it is told to stop or crashes.
 fn live(shared: &Arc<Shared>, id: u32, job: &Job, rx: &mpsc::Receiver<Event>, kill: &Arc<AtomicBool>, started: &mut bool) -> Result<()> {
-    let mut i = Instance::new(&shared.module, WORKER_MEMORY)?;
+    let mut i = Instance::new(&shared.module, WORKER_MEMORY, shared.memory.clone())?;
     i.stop_with(kill.clone());
     i.store.data_mut().shared = Some(shared.clone());
     i.local().id = id;
@@ -394,8 +406,11 @@ fn live(shared: &Arc<Shared>, id: u32, job: &Job, rx: &mpsc::Receiver<Event>, ki
         while let Some(e) = next {
             mailbox.iter().for_each(|m| m.taken(&e));
             if let Event::Stop = e {
-                calls.flush()?;
-                return calls.i.call(&encode(&Call::Stop)).map(|_| ());
+                // it is over either way, a mistake here is no reason to start again
+                if let Err(e) = calls.flush().and_then(|_| calls.i.call(&encode(&Call::Stop))) {
+                    tracing::error!("[{}] a worker crashed while it was stopping: {e:#}", shared.name);
+                }
+                return Ok(());
             }
             calls.event(e)?;
             next = if calls.full() { None } else { rx.try_recv().ok() };
