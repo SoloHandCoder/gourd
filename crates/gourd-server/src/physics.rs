@@ -178,10 +178,16 @@ pub fn look_around(w: &World, b: &mut Body) -> bool {
             (lo.1..=hi.1).all(|y| !SPECIAL[c.get(x, y, z) as usize])
         })
     });
+    let plain = plain && !chokes(w, b);
     b.plain = plain.then(|| (area, w.altered.now()));
     plain
 }
-/// Is it known that there is nothing special around a body?
+/// Is its head inside of a block?
+pub fn chokes(w: &World, b: &Body) -> bool {
+    let i = info(w.get(crate::entity::block_pos(b.eye())));
+    i.is(flag::SUFFOCATING) && !shape(i.collision).is_empty()
+}
+/// Is it known that there is nothing special around a body, and that its head is free?
 pub fn is_plain(w: &World, b: &Body) -> bool {
     let Some((area, then)) = &b.plain else { return false };
     let (lo, hi) = reach(area);

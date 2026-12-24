@@ -9,8 +9,7 @@ use crate::world::World;
 use gourd_data::fast::HashMap;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{
-    DAMAGE_TYPES, State, attribute as attr, block, block_of, damage_type, effect, enchantment, flag, id_of, in_tag, info, item, metadata, name_of,
-    sound,
+    DAMAGE_TYPES, State, attribute as attr, block, block_of, damage_type, effect, enchantment, id_of, in_tag, info, item, metadata, name_of, sound,
 };
 use gourd_protocol::{ItemStack, Packet, Text};
 use gourd_world::{BlockPos, Dim};
@@ -751,13 +750,8 @@ fn around(w: &World, b: &Body) -> Around {
     let eye = b.eye();
     let state = w.get(block_pos(eye));
     a.drowning = info(state).block != block::BUBBLE_COLUMN && submerged(w, eye, 1);
-    a.choking = chokes(w, b);
+    a.choking = crate::physics::chokes(w, b);
     a
-}
-/// Is its head inside of a block?
-fn chokes(w: &World, b: &Body) -> bool {
-    let i = info(w.get(block_pos(b.eye())));
-    i.is(flag::SUFFOCATING) && !gourd_data::shape(i.collision).is_empty()
 }
 
 /// Sets an entity on fire for at least this many ticks.
@@ -801,7 +795,7 @@ fn calm(w: &World, b: &mut Body) -> bool {
         return false;
     }
     let plain = crate::physics::look_around(w, b);
-    let a = if plain { Around { choking: chokes(w, b), ..Around::default() } } else { around(w, b) };
+    let a = if plain { Around::default() } else { around(w, b) };
     let below = if plain { 0 } else { w.get(block_pos([b.pos[0], b.pos[1] - 0.2, b.pos[2]])) };
     let harmed = a.lava || a.fire > 0.0 || a.campfire > 0.0 || a.cactus || a.berries || a.powder_snow || a.choking;
     let falls = b.on_ground && b.fall_distance > 0.0 && !a.water && !a.soft;

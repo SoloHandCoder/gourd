@@ -172,6 +172,12 @@ impl Crowd {
         let d = self.cells.get(&cell(p)).into_iter().flatten().map(|q| distance(*q, p)).fold(f64::INFINITY, f64::min);
         if d > CELL { f64::INFINITY } else { d }
     }
+    /// Is anyone within 128 blocks of the middle of a chunk, at any height?
+    pub fn beside(&self, c: ChunkPos) -> bool {
+        let (x, z) = (c.0 as f64 * 16.0 + 8.0, c.1 as f64 * 16.0 + 8.0);
+        let close = |q: &Vec3| (q[0] - x).powi(2) + (q[2] - z).powi(2) < CELL * CELL;
+        self.cells.get(&cell([x, 0.0, z])).is_some_and(|all| all.iter().any(close))
+    }
 }
 fn cell(p: Vec3) -> (i32, i32) {
     ((p[0] / CELL).floor() as i32, (p[2] / CELL).floor() as i32)

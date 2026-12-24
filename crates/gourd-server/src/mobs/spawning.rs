@@ -294,7 +294,7 @@ fn natural(s: &mut Server, i: usize) {
         for (at, h) in &*near {
             let tries = (0..CATEGORIES.len()).filter(|c| h.tries >> c & 1 == 1);
             for c in tries {
-                if left[c] == 0 || rng.random::<f32>() >= h.open {
+                if left[c] == 0 || rng.random::<f32>() >= h.open || !players.beside(*at) {
                     continue;
                 }
                 let Some(start) = w.chunks.get(at).and_then(|c| start(c, &mut rng)) else { continue };

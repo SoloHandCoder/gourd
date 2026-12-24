@@ -24,7 +24,8 @@ pub struct Metadata {
 #[derive(Clone, Debug)]
 struct Field {
     serializer: u8,
-    value: Vec<u8>,
+    /// Nearly always short, and compared each tick.
+    value: smallvec::SmallVec<[u8; 16]>,
     dirty: bool,
 }
 impl Metadata {
@@ -40,8 +41,8 @@ impl Metadata {
         if self.fields.len() <= i {
             self.fields.resize(i + 1, None);
         }
-        if !self.fields[i].as_ref().is_some_and(|f| f.serializer == serializer && f.value == new) {
-            self.fields[i] = Some(Field { serializer, value: new.clone(), dirty: true });
+        if !self.fields[i].as_ref().is_some_and(|f| f.serializer == serializer && f.value[..] == new[..]) {
+            self.fields[i] = Some(Field { serializer, value: new[..].into(), dirty: true });
             self.dirty = true;
         }
         SPARE.set(new);

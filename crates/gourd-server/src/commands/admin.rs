@@ -26,9 +26,13 @@ pub(super) fn register(c: &mut Commands) {
         c.s.stop.store(true, Ordering::Relaxed);
         Ok(1)
     });
-    c.add("save-all", 4, "Saves the world and all players").on("[flush]", |c| {
+    c.add("save-all", 4, "Saves the world and all players; flush waits until everything is on the disk").on("[flush]", |c| {
         c.tell(tr!("commands.save.saving"), 1)?;
-        c.s.save_all();
+        if c.has("flush") {
+            c.s.save_all()
+        } else {
+            c.s.save_soon()
+        }
         c.done(tr!("commands.save.success"), 1)
     });
     for (name, on, text) in [("save-on", true, "Saves the world from time to time"), ("save-off", false, "Stops saving the world from time to time")]

@@ -37,6 +37,7 @@ socket2 = "0.6"
 base64 = "0.22"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 ureq = "3"
+smallvec = "1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process", "time"] }

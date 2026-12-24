@@ -156,14 +156,7 @@ impl Server {
             }
         }
         if self.autosave && self.tick % AUTOSAVE == AUTOSAVE - 1 {
-            self.save_level();
-            self.save_players();
-            for dim in Dim::ALL {
-                self.mark_entity_chunks(dim);
-                let w = self.world(dim);
-                let changed: Vec<_> = w.chunks.values().filter(|c| c.dirty).map(|c| (dim, c.pos)).collect();
-                self.save_queue.extend(changed);
-            }
+            self.save_soon();
         }
         let some = self.save_queue.len().min(8);
         let some = self.save_queue.split_off(self.save_queue.len() - some);
@@ -386,6 +379,19 @@ impl Server {
         let ids: Vec<_> = self.players.keys().copied().collect();
         ids.into_iter().for_each(|id| self.save_player(id));
         crate::maps::save(self);
+    }
+    /// Writes everything to disk while the game goes on.
+    pub fn save_soon(&mut self) {
+        self.save_level();
+        self.save_players();
+        // what is still in it has changed, so it is found again
+        self.save_queue.clear();
+        for dim in Dim::ALL {
+            self.mark_entity_chunks(dim);
+            let w = self.world(dim);
+            let changed: Vec<_> = w.chunks.values().filter(|c| c.dirty).map(|c| (dim, c.pos)).collect();
+            self.save_queue.extend(changed);
+        }
     }
     /// Writes everything to disk and waits for it. Entities stay in the world.
     pub fn save_all(&mut self) {
