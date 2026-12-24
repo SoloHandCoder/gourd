@@ -116,6 +116,8 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
         | Request::ParseState(_)
         | Request::StateMatches(..)
         | Request::ItemMatches(..)
+        | Request::Tags(_)
+        | Request::TagContents(..)
         | Request::Now) => facts(r).unwrap_or_else(|| ok(())),
 
         Request::Broadcast(m) => {
@@ -573,6 +575,34 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             ok(())
         }
         Request::PlayedBefore(e) => ok(player_id(s, e).is_some_and(|id| s.players[&id].returned)),
+        Request::DeathItems => {
+            let Some((id, cause)) = s.plugins.harm.as_ref().and_then(|h| h.victim) else { return ok(Vec::<ItemData>::new()) };
+            let items = s.plugins.harm.as_ref().and_then(|h| h.items.clone()).unwrap_or_else(|| match s.players.get(&id) {
+                Some(p) => p.inventory.slots[1..].iter().chain([&p.inventory.cursor]).filter(|i| !i.is_empty()).cloned().collect(),
+                None => crate::mobs::loot(s, id, cause),
+            });
+            let list: Vec<_> = items.iter().map(item::to_data).collect();
+            if let Some(h) = &mut s.plugins.harm {
+                h.items = Some(items);
+            }
+            ok(list)
+        }
+        Request::SetDeathItems(list) => {
+            let list = list.iter().map(item::from_data).collect::<Result<Vec<_>, _>>()?;
+            if let Some(h) = &mut s.plugins.harm {
+                h.items = Some(split(list));
+            }
+            ok(())
+        }
+        Request::LootOf(d, p, tool) => {
+            let (d, p) = block_at(s, d, p)?;
+            let (state, tool) = (s.block(d, p), item::from_data(&tool)?);
+            ok(crate::loot::with_tool(s, d, p, state, &tool).iter().map(item::to_data).collect::<Vec<_>>())
+        }
+        Request::ItemLimits(i) => {
+            let i = item::from_data(&i)?;
+            ok((i.max_stack(), crate::stats::max_damage(&i)))
+        }
         Request::Translate { protocols, entry, f } => {
             let shared = s.plugins.slot(plugin).ok_or("unloaded")?.shared.clone();
             connections::add_translator(s, &shared, protocols, Job { entry, f, input: vec![], translator: true }).and_then(ok)
@@ -684,6 +714,8 @@ pub fn facts(r: Request) -> Option<Answer> {
     Some(match r {
         Request::CheckName(kind, name) => names::id(kind, &name).and_then(|_| ok(())),
         Request::Names(kind) => ok(names::all(kind)),
+        Request::Tags(kind) => ok(names::all_tags(kind)),
+        Request::TagContents(kind, name) => names::tag_contents(kind, &name).and_then(ok),
         Request::StateName(state) => ok(gourd_data::strip_ns(&gourd_data::state_string(known(state))).to_owned()),
         Request::ParseState(t) => names::state(&t).and_then(ok),
         Request::StateMatches(state, pattern) => names::state_matches(known(state), &pattern).and_then(ok),

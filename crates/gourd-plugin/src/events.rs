@@ -179,9 +179,37 @@ impl DeathEvent {
     pub fn keep_inventory(&self) {
         act(Request::SetDeathDrops(DeathDrops::Keep));
     }
-    /// All items are gone, for mobs and players.
+    /// All items and experience are gone, for mobs and players.
     pub fn no_drops(&self) {
         act(Request::SetDeathDrops(DeathDrops::Nothing));
+    }
+    /// What they will leave: the loot of a mob, or all a player carries.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(server: &mut Setup) {
+    /// server.on_death(|e| {
+    ///     if e.entity.is("zombie") {
+    ///         e.set_drops([("gold_nugget", 3)]);
+    ///     } else if e.killer.is_some() && !e.drops().is_empty() {
+    ///         e.add_drop("bone");
+    ///     }
+    /// });
+    /// # }
+    /// ```
+    pub fn drops(&self) -> Vec<Item> {
+        ask::<Vec<_>>(Request::DeathItems).into_iter().map(Item).collect()
+    }
+    /// Leaves something else. The items of a player are lost then, unless you put them into the list.
+    #[track_caller]
+    pub fn set_drops<T: Into<Item>>(&self, items: impl IntoIterator<Item = T>) {
+        act(Request::SetDeathItems(items.into_iter().map(|i| i.into().0).collect()));
+    }
+    /// Leaves one more item.
+    #[track_caller]
+    pub fn add_drop(&self, item: impl Into<Item>) {
+        let mut all = self.drops();
+        all.push(item.into());
+        self.set_drops(all);
     }
     /// The player who died, if it was a player.
     pub fn player(&self) -> Option<Player> {

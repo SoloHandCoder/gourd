@@ -475,6 +475,10 @@ player.set_item(Slot::Chestplate, "diamond_chestplate");
 player.set_held_item(item("diamond_sword").enchant("sharpness", 5).unbreakable());
 ```
 
+`item("egg").max_stack()` and `item("diamond_sword").max_durability()` tell the limits of an item, `block.loot(tool)` what a block
+would drop. The groups of the game are there too: `tags(NameKind::Item)` lists them and `tag_contents(NameKind::Item, "swords")`
+gives the names inside, for example to pick a random one.
+
 ### Menus
 
 **Open a chest with buttons.** Rows have 9 slots; the first slot is 0, the middle of 3 rows is 13.
@@ -1096,7 +1100,7 @@ Everything has `e.player` unless noted. Those with a ✋ can be stopped with `e.
 | `on_swing` | any left click | `item` |
 | `on_click_entity` ✋ | right click on an entity | `entity`, `item` |
 | `on_damage` ✋ | anything living is hurt, or an armour stand, boat or picture is hit | `target`, `attacker`, `amount` (can be changed), `player()`, `cause()` such as `"fall"` |
-| `on_death` | anything living dies | `entity`, `killer`, `player()`, `cause()`, `message()`, `set_message(...)`, `keep_inventory()`, `no_drops()` |
+| `on_death` | anything living dies | `entity`, `killer`, `player()`, `cause()`, `message()`, `set_message(...)`, `keep_inventory()`, `drops()`, `set_drops(...)`, `add_drop(...)`, `no_drops()` |
 | `on_consume` ✋ | someone finishes eating or drinking | `item`, `is_drink()` |
 | `on_respawn` | | `location` (can be changed) |
 | `on_drop_item` ✋, `on_pickup_item` ✋ | | `item` |

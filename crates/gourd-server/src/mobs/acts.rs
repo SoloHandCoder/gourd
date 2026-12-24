@@ -442,12 +442,13 @@ fn set_pets(s: &mut Server, dim: gourd_world::Dim, pos: Vec3, owner: uuid::Uuid,
 }
 
 /// A mob ran out of health: animation, loot and experience. It disappears a second later.
-/// `drops`: whether it leaves items and experience.
-pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
+/// `drops`: whether it leaves items and experience. `items` are those that a plugin has seen or chosen.
+pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool, items: Option<Vec<ItemStack>>) {
     if crate::bosses::died(s, id) {
         return;
     }
     let by_player = cause.attacker.is_some_and(|a| s.players.contains_key(&a));
+    let loot = items.unwrap_or_else(|| if drops { loot(s, id, cause) } else { vec![] });
     let Some(entity) = s.entity_mut(id) else { return };
     let (b, Kind::Mob(m)) = (&mut entity.body, &mut entity.kind) else { return };
     if m.dying > 0 {
@@ -456,27 +457,8 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
     (m.dying, m.health, m.target) = (1, 0.0, None);
     b.meta.set(gourd_data::metadata::ENTITY_DATA_POSE, |p| p.varint(7));
     let (dim, pos, kind) = (b.dim, b.pos, b.kind);
-    let (size, baby, small, look, villager) = (m.look.size, m.baby(), m.small, m.look.clone(), m.villager.is_some());
+    let (size, baby, small, villager) = (m.look.size, m.baby(), m.small, m.villager.is_some());
     let by_player = by_player || m.hit_by_player.is_some_and(|a| b.age - a < 100);
-    let on_fire = b.meta.get(gourd_data::metadata::ENTITY_DATA_SHARED_FLAGS_ID).and_then(|mut r| r.u8().ok()).unwrap_or(0) & 1 != 0;
-    // saddles, armour and what it picked up
-    let gear: Vec<ItemStack> = b.gear.to_vec();
-    let chances = b.nbt.get("drop_chances");
-    let mut worn = vec![];
-    for (slot, item) in b.equipment.iter().enumerate().filter(|i| !i.1.is_empty()) {
-        // above 1 it always drops, and unharmed: something it was given or picked up
-        let chance = chances.and_then(|c| c.f64(super::save::SLOTS[slot])).unwrap_or(0.085);
-        if !(by_player || chance > 1.0) || rand::random::<f64>() >= chance {
-            continue;
-        }
-        let mut item = item.clone();
-        let max = stats::max_damage(&item);
-        if max > 0 && chance <= 1.0 {
-            // they didn't take care of their things
-            item.set_damage(max - random_range(0..1 + random_range(0..(max - 3).max(1))));
-        }
-        worn.push(item);
-    }
     super::dismount(s, id);
     for p in s.body(id).map_or(vec![], |b| b.passengers.clone()) {
         super::dismount(s, p);
@@ -512,8 +494,41 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
         _ => base,
     };
     let taken = crate::devices::sculk::feed(s, dim, pos, worth);
+    for i in loot {
+        let r = || random_range(-0.1..0.1);
+        s.drop_item(dim, pos, [r(), 0.2, r()], i, 10);
+    }
+    if by_player && s.rules.mob_drops && !taken && drops && (!baby || small) {
+        drop_xp(s, dim, pos, worth);
+    }
+}
+
+/// What a mob would leave now. Saddles, armour and what it picked up are only there with some luck.
+pub fn loot(s: &mut Server, id: EntityId, cause: Cause) -> Vec<ItemStack> {
+    let by_player = cause.attacker.is_some_and(|a| s.players.contains_key(&a));
+    let Some(crate::entity::Entity { body: b, kind: Kind::Mob(m), .. }) = s.entity(id) else { return vec![] };
+    let (kind, size, baby, small, look) = (b.kind, m.look.size, m.baby(), m.small, m.look.clone());
+    let by_player = by_player || m.hit_by_player.is_some_and(|a| b.age - a < 100);
+    let on_fire = b.meta.get(gourd_data::metadata::ENTITY_DATA_SHARED_FLAGS_ID).and_then(|mut r| r.u8().ok()).unwrap_or(0) & 1 != 0;
+    let gear: Vec<ItemStack> = b.gear.to_vec();
+    let chances = b.nbt.get("drop_chances");
+    let mut worn = vec![];
+    for (slot, item) in b.equipment.iter().enumerate().filter(|i| !i.1.is_empty()) {
+        // above 1 it always drops, and unharmed: something it was given or picked up
+        let chance = chances.and_then(|c| c.f64(super::save::SLOTS[slot])).unwrap_or(0.085);
+        if !(by_player || chance > 1.0) || rand::random::<f64>() >= chance {
+            continue;
+        }
+        let mut item = item.clone();
+        let max = stats::max_damage(&item);
+        if max > 0 && chance <= 1.0 {
+            // they didn't take care of their things
+            item.set_damage(max - random_range(0..1 + random_range(0..(max - 3).max(1))));
+        }
+        worn.push(item);
+    }
     if baby && !small {
-        return;
+        return vec![];
     }
     let tool = cause.attacker.and_then(|a| s.body(a)).map(|a| a.equipment[0].clone());
     let killer = cause.attacker.and_then(|a| s.body(a)).map(|a| a.kind);
@@ -540,13 +555,7 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
         loot.extend(gear);
         loot.extend(worn);
     }
-    for i in loot.into_iter().filter(|_| drops) {
-        let r = || random_range(-0.1..0.1);
-        s.drop_item(dim, pos, [r(), 0.2, r()], i, 10);
-    }
-    if by_player && s.rules.mob_drops && !taken && drops {
-        drop_xp(s, dim, pos, worth);
-    }
+    loot
 }
 
 /// Lets a mob appear next to another, e.g. for spawn eggs used on a parent.

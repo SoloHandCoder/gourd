@@ -82,6 +82,35 @@ fn main(server: &mut Setup) {
             e.lines[0] = "&1[Shop]".into();
         }
     });
+    server.on_death(|e| {
+        let list = |e: &DeathEvent| e.drops().iter().map(|i| i.to_string()).collect::<Vec<_>>();
+        if e.entity.is("pig") {
+            let before = list(e);
+            e.set_drops([("stick", 2)]);
+            e.add_drop("diamond");
+            broadcast(format!("~pig {before:?} now {:?}", list(e)));
+        } else if e.player().is_some() {
+            broadcast(format!("~died {:?}", list(e)));
+            e.add_drop("emerald");
+        }
+    });
+    server.command("p facts", |ctx| {
+        same!(tags(NameKind::Item).contains(&"swords".to_owned()), true);
+        same!(tag_contents(NameKind::Block, "#minecraft:logs").contains(&"oak_log".to_owned()), true);
+        same!(tag_contents(NameKind::Item, "nonsense").len(), 0);
+        same!((item("egg").max_stack(), item("diamond_sword").max_stack()), (16, 1));
+        same!((item("diamond_sword").max_durability(), item("stick").max_durability(), Item::empty().max_durability()), (1561, 0, 0));
+        let w = overworld();
+        w.set_block((4, -60, 4), "stone");
+        let b = w.block((4, -60, 4));
+        let kinds = |tool: Item| b.loot(tool).iter().map(|i| i.kind().to_owned()).collect::<Vec<_>>();
+        same!(kinds(Item::empty()).len(), 0);
+        same!(kinds(item("iron_pickaxe")), ["cobblestone"]);
+        same!(kinds(item("iron_pickaxe").enchant("silk_touch", 1)), ["stone"]);
+        w.set_block((4, -60, 4), "air");
+        ctx.reply("facts ok");
+        Ok(())
+    });
     let drops = shared(String::new());
     server.command("p drops <what>", move |ctx| {
         drops.set(ctx.text("what"));

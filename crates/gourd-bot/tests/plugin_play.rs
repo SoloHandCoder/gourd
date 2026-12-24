@@ -323,6 +323,42 @@ fn drops() {
 }
 
 #[test]
+fn death_drops() {
+    let Some(mut r) = Rig::new("death", "survival", &["Alice"]) else { return };
+    r.ask("p facts", "facts ok");
+    let ground = |r: &Rig| {
+        let on_ground = r.s.world(W).entities.values().filter(|e| !e.removed);
+        let mut items: Vec<_> = on_ground.filter_map(|e| if let Kind::Item(i) = &e.kind { Some((i.item.id, i.item.count)) } else { None }).collect();
+        items.sort();
+        items
+    };
+    let sorted = |mut l: Vec<(u16, i32)>| {
+        l.sort();
+        l
+    };
+    let pig = r.summon("pig 20 -60 20");
+    survival::kill(&mut r.s, pig);
+    assert_eq!(ground(&r), sorted(vec![(item::DIAMOND, 1), (item::STICK, 2)]));
+    r.say(0, r#"now ["2 stick", "1 diamond"]"#);
+    r.s.world_mut(W).entities.values_mut().for_each(|e| e.removed = true);
+    r.s.tick();
+    // what a player carries is there only once, whoever asks for it
+    let id = r.id(0);
+    r.give(0, 36, item::GOLD_INGOT, 5);
+    r.give(0, 45, item::APPLE, 3);
+    survival::kill(&mut r.s, id);
+    assert_eq!(ground(&r), sorted(vec![(item::GOLD_INGOT, 5), (item::APPLE, 3), (item::EMERALD, 1)]));
+    assert_eq!((r.total(item::GOLD_INGOT, &[]), r.total(item::APPLE, &[])), (5, 3));
+    r.clients[0].bot.send(Packet::new(c2s::CLIENT_COMMAND).varint(0));
+    r.settle();
+    r.s.world_mut(W).entities.values_mut().for_each(|e| e.removed = true);
+    r.run("gamerule keep_inventory true");
+    r.give(0, 36, item::GOLD_INGOT, 5);
+    survival::kill(&mut r.s, id);
+    assert_eq!((ground(&r), r.total(item::GOLD_INGOT, &[])), (vec![], 5));
+}
+
+#[test]
 fn hidden_players() {
     let Some(mut r) = Rig::new("hidden", "survival", &["Alice", "Bobby"]) else { return };
     let (alice, bob) = (r.id(0), r.id(1));

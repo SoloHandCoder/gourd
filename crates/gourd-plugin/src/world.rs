@@ -280,6 +280,18 @@ impl Block {
     pub fn break_block(&self, drops: bool) {
         self.world.break_block(self.pos, drops);
     }
+    /// What it would drop with a tool, or [`Item::empty`] for the bare hand. Luck decides anew each time.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(b: Block) {
+    /// let silk = item("diamond_pickaxe").enchant("silk_touch", 1);
+    /// log!("{:?}", b.loot(silk));
+    /// # }
+    /// ```
+    #[track_caller]
+    pub fn loot(&self, tool: impl Into<crate::Item>) -> Vec<crate::Item> {
+        ask::<Vec<_>>(Request::LootOf(self.world.0, self.pos, tool.into().0)).into_iter().map(crate::Item).collect()
+    }
     /// The block some steps away.
     pub fn offset(&self, x: i32, y: i32, z: i32) -> Block {
         self.world.block(self.pos.offset(x, y, z))

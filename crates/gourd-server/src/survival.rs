@@ -489,7 +489,7 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     let (dim, pos) = (b.dim, b.pos);
     let cause = Cause { attacker: cause.attacker.or(recent.filter(|_| !s.players.contains_key(&id))), ..cause };
     let message = death_message(s, id, cause, recent);
-    let harm = Harm { cause: name_of("damage_type", cause.kind), message: Some(message), ..Harm::default() };
+    let harm = Harm { cause: name_of("damage_type", cause.kind), message: Some(message), victim: Some((id, cause)), ..Harm::default() };
     let harm = s.fire_harm(&mut Event::Death { entity: id, killer: cause.attacker.or(recent) }, harm);
     s.count_kill(cause.attacker.or(recent), id);
     crate::devices::vibration::emit(s, dim, gourd_data::game_event::ENTITY_DIE, pos, cause.attacker.or(Some(id)));
@@ -497,7 +497,7 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     let rules = s.rules.clone();
     let Some(p) = s.players.get_mut(&id) else {
         if is_living(s, id) {
-            crate::mobs::died(s, id, cause, harm.drops == DeathDrops::Drop);
+            crate::mobs::died(s, id, cause, harm.drops == DeathDrops::Drop, harm.items);
         }
         return;
     };
@@ -533,6 +533,9 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     s.send_inventory(id);
     if harm.drops == DeathDrops::Nothing {
         return;
+    }
+    if let Some(chosen) = harm.items {
+        items = chosen;
     }
     for i in items.into_iter().filter(|i| !i.is_empty() && enchant(i, enchantment::VANISHING_CURSE) == 0) {
         let (speed, angle) = (rand::random::<f64>() * 0.5, rand::random::<f64>() * std::f64::consts::TAU);

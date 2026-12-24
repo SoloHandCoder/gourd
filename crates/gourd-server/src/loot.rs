@@ -31,6 +31,13 @@ pub fn player_drops(s: &mut Server, player: EntityId, dim: Dim, pos: BlockPos, s
     let (tool, luck) = (p.inventory.held().clone(), crate::effects::luck(&p.body));
     roll_block(s, dim, pos, state, Context { tool: Some(&tool), block: state, luck, ..Default::default() })
 }
+/// What a block gives with a tool, whoever uses it.
+pub fn with_tool(s: &mut Server, dim: Dim, pos: BlockPos, state: State, tool: &ItemStack) -> Vec<ItemStack> {
+    if !can_harvest(tool, state) {
+        return vec![];
+    }
+    roll_block(s, dim, pos, state, Context { tool: Some(tool), block: state, ..Default::default() })
+}
 pub fn player_xp(s: &Server, player: EntityId, state: State) -> i32 {
     let gives = s.players.get(&player).is_some_and(|p| harvests(s, p, state) && enchant(p.inventory.held(), enchantment::SILK_TOUCH) == 0);
     if gives { ore_xp(state) } else { 0 }

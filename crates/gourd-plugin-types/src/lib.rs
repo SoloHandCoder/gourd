@@ -752,6 +752,20 @@ pub enum Request {
     SetBlockXp(i32),
     /// `bool`: was this player here before this visit?
     PlayedBefore(EntityRef),
+
+    // while a death event is handled
+    /// `Vec<ItemData>`
+    DeathItems,
+    SetDeathItems(Vec<ItemData>),
+
+    /// `Vec<String>`: names of all groups of a kind.
+    Tags(NameKind),
+    /// `Vec<String>`: what is in a group.
+    TagContents(NameKind, String),
+    /// `Vec<ItemData>`: what a block would drop, with a tool or an empty hand.
+    LootOf(Dim, BlockPos, ItemData),
+    /// `(i32, i32)`: how many fit in a slot, and how much use it lasts; 0 if it never wears out.
+    ItemLimits(ItemData),
 }
 
 /// Something in the world that holds items.
