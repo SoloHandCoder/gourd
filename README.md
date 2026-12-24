@@ -14,6 +14,33 @@ cargo run --release
 
 The first start writes `gourd.toml`. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how it is built.
 
+Players join without operator rights. Type `op YourName` in the server console to get them. Account login is on by default; for tests on your own computer, set `online_mode = false`.
+
+## What works
+
+- **Worlds:** generated Overworld, Nether and End with biomes, caves, structures and portals, saved in Minecraft's own format
+- **Survival:** health, hunger, combat, crafting, furnaces, brewing, enchanting, trading, farming, fishing and sleeping
+- **Mobs:** animals, monsters and villagers, plus the Ender Dragon and the Wither
+- **Blocks:** redstone, pistons, hoppers, water and lava, crops, beacons, sculk and more
+- **Progress:** advancements, statistics, recipes and maps
+- **Commands:** nearly all of vanilla's, with tab completion, command blocks and functions
+- **Plugins:** commands, events, menus, scoreboards, boss bars, timers and more, each in its own sandbox
+
+## Your own Minecraft worlds
+
+Put the world folder next to the server and name it in `world_dir`, or see the settings in `gourd.toml`. Worlds saved by the official 26.4.1 server loaded and saved without losing anything in our tests, and opened in the official server again afterwards. **Still make a copy first.** Worlds of other versions are refused and left untouched.
+
+## What is missing
+
+- Raids, patrols, donkey chests, and windows for chest and hopper minecarts and chest boats
+- Villagers claiming their job blocks, breeding, and changing prices by demand and reputation
+- 17 game rules (for example `raids` and `universal_anger`) and the commands `debug`, `jfr`, `perf`, `publish`, `unpublish` and `test`
+- Java plugins and mods (Bukkit, Paper, Fabric) don't run here
+
+100 players near their homes ran at full speed on 4 cores; players spread far apart cost more. [docs/SPEED.md](docs/SPEED.md) has the numbers and the tool to measure your own machine.
+
+## Plugins
+
 Plugins are small Rust files with a few lines of code, see [docs/PLUGINS.md](docs/PLUGINS.md):
 
 ```bash
@@ -21,4 +48,4 @@ gourd new-plugin hello
 gourd build-plugin hello
 ```
 
-Not affiliated with Mojang or Microsoft. `data/` holds facts (ids, numbers, recipes) extracted from the official server by `tools/extract`.
+Not affiliated with Mojang or Microsoft. `data/` is extracted from the official server by `tools/extract`: ids, numbers, recipes and building templates. That data belongs to Mojang.
