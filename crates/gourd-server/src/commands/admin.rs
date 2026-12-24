@@ -31,7 +31,8 @@ pub(super) fn register(c: &mut Commands) {
         c.s.save_all();
         c.done(tr!("commands.save.success"), 1)
     });
-    for (name, on, text) in [("save-on", true, "Saves the world from time to time"), ("save-off", false, "Stops saving the world from time to time")] {
+    for (name, on, text) in [("save-on", true, "Saves the world from time to time"), ("save-off", false, "Stops saving the world from time to time")]
+    {
         c.add(name, 4, text).on("", move |c| {
             if c.s.autosave == on {
                 return Err(tr!(if on { "commands.save.alreadyOn" } else { "commands.save.alreadyOff" }));
@@ -230,8 +231,12 @@ pub(super) fn accounts(c: &mut Ctx) -> Result<Vec<User>, Text> {
         Some(Value::Select(Selector::Uuid(u))) => u.to_string(),
         _ => return Ok(c.targets("targets")?.iter().filter_map(|i| c.s.players.get(i)).map(|p| (&p.profile).into()).collect()),
     };
+    look_up(c, name).map(|u| vec![u])
+}
+/// An account by name or uuid. If Mojang has to be asked, the command fails for now and runs again with the answer.
+pub(super) fn look_up(c: &mut Ctx, name: String) -> Result<User, Text> {
     match c.s.find_account(&name) {
-        Some(Some(u)) => Ok(vec![u]),
+        Some(Some(u)) => Ok(u),
         Some(None) => Err(tr!("argument.player.unknown")),
         // functions and command blocks can't wait
         None if c.s.commands.line.is_empty() => Err(tr!("argument.player.unknown")),
@@ -258,9 +263,13 @@ fn help(c: &mut Ctx) -> Outcome {
         }
         return Ok(usages.len() as i32);
     }
-    let lines: Vec<Text> = c.s.commands.list(level).map(|(name, command)| {
-        Text::plain(format!("/{name}")).color("gold").append(Text::plain(format!(" - {}", command.description)).color("white"))
-    }).collect();
+    let lines: Vec<Text> =
+        c.s.commands
+            .list(level)
+            .map(|(name, command)| {
+                Text::plain(format!("/{name}")).color("gold").append(Text::plain(format!(" - {}", command.description)).color("white"))
+            })
+            .collect();
     let n = lines.len();
     for l in lines {
         c.tell(l, 0)?;

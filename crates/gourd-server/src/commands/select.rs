@@ -159,6 +159,14 @@ pub struct Filter {
 }
 
 impl Selector {
+    /// Whether it can only find players.
+    pub fn players_only(&self) -> bool {
+        match self {
+            Selector::Name(_) => true,
+            Selector::Uuid(_) => false,
+            Selector::Filter(f) => f.players,
+        }
+    }
     pub fn parse(c: &mut Cursor, level: i32, single: bool, players: bool) -> Parsed<Selector> {
         let start = *c;
         if !c.eat('@') {
@@ -189,7 +197,8 @@ impl Selector {
                 let is = !c.eat('!');
                 c.skip_spaces();
                 let inapplicable = || at.fail(tr!("argument.entity.options.inapplicable", &key));
-                let positive = |r: Range, why: &str| if r.0.is_some_and(|v| v < 0.0) || r.1.is_some_and(|v| v < 0.0) { at.fail(tr!(why)) } else { Ok(r) };
+                let positive =
+                    |r: Range, why: &str| if r.0.is_some_and(|v| v < 0.0) || r.1.is_some_and(|v| v < 0.0) { at.fail(tr!(why)) } else { Ok(r) };
                 match key.as_str() {
                     "distance" => f.distance = Some(positive(Range::parse(c)?, "argument.entity.options.distance.negative")?),
                     "x" | "y" | "z" => f.pos[(key.as_bytes()[0] - b'x') as usize] = Some(c.number()?),
@@ -362,7 +371,9 @@ impl Test {
                 let name = s.score_name(b.id);
                 all.iter().all(|(o, r)| s.scoreboard.get(&name, o).is_some_and(|v| r.has(v as f64)))
             }
-            Test::Advancements(all) => player.is_some() && all.iter().all(|(a, criterion, want)| crate::predicate::advancement(s, b.id, a, criterion.as_deref()) == *want),
+            Test::Advancements(all) => {
+                player.is_some() && all.iter().all(|(a, criterion, want)| crate::predicate::advancement(s, b.id, a, criterion.as_deref()) == *want)
+            }
             Test::Predicate(p) => crate::predicate::entity(s, p, b),
             Test::Nbt(n) => super::data::entity_nbt(s, b.id).is_some_and(|have| super::nbt::matches(n, &have)),
         }
@@ -416,7 +427,8 @@ mod tests {
     fn selector_rules() {
         let parse = |t: &str, single, players| Selector::parse(&mut Cursor { line: t, at: 0 }, 2, single, players).map_err(|e| e.message.to_plain());
         assert!(parse("@e[type=!zombie,distance=..5,limit=3,sort=nearest]", false, false).is_ok());
-        let long = "@e[scores={a=1..,b=..5},advancements={story/x=true,y={z=false}},nbt={Tags:[a]},tag=!b,team=,predicate=x:y,dx=1, x_rotation=-90..90]";
+        let long =
+            "@e[scores={a=1..,b=..5},advancements={story/x=true,y={z=false}},nbt={Tags:[a]},tag=!b,team=,predicate=x:y,dx=1, x_rotation=-90..90]";
         assert!(parse(long, false, false).is_ok());
         assert!(parse("@a", true, true).is_err() && parse("@a[limit=1]", true, true).is_ok());
         assert!(parse("@e", false, true).is_err() && parse("@e[type=player]", false, true).is_ok());

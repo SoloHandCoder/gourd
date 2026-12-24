@@ -10,7 +10,7 @@ use crate::providers::Heights;
 use crate::rng::{Positional, Rng};
 use gourd_data::{BIOMES, State, info, state, strip_ns};
 use gourd_world::chunk::Cells;
-use gourd_world::{ChunkPos, Dim};
+use gourd_world::{BlockPos, ChunkPos, Dim};
 use std::sync::Arc;
 
 enum Biomes {
@@ -123,6 +123,51 @@ impl Terrain {
             Biomes::Climate(c) => c.biomes.clone(),
             Biomes::End { ids, .. } => ids.to_vec(),
         }
+    }
+    /// The nearest of some biomes, looking every 32 blocks and every 64 blocks of height.
+    pub fn find_biome(&self, wanted: &[u16], from: BlockPos, radius: i32) -> Option<(u16, BlockPos)> {
+        const STEP: i32 = 32;
+        const RISE: i32 = 64;
+        if !self.possible_biomes().iter().any(|b| wanted.contains(b)) {
+            return None;
+        }
+        let (bottom, top) = (self.dim.min_y(), self.dim.min_y() + self.dim.sections() as i32 * 16);
+        let y = from.1.clamp(bottom, top - 1);
+        let below = (y - bottom) / RISE;
+        let height = (below + (top - 1 - y) / RISE + 1) as usize;
+        let y0 = (y - below * RISE) & !3;
+        for ring in 0..=radius / STEP {
+            // two whole sides of a square and what is left of the others
+            let (far, long, short) = (ring * STEP, (ring * 2 + 1) as usize, (ring * 2 - 1).max(0) as usize);
+            let side = |x: i32, z: i32, nx: usize, nz: usize| Vol {
+                size: [nx, height, nz],
+                min: [(from.0 + x) & !3, y0, (from.2 + z) & !3],
+                step: [STEP, RISE, STEP],
+            };
+            let mut sides = vec![side(-far, -far, long, 1)];
+            if ring > 0 {
+                sides.push(side(-far, far, long, 1));
+                sides.push(side(-far, STEP - far, 1, short));
+                sides.push(side(far, STEP - far, 1, short));
+            }
+            let mut best: Option<(i64, u16, BlockPos)> = None;
+            for v in &sides {
+                let cells = self.cells(v, &mut Scratch::default());
+                for (i, b) in cells.iter().enumerate().filter(|(_, b)| wanted.contains(b)) {
+                    let (iy, column) = (i % height, i / height);
+                    let p = (v.x(column / v.size[2]), v.y(iy), v.z(column % v.size[2]));
+                    let d = |a: i32, b: i32| (a as i64 - b as i64).pow(2);
+                    let d = d(p.0, from.0) + d(p.1, from.1) + d(p.2, from.2);
+                    if best.is_none_or(|b| d < b.0) {
+                        best = Some((d, *b, p));
+                    }
+                }
+            }
+            if let Some((_, b, p)) = best {
+                return Some((b, p));
+            }
+        }
+        None
     }
     /// The climate of a column: temperature, vegetation, continents, erosion, ridges.
     pub fn climate(&self, x: i32, z: i32, s: &mut Scratch) -> [f32; 5] {

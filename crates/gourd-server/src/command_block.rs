@@ -108,7 +108,11 @@ pub fn run(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
         check(s, dim, p);
     }
     if met {
-        if command(s, src).is_empty() { set(s, src, "SuccessCount", 0) } else { drop(perform(s, src)) }
+        if command(s, src).is_empty() {
+            set(s, src, "SuccessCount", 0)
+        } else {
+            perform(s, src);
+        }
         chain(s, dim, p, facing(st));
     } else if prop_on(st, "conditional") {
         set(s, src, "SuccessCount", 0);
@@ -195,7 +199,9 @@ pub fn tick(s: &mut Server) {
     let carts = s.worlds.iter().flat_map(|w| w.entities.values().map(move |e| (w, e)));
     let carts = carts.filter(|(w, e)| e.body.kind == gourd_data::entity::COMMAND_BLOCK_MINECART && !e.removed && on_rail(w, &e.body));
     let due: Vec<EntityId> = carts.filter(|(_, e)| e.body.age.is_multiple_of(CART_DELAY)).map(|(_, e)| e.body.id).collect();
-    due.into_iter().for_each(|id| drop(perform(s, Source::Minecart(id))));
+    for id in due {
+        perform(s, Source::Minecart(id));
+    }
 }
 /// The client opens the window of a cart by itself, from its metadata.
 pub fn show_cart(s: &mut Server, id: EntityId) {

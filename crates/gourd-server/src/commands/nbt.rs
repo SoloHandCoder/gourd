@@ -70,7 +70,9 @@ impl Cursor<'_> {
                 }
                 match number(word) {
                     Some(n) => Ok(n),
-                    None if word.starts_with(|c: char| c.is_ascii_digit() || "-+.".contains(c)) => start.fail(tr!("snbt.parser.invalid_unquoted_start")),
+                    None if word.starts_with(|c: char| c.is_ascii_digit() || "-+.".contains(c)) => {
+                        start.fail(tr!("snbt.parser.invalid_unquoted_start"))
+                    }
                     None => Ok(Nbt::from(word)),
                 }
             }
@@ -137,6 +139,23 @@ fn number(word: &str) -> Option<Nbt> {
 }
 
 /// The compact text form, which can be read again.
+/// What kind of value it is, as errors name it.
+pub fn kind(n: &Nbt) -> &'static str {
+    match n {
+        Nbt::Byte(_) => "BYTE",
+        Nbt::Short(_) => "SHORT",
+        Nbt::Int(_) => "INT",
+        Nbt::Long(_) => "LONG",
+        Nbt::Float(_) => "FLOAT",
+        Nbt::Double(_) => "DOUBLE",
+        Nbt::String(_) => "STRING",
+        Nbt::ByteArray(_) => "BYTE[]",
+        Nbt::IntArray(_) => "INT[]",
+        Nbt::LongArray(_) => "LONG[]",
+        Nbt::List(_) => "LIST",
+        Nbt::Compound(_) => "COMPOUND",
+    }
+}
 pub fn text(n: &Nbt) -> String {
     pieces(n, false).into_iter().map(|p| p.0).collect()
 }
@@ -421,7 +440,9 @@ impl Path {
             let [first, rest @ ..] = parts else { return };
             let Some(next) = rest.first() else { return f(n, first) };
             if create {
-                make(n, first, &|| if matches!(next, Part::Child(_) | Part::ChildLike(..) | Part::Like(_)) { Nbt::Compound(vec![]) } else { Nbt::List(vec![]) });
+                make(n, first, &|| {
+                    if matches!(next, Part::Child(_) | Part::ChildLike(..) | Part::Like(_)) { Nbt::Compound(vec![]) } else { Nbt::List(vec![]) }
+                });
             }
             children(n, first, &mut |n| go(n, rest, create, f));
         }
@@ -448,14 +469,13 @@ impl Path {
                 }
             };
             match last {
-                Part::Child(k) => match n.get_mut(k) {
-                    Some(old) => put(old),
-                    None if matches!(n, Nbt::Compound(_)) => {
+                Part::Child(k) if n.get(k).is_some() => n.get_mut(k).into_iter().for_each(put),
+                Part::Child(k) => {
+                    if let Nbt::Compound(_) = n {
                         n.set(k, value.clone());
                         changed += 1;
                     }
-                    None => {}
-                },
+                }
                 Part::ChildLike(..) => children(n, last, &mut put),
                 Part::Like(_) => {}
                 Part::All => match len(n) {
@@ -600,7 +620,9 @@ mod tests {
         for t in ["{a:1b,b:[1,2],c:\"x y\",\"d e\":{}}", "[B;1b,-1b]", "[I;1,2]", "[L;5L]", "1.5f", "-2.0d", "3s", "7L", "\"5\"", "'say \"hi\"'"] {
             assert_eq!(text(&nbt(t)), t);
         }
-        for (t, v) in [("true", Nbt::Byte(1)), ("0xFF", Nbt::Int(255)), ("1_000", Nbt::Int(1000)), ("255ub", Nbt::Byte(-1)), ("1e3", Nbt::Double(1000.0))] {
+        for (t, v) in
+            [("true", Nbt::Byte(1)), ("0xFF", Nbt::Int(255)), ("1_000", Nbt::Int(1000)), ("255ub", Nbt::Byte(-1)), ("1e3", Nbt::Double(1000.0))]
+        {
             assert_eq!(nbt(t), v, "{t}");
         }
         assert_eq!(nbt("stone"), Nbt::from("stone"));

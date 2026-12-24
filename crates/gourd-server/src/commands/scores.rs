@@ -37,7 +37,7 @@ fn holder(c: &Ctx, name: &str) -> Text {
 fn who(c: &Ctx, all: &[String]) -> (&'static str, Text) {
     if let [one] = all { ("single", holder(c, one)) } else { ("multiple", all.len().into()) }
 }
-fn format(c: &Ctx) -> Option<Format> {
+fn format(c: &mut Ctx) -> Option<Format> {
     match c.word("format")? {
         "blank" => Some(Format::Blank),
         "fixed" => Some(Format::Fixed(c.shown_text("contents"))),
@@ -151,9 +151,9 @@ fn scoreboard(c: &mut Commands) {
             let how = if on { "enable" } else { "disable" };
             c.done(tr!(&format!("commands.scoreboard.objectives.modify.displayAutoUpdate.{how}"), title(c, o)), 0)
         })
-        .on("objectives modify <objective:objective> numberformat [format:blank]", objective_format)
-        .on("objectives modify <objective:objective> numberformat <format:fixed> <contents:component>", objective_format)
-        .on("objectives modify <objective:objective> numberformat <format:styled> <style:style>", objective_format)
+        .on("objectives modify <objective:objective> numberformat [format:=blank]", objective_format)
+        .on("objectives modify <objective:objective> numberformat <format:=fixed> <contents:component>", objective_format)
+        .on("objectives modify <objective:objective> numberformat <format:=styled> <style:style>", objective_format)
         .on("players list", |c| {
             let names: Vec<Text> = c.s.scoreboard.owners().into_iter().map(|n| holder(c, n)).collect();
             match names.len() {
@@ -215,9 +215,9 @@ fn scoreboard(c: &mut Commands) {
             let new = c.has("name").then(|| c.shown_text("name"));
             show(c, "name", new.clone(), |s| s.display = new.clone())
         })
-        .on("players display numberformat <targets:holders@holders> <objective:objective> [format:blank]", score_format)
-        .on("players display numberformat <targets:holders@holders> <objective:objective> <format:fixed> <contents:component>", score_format)
-        .on("players display numberformat <targets:holders@holders> <objective:objective> <format:styled> <style:style>", score_format);
+        .on("players display numberformat <targets:holders@holders> <objective:objective> [format:=blank]", score_format)
+        .on("players display numberformat <targets:holders@holders> <objective:objective> <format:=fixed> <contents:component>", score_format)
+        .on("players display numberformat <targets:holders@holders> <objective:objective> <format:=styled> <style:style>", score_format);
 }
 fn objective_format(c: &mut Ctx) -> Outcome {
     let (o, f) = (objective(c, "objective")?, format(c));
@@ -343,19 +343,25 @@ fn team(c: &mut Commands) {
             if all.is_empty() {
                 return Err(tr!("commands.team.empty.unchanged"));
             }
-            all.iter().for_each(|m| drop(c.s.scoreboard.leave(m)));
+            for m in &all {
+                c.s.scoreboard.leave(m);
+            }
             c.done(tr!("commands.team.empty.success", all.len(), team_title(c, t)), all.len())
         })
         .on("join <team:team> [members:holders@holders]", |c| {
             let t = known_team(c)?;
             let all = if c.has("members") { c.holders("members")? } else { vec![c.s.score_name(c.entity()?)] };
-            all.iter().for_each(|m| drop(c.s.scoreboard.join(m, t)));
+            for m in &all {
+                c.s.scoreboard.join(m, t);
+            }
             let (many, who) = who(c, &all);
             c.done(tr!(&format!("commands.team.join.success.{many}"), who, team_title(c, t)), all.len())
         })
         .on("leave <members:holders@holders>", |c| {
             let all = c.holders("members")?;
-            all.iter().for_each(|m| drop(c.s.scoreboard.leave(m)));
+            for m in &all {
+                c.s.scoreboard.leave(m);
+            }
             let (many, who) = who(c, &all);
             c.done(tr!(&format!("commands.team.leave.success.{many}"), who), all.len())
         })
@@ -363,8 +369,8 @@ fn team(c: &mut Commands) {
             let new = c.shown_text("displayName");
             set(c, "name", None, |t| std::mem::replace(&mut t.title, new.clone()) != new)
         })
-        .on("modify <team:team> <affix:prefix> <prefix:component>", affix)
-        .on("modify <team:team> <affix:suffix> <suffix:component>", affix)
+        .on("modify <team:team> <affix:=prefix> <prefix:component>", affix)
+        .on("modify <team:team> <affix:=suffix> <suffix:component>", affix)
         .on("modify <team:team> color reset", |c| set(c, "color.clear", None, |t| t.color.take().is_some()))
         .on("modify <team:team> color <value:team_color>", |c| {
             let new = c.int("value").map(|v| v as u8);
@@ -372,11 +378,15 @@ fn team(c: &mut Commands) {
         })
         .on("modify <team:team> friendlyFire <allowed:bool>", |c| option(c, "friendlyfire", |t| &mut t.friendly_fire))
         .on("modify <team:team> seeFriendlyInvisibles <allowed:bool>", |c| option(c, "seeFriendlyInvisibles", |t| &mut t.see_invisible))
-        .on(&format!("modify <team:team> nametagVisibility <how:{}>", VISIBILITY.join("|")), |c| rule(c, "nametagVisibility", &VISIBILITY, |t| &mut t.name_tags))
+        .on(&format!("modify <team:team> nametagVisibility <how:{}>", VISIBILITY.join("|")), |c| {
+            rule(c, "nametagVisibility", &VISIBILITY, |t| &mut t.name_tags)
+        })
         .on(&format!("modify <team:team> deathMessageVisibility <how:{}>", VISIBILITY.join("|")), |c| {
             rule(c, "deathMessageVisibility", &VISIBILITY, |t| &mut t.death_messages)
         })
-        .on(&format!("modify <team:team> collisionRule <how:{}>", COLLISION.join("|")), |c| rule(c, "collisionRule", &COLLISION, |t| &mut t.collision));
+        .on(&format!("modify <team:team> collisionRule <how:{}>", COLLISION.join("|")), |c| {
+            rule(c, "collisionRule", &COLLISION, |t| &mut t.collision)
+        });
     c.add("teammsg", 0, "Sends a message to your team")
         .on("<message:message>", |c| {
             let id = c.entity()?;

@@ -40,6 +40,8 @@ pub struct Config {
     pub connections_per_address: u32,
     /// Operator level of players who are not in ops.json. Leave at 0 on real servers.
     pub default_op_level: i32,
+    /// Players who do nothing for this many minutes are kicked; 0 turns that off.
+    pub player_idle_timeout: i32,
     /// Remote console, off when the password is empty.
     pub rcon_address: String,
     pub rcon_password: String,
@@ -74,6 +76,7 @@ impl Default for Config {
             max_packets_per_second: 500,
             connections_per_address: 20,
             default_op_level: 0,
+            player_idle_timeout: 0,
             rcon_address: "127.0.0.1:25575".into(),
             rcon_password: String::new(),
             dir: PathBuf::new(),

@@ -8,6 +8,11 @@ pub struct Text(pub Value);
 
 impl Text {
     /// Colour names in the order of the codes `&0` to `&f`.
+    /// What the [`Text::COLORS`] look like.
+    pub const RGB: [i32; 16] = [
+        0, 0xAA, 0xAA00, 0xAAAA, 0xAA0000, 0xAA00AA, 0xFFAA00, 0xAAAAAA, 0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55,
+        0xFFFFFF,
+    ];
     pub const COLORS: [&str; 16] = [
         "black",
         "dark_blue",

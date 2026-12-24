@@ -2,7 +2,8 @@
 //!
 //! A command is described by specs such as `give <targets:players> <item:item> [count:int(1..)]`:
 //! `<name:type>` is an argument (types: [`Arg::from_spec`]), `[name:type]` one that may be missing together with
-//! everything after it, `a|b` a choice of words and `<name:a|b>` a choice that is stored like an argument.
+//! everything after it, `a|b` a choice of words and `<name:a|b>` a choice that is stored like an argument
+//! (`<name:=a>` if there is only one, `<a>` if its name is the same).
 //! `<name:type@list>` completes from a list only the server knows, see [`super::server_list`].
 use super::args::{Arg, Cursor, ParseError, Value};
 use super::engine::Stack;
@@ -42,10 +43,7 @@ pub enum ArgKind {
 #[derive(Clone)]
 pub(super) enum Step {
     /// With `fork`, errors of what follows are not reported.
-    Map {
-        fork: bool,
-        map: Mapper,
-    },
+    Map { fork: bool, map: Mapper },
     /// `if function`, or `unless function`.
     Function(bool),
     /// `return run`
@@ -366,6 +364,9 @@ impl Builder<'_> {
                 _ => return (word.split('|').map(|w| Node::literal(w, None)).collect(), false),
             };
             let Some((name, ty)) = inner.split_once(':') else { return (vec![Node::literal(inner, Some(inner.into()))], optional) };
+            if let Some(word) = ty.strip_prefix('=') {
+                return (vec![Node::literal(word, Some(name.into()))], optional);
+            }
             if ty.contains('|') {
                 return (ty.split('|').map(|w| Node::literal(w, Some(name.into()))).collect(), optional);
             }

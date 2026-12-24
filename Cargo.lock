@@ -685,6 +685,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bytes",
+ "flate2",
  "gourd-data",
  "gourd-plugin-types",
  "gourd-protocol",

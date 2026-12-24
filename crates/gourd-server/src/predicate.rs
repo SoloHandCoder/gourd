@@ -143,7 +143,11 @@ fn compute(v: &Value, c: &Context) -> Option<f64> {
         "max" => inputs().reduce(f64::max)?,
         "length" => inputs().map(|i| i * i).sum::<f64>().sqrt(),
         "conditional" => {
-            if test(&v["condition"], c) { of("on_true") } else { of("on_false") }
+            if test(&v["condition"], c) {
+                of("on_true")
+            } else {
+                of("on_false")
+            }
         }
         "number_dispatcher" => match list(&v["cases"]).find(|k| test(&k["condition"], c)) {
             Some(k) => number(&k["value"], c),
@@ -356,7 +360,8 @@ pub fn component(kind: &str, p: &Value, i: &ItemStack) -> bool {
         }
         "custom_data" => snbt(p).is_some_and(|p| crate::commands::nbt::matches(&p, &have)),
         "container" | "bundle_contents" => {
-            let items: Vec<ItemStack> = have.as_list().iter().map(|e| ItemStack::from_nbt(e.get("item").unwrap_or(e))).filter(|i| !i.is_empty()).collect();
+            let items: Vec<ItemStack> =
+                have.as_list().iter().map(|e| ItemStack::from_nbt(e.get("item").unwrap_or(e))).filter(|i| !i.is_empty()).collect();
             collection(&p["items"], &items, &|p, i| item(p, i))
         }
         "firework_explosion" => firework(p, &have),

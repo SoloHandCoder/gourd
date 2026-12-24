@@ -179,8 +179,11 @@ os.makedirs(os.path.join(root, "crates/gourd-data/src"), exist_ok=True)
 open(os.path.join(root, "crates/gourd-data/src/generated.rs"), "w").write("\n".join(o) + "\n")
 
 # English for what the server prints itself: console, log, remote console.
-LANG = """argument. arguments. attribute.name. block.minecraft. chat.square_brackets chat.type. command commands. death. effect.minecraft. enchantment.minecraft.
-entity.minecraft. gameMode. item.minecraft. multiplayer. parsing. permissions. slot. snbt. team."""
+LANG = """argument. arguments. attribute.name. block.minecraft. advMode. chat.coordinates chat.square_brackets chat.type. clear. command commands. death. effect.minecraft. enchantment.level. enchantment.minecraft.
+entity.minecraft. entity.not_summonable gameMode. item.minecraft. multiplayer. options.difficulty. parsing. permissions. slot. snbt. team."""
 with zipfile.ZipFile(os.path.join(os.path.dirname(os.path.normpath(ex)), "client.jar")) as jar:
     lang = json.loads(jar.read("assets/minecraft/lang/en_us.json"))
+    old = json.loads(jar.read("assets/minecraft/lang/deprecated.json"))
+lang = {k: v for k, v in lang.items() if k not in old["removed"]}
+lang |= {new: lang.pop(k) for k, new in old["renamed"].items() if k in lang}
 save("lang.json", {k: v for k, v in sorted(lang.items()) if k.startswith(tuple(LANG.split())) and not re.match(r"(block|item)\..*\..*\.", k)})

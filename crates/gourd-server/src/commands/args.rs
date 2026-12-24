@@ -50,6 +50,8 @@ pub enum Arg {
     /// An entry or `#tag` of a registry.
     Entries(&'static str),
     Id,
+    /// One of the names in `gourd_data::NAMES`, which clients don't know: parser, registry, whether tags are allowed.
+    Named(&'static str, &'static str, bool),
     /// Name of a function, or `#tag`.
     Function,
     Particle,
@@ -80,7 +82,7 @@ pub enum Arg {
 const HEIGHTMAPS: &[&str] = &["world_surface", "ocean_floor", "motion_blocking", "motion_blocking_no_leaves"];
 const TURNS: &[&str] = &["none", "clockwise_90", "180", "counterclockwise_90"];
 const MIRRORS: &[&str] = &["none", "left_right", "front_back"];
-const SWINGS: &[&str] = &["none", "whack", "stab"];
+pub(super) const SWINGS: &[&str] = &["none", "whack", "stab"];
 const OPERATIONS: [&str; 9] = ["=", "+=", "-=", "*=", "/=", "%=", "<", ">", "><"];
 
 /// A parsed argument.
@@ -161,7 +163,9 @@ impl ItemFilter {
             ItemTest::Count(r) => crate::predicate::in_range(r, i.count as f64),
             ItemTest::Like(kind, v) => crate::predicate::component(kind, v, i),
         };
-        !i.is_empty() && self.items.as_ref().is_none_or(|l| l.contains(&i.id)) && self.tests.iter().all(|any| any.iter().any(|(want, t)| holds(t) == *want))
+        !i.is_empty()
+            && self.items.as_ref().is_none_or(|l| l.contains(&i.id))
+            && self.tests.iter().all(|any| any.iter().any(|(want, t)| holds(t) == *want))
     }
 }
 
@@ -405,8 +409,9 @@ fn item(c: &mut Cursor) -> Parsed<ItemStack> {
                 c.skip_spaces();
                 c.expect('=')?;
                 let mut v = c.nbt(0)?;
-                let bad = |why: String| start.fail(tr!("arguments.item.component.malformed", format!("minecraft:{key}"), why));
-                let check = |v: &Nbt| text_component(&v.to_json()).map(|t| t.to_nbt()).or_else(bad);
+                let bad =
+                    |why: String| ParseError { message: tr!("arguments.item.component.malformed", format!("minecraft:{key}"), why), at: start.at };
+                let check = |v: &Nbt| text_component(&v.to_json()).map(|t| t.to_nbt()).map_err(bad);
                 match id {
                     component::CUSTOM_NAME | component::ITEM_NAME => v = check(&v)?,
                     component::LORE => v = v.as_list().iter().map(check).collect::<Parsed<Vec<_>>>()?.into(),
@@ -414,7 +419,7 @@ fn item(c: &mut Cursor) -> Parsed<ItemStack> {
                 }
                 match gourd_protocol::component::from_nbt(id, &v) {
                     Some(b) => item.set_component(id, Packet::raw().bytes(&b)),
-                    None => return bad(super::nbt::text(&v)),
+                    None => return Err(bad(super::nbt::text(&v))),
                 }
             }
             c.skip_spaces();
@@ -573,8 +578,10 @@ pub fn slots(name: &str) -> Option<Vec<i32>> {
     })
 }
 fn slot_names(ranges: bool) -> Vec<String> {
-    let groups = [("container.", 54), ("hotbar.", 9), ("inventory.", 27), ("enderchest.", 27), ("mob.inventory.", 8), ("horse.", 15), ("player.crafting.", 4)];
-    let single = ["contents", "weapon", "weapon.mainhand", "weapon.offhand", "armor.head", "armor.chest", "armor.legs", "armor.feet", "armor.body", "saddle"];
+    let groups =
+        [("container.", 54), ("hotbar.", 9), ("inventory.", 27), ("enderchest.", 27), ("mob.inventory.", 8), ("horse.", 15), ("player.crafting.", 4)];
+    let single =
+        ["contents", "weapon", "weapon.mainhand", "weapon.offhand", "armor.head", "armor.chest", "armor.legs", "armor.feet", "armor.body", "saddle"];
     let mut out: Vec<String> = single.iter().chain(&["horse.chest", "player.cursor"]).map(|s| s.to_string()).collect();
     out.extend(groups.iter().flat_map(|(p, n)| (0..*n).map(move |i| format!("{p}{i}"))));
     if ranges {
@@ -691,7 +698,7 @@ impl Arg {
         let entity = |single, players| Arg::Entity { single, players };
         match name {
             "word" => Arg::Word,
-            "string" => Arg::Quoted,
+            "string" | "quoted" => Arg::Quoted,
             "text" => Arg::Text,
             "message" => Arg::Message,
             "int" => Arg::Int(min.parse().ok(), max.parse().ok()),
@@ -746,6 +753,9 @@ impl Arg {
             "int_provider" => Arg::Inline("context_int_provider", provider(range)),
             "float_provider" => Arg::Inline("context_float_provider", provider(range)),
             "dialog" => Arg::Inline("dialog", ""),
+            "structure" => Arg::Named("resource", "structure", false),
+            "structures" => Arg::Named("resource_or_tag", "structure", true),
+            "pool" => Arg::Named("resource", "template_pool", false),
             "feature" => Arg::Inline("feature", ""),
             "heightmap" => Arg::Choice("heightmap", HEIGHTMAPS),
             "turn" => Arg::Choice("template_rotation", TURNS),
@@ -800,6 +810,7 @@ impl Arg {
             Arg::Entry(_) => "resource",
             Arg::Entries(_) => "resource_or_tag",
             Arg::Id => "resource_location",
+            Arg::Named(name, ..) => name,
             Arg::Function => "function",
             Arg::Nbt => "nbt_compound_tag",
             Arg::Tag => "nbt_tag",
@@ -831,6 +842,7 @@ impl Arg {
             Arg::Inline(_, context) if !context.is_empty() => p.varint(gourd_data::id_of("context_key_set", context).unwrap_or(0) as i32),
             Arg::Entity { single, players } => p.u8(*single as u8 | (*players as u8) << 1),
             Arg::Vec3(center) => p.bool(*center),
+            Arg::Named(_, r, _) => p.string(&format!("minecraft:worldgen/{r}")),
             Arg::Entry(r) | Arg::Entries(r) => p.string(&format!("minecraft:{r}")),
             _ => p,
         }
@@ -924,6 +936,15 @@ impl Arg {
                 "" => return start.fail(tr!("argument.id.invalid")),
                 n => Value::Str(n.to_owned()),
             },
+            Arg::Named(_, kind, tags) => {
+                let tag = *tags && c.eat('#');
+                match c.id() {
+                    "" => return start.fail(tr!("argument.id.invalid")),
+                    n if tag => Value::Str(format!("#{n}")),
+                    n if gourd_data::NAMES[*kind].as_array().is_some_and(|a| a.iter().any(|v| v == n)) => Value::Str(n.to_owned()),
+                    n => return start.fail(tr!("argument.resource.not_found", format!("minecraft:{n}"), format!("minecraft:worldgen/{kind}"))),
+                }
+            }
             Arg::Function => {
                 let tag = c.eat('#');
                 match c.id() {
@@ -1034,6 +1055,7 @@ impl Arg {
             Arg::GameMode => GameMode::NAMES.map(Into::into).to_vec(),
             Arg::Dimension => Dim::ALL.map(|d| format!("minecraft:{}", d.name())).to_vec(),
             Arg::Entry(r) | Arg::Entries(r) => ids(r),
+            Arg::Named(_, kind, _) => super::server_list(s, &format!("{kind}s")),
             Arg::Particle => ids("particle_type"),
             Arg::Objective => s.scoreboard.objectives().keys().cloned().collect(),
             Arg::Team => s.scoreboard.teams().keys().cloned().collect(),
@@ -1043,6 +1065,8 @@ impl Arg {
             Arg::TeamColor => Text::COLORS.map(Into::into).to_vec(),
             Arg::Slot => slot_names(false),
             Arg::Inline("slot_source", _) => slot_names(true),
+            Arg::Inline("dialog", _) => ids("dialog"),
+            Arg::Inline("feature", _) => super::server_list(s, "features"),
             Arg::Inline("loot_table", _) => super::server_list(s, "loot_tables"),
             Arg::Inline("loot_predicate", _) => super::server_list(s, "predicates"),
             Arg::Inline("loot_modifier", _) => super::server_list(s, "modifiers"),
@@ -1127,12 +1151,19 @@ mod tests {
     }
     #[test]
     fn small_types() {
-        assert_eq!((slots("armor.*").unwrap().len(), slots("container.53"), slots("container.54"), slots("hotbar.03")), (5, Some(vec![53]), None, None));
+        assert_eq!(
+            (slots("armor.*").unwrap().len(), slots("container.53"), slots("container.54"), slots("hotbar.03")),
+            (5, Some(vec![53]), None, None)
+        );
         assert!(is_criterion("minecraft.mined:minecraft.dirt") && is_criterion("teamkill.red") && !is_criterion("minecraft.mined:minecraft.nope"));
         assert!(matches!(parse(Arg::Swizzle, "xz"), Ok(Value::Int(5))) && parse(Arg::Swizzle, "xx").is_err());
         assert!(parse(Arg::IntRange, "1.5..2").is_err() && parse(Arg::IntRange, "..5").is_ok());
         assert!(matches!(parse(Arg::HexColor, "f00"), Ok(Value::Int(0xFF0000))));
-        for p in ["item{item:stone}", "vibration{destination:{type:block,pos:[I;1,2,3]},arrival_in_ticks:5}", "trail{target:[0d,1d,2d],color:255,duration:5}"] {
+        for p in [
+            "item{item:stone}",
+            "vibration{destination:{type:block,pos:[I;1,2,3]},arrival_in_ticks:5}",
+            "trail{target:[0d,1d,2d],color:255,duration:5}",
+        ] {
             assert!(parse(Arg::Particle, p).is_ok(), "{p}");
         }
     }

@@ -7,7 +7,6 @@ use super::select::Origin;
 use super::tree::{Parsed, Step};
 use super::{Ctx, Source, fail};
 use crate::server::Server;
-use gourd_protocol::Text;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;

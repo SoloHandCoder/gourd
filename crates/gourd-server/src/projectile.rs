@@ -94,13 +94,55 @@ pub fn spawn(s: &mut Server, kind: u16, dim: Dim, pos: Vec3, vel: Vec3, mut p: P
     let mut b = Body::new(kind, dim, pos);
     b.vel = vel;
     aim(&mut b, vel, 1.0);
+    if kind == entity::FIREWORK_ROCKET {
+        p.fuse = crate::using::rocket_life(&p.item);
+        s.sound(dim, pos, sound::ENTITY_FIREWORK_ROCKET_LAUNCH, 8, 3.0, 1.0, None);
+    }
+    dress(&mut b, &p);
+    s.spawn(b, Kind::Projectile(Box::new(p)))
+}
+/// Makes an entity of a projectile's kind that was made from data fly like others; `None` for other kinds.
+pub(crate) fn from_nbt(b: &mut Body) -> Option<Projectile> {
+    let wind = matches!(b.kind, entity::WIND_CHARGE | entity::BREEZE_WIND_CHARGE | entity::DRAGON_FIREBALL | entity::WITHER_SKULL);
+    if default_item(b.kind) == 0 && !wind {
+        return None;
+    }
+    let n = &b.nbt;
+    let saved = ["item", "Item", "FireworksItem"].iter().find_map(|k| n.get(k)).map(ItemStack::from_nbt);
+    let item = saved.filter(|i| !i.is_empty()).unwrap_or_else(|| if wind { ItemStack::EMPTY } else { ItemStack::new(default_item(b.kind), 1) });
+    let fuse = if b.kind == entity::FIREWORK_ROCKET { crate::using::rocket_life(&item) } else { 0 };
+    let power = n.f64("acceleration_power").unwrap_or(0.1);
+    let speed = b.vel.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let thrown = matches!(b.kind, entity::ARROW | entity::SPECTRAL_ARROW | entity::TRIDENT)
+        || speed < 1e-7
+        || !(wind || matches!(b.kind, entity::FIREBALL | entity::SMALL_FIREBALL));
+    let p = Projectile {
+        damage: n.f64("damage").unwrap_or(2.0) as f32,
+        crit: n.i64("crit") == Some(1),
+        pickup: match n.i64("pickup") {
+            Some(1) => Pickup::Always,
+            Some(2) => Pickup::Creative,
+            _ => Pickup::Never,
+        },
+        accel: if thrown { [0.0; 3] } else { b.vel.map(|v| v / speed * power) },
+        pierce: n.i64("PierceLevel").unwrap_or(0) as i32,
+        item,
+        fuse,
+        ..Default::default()
+    };
+    aim(b, b.vel, 1.0);
+    dress(b, &p);
+    Some(p)
+}
+/// Shows clients what a projectile looks like.
+fn dress(b: &mut Body, p: &Projectile) {
     b.data = p.owner.unwrap_or(0);
     let i = &p.item;
-    match kind {
+    match b.kind {
         entity::ARROW | entity::SPECTRAL_ARROW => {
             b.meta.set(metadata::ABSTRACT_ARROW_ID_FLAGS, |m| m.u8(p.crit as u8));
             b.meta.set(metadata::ABSTRACT_ARROW_PIERCE_LEVEL, |m| m.u8(p.pierce as u8));
-            if kind == entity::ARROW && i.component(component::POTION_CONTENTS).is_some() {
+            if b.kind == entity::ARROW && i.component(component::POTION_CONTENTS).is_some() {
                 b.meta.set(metadata::ARROW_ID_EFFECT_COLOR, |m| m.varint(effects::potion_contents(i).0 | 0xFF << 24));
             }
         }
@@ -112,8 +154,6 @@ pub fn spawn(s: &mut Server, kind: u16, dim: Dim, pos: Vec3, vel: Vec3, mut p: P
         entity::FIREWORK_ROCKET => {
             b.meta.set(metadata::FIREWORK_ROCKET_ENTITY_DATA_ID_FIREWORKS_ITEM, |m| m.item(i));
             b.meta.set(metadata::FIREWORK_ROCKET_ENTITY_DATA_ATTACHED_TO_TARGET, |m| m.varint(p.attached.map_or(0, |a| a + 1)));
-            p.fuse = crate::using::rocket_life(i);
-            s.sound(dim, pos, sound::ENTITY_FIREWORK_ROCKET_LAUNCH, 8, 3.0, 1.0, None);
         }
         _ if !i.is_empty() => b.meta.set(metadata::THROWABLE_ITEM_PROJECTILE_DATA_ITEM_STACK, |m| m.item(i)),
         _ => {}
@@ -122,7 +162,6 @@ pub fn spawn(s: &mut Server, kind: u16, dim: Dim, pos: Vec3, vel: Vec3, mut p: P
         b.living.fire = 2000;
         b.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 0, true);
     }
-    s.spawn(b, Kind::Projectile(Box::new(p)))
 }
 /// Turns a projectile along its flight, `share` of the way.
 fn aim(b: &mut Body, v: Vec3, share: f32) {

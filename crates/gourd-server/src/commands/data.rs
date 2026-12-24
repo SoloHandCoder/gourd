@@ -258,11 +258,11 @@ pub(super) fn register(c: &mut Commands) {
             .on(&format!("{at} <kind:float> <provider:float_provider({})> [scale:double]", context(at)), |c| {
                 let n = compute(c)?.as_f64().unwrap_or(0.0);
                 let scaled = n * c.float("scale").unwrap_or(1.0);
-                c.tell(tr!("command.compute.result.unnamed.exact", n), scaled.floor() as i32)
+                c.tell(tr!("commands.compute.result.unnamed.exact", n), scaled.floor() as i32)
             })
             .on(&format!("{at} <kind:integer> <provider:int_provider({})>", context(at)), |c| {
                 let n = compute(c)?.as_i64().unwrap_or(0) as i32;
-                c.tell(tr!("command.compute.result.unnamed.exact", n), n)
+                c.tell(tr!("commands.compute.result.unnamed.exact", n), n)
             });
     }
 }
@@ -368,7 +368,9 @@ pub(super) fn resolve(c: &mut Ctx, t: &Json) -> Text {
         Json::Object(o) => {
             let separator = o.get("separator").map_or_else(|| Text::plain(", ").color("gray"), |s| resolve(c, s));
             let joined = |all: Vec<Text>| {
-                all.into_iter().enumerate().fold(Text::plain(""), |out, (i, t)| if i > 0 { out.append(separator.clone()).append(t) } else { out.append(t) })
+                all.into_iter()
+                    .enumerate()
+                    .fold(Text::plain(""), |out, (i, t)| if i > 0 { out.append(separator.clone()).append(t) } else { out.append(t) })
             };
             let text = |k: &str| o.get(k).and_then(Json::as_str);
             let replaced = if let Some(line) = text("selector") {
@@ -377,7 +379,8 @@ pub(super) fn resolve(c: &mut Ctx, t: &Json) -> Text {
                 Some(joined(names.into_iter().map(|id| c.name(id)).collect()))
             } else if let Some(score) = o.get("score") {
                 let name = score["name"].as_str().unwrap_or_default();
-                let found = super::Selector::parse(&mut super::args::Cursor { line: name, at: 0 }, 2, true, false).ok().filter(|_| name.starts_with('@'));
+                let found =
+                    super::Selector::parse(&mut super::args::Cursor { line: name, at: 0 }, 2, true, false).ok().filter(|_| name.starts_with('@'));
                 let name = found.and_then(|s| s.find(c.s, &c.origin()).first().map(|id| c.s.score_name(*id))).unwrap_or(name.to_owned());
                 let name = if name == "*" { c.origin().entity.map_or(name, |e| c.s.score_name(e)) } else { name };
                 let value = score["objective"].as_str().and_then(|o| c.s.scoreboard.get(&name, o));

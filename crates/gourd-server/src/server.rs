@@ -49,13 +49,17 @@ pub struct Server {
     /// What command blocks said while they ran.
     pub(crate) block_output: std::cell::RefCell<Vec<(crate::commands::Source, Text)>>,
     /// Commands of command blocks, already parsed.
-    pub(crate) parsed: crate::commands::Parsed,
+    pub(crate) parsed: crate::commands::ParsedLines,
     pub(crate) stopwatches: std::collections::BTreeMap<String, Instant>,
     pub ticking: crate::tickrate::TickRate,
+    pub clock: crate::tickrate::Clock,
+    /// Where players look when they start at the world's spawn.
+    pub spawn_look: (f32, f32),
     /// Whether the world is saved from time to time.
     pub autosave: bool,
     pub timing: Timing,
     pub plugins: crate::plugins::Plugins,
+    pub sequences: crate::sequences::Sequences,
     pub net: Arc<NetShared>,
     /// Set to stop after the current tick. Shared with signal handlers and tests.
     pub stop: Arc<AtomicBool>,
@@ -78,6 +82,12 @@ impl Timing {
         }
     }
     /// Ticks per second over the last 10 seconds, at most 20.
+    /// How long the last ticks took, fastest first.
+    pub fn sorted(&self) -> Vec<Duration> {
+        let mut all: Vec<Duration> = self.0.iter().map(|t| t.1).collect();
+        all.sort();
+        all
+    }
     pub fn tps(&self) -> f64 {
         let (Some(a), Some(b)) = (self.0.front(), self.0.back()) else { return 20.0 };
         let span = (b.0 - a.0).as_secs_f64();
@@ -141,9 +151,12 @@ impl Server {
             parsed: Default::default(),
             stopwatches: Default::default(),
             ticking: Default::default(),
+            clock: Default::default(),
+            spawn_look: (0.0, 0.0),
             autosave: true,
             timing: Timing::default(),
             plugins: Default::default(),
+            sequences: Default::default(),
             net: net.clone(),
             stop,
             addr,
@@ -212,6 +225,7 @@ impl Server {
                     }
                     Err(e) => self.reply(src, Text::plain(format!("Could not look up {name}: {e:#}")).color("red")),
                 },
+                NetEvent::Answer { src, text } => self.reply(src, text),
                 NetEvent::Remote { line, reply } => {
                     tracing::info!("Remote console ran /{line}");
                     let _ = reply.send(self.run_captured(line.trim().trim_start_matches('/')));
@@ -243,6 +257,7 @@ impl Server {
             crate::combat::tick(self);
             crate::border::tick(self);
         }
+        crate::viewer::tick(self);
         crate::survival::tick(self);
         crate::containers::tick(self);
         crate::plugins::tick(self);
@@ -318,6 +333,10 @@ impl Server {
             .i64(rand::random());
         self.broadcast_near(dim, pos, 16.0 * volume.max(1.0) as f64, p, except);
     }
+    /// Shows clients the data of a block entity again.
+    pub fn block_entity_changed(&mut self, dim: Dim, pos: BlockPos) {
+        self.world_mut(dim).changed.insert(pos);
+    }
     /// World event such as block break particles (2001 with the block state id).
     pub fn level_event(&self, dim: Dim, pos: BlockPos, event: i32, data: i32, except: Option<EntityId>) {
         let p = Packet::new(gourd_data::packet::play_s2c::LEVEL_EVENT).i32(event).pos(pos).i32(data).bool(false);
@@ -325,7 +344,9 @@ impl Server {
     }
 
     fn tick_time(&mut self) {
-        self.day_time += self.rules.advance_time as u64;
+        if self.rules.advance_time {
+            self.day_time += self.clock.advance();
+        }
         if self.tick % 20 == 0 {
             self.broadcast(self.time_packet());
         }
@@ -338,10 +359,14 @@ impl Server {
             .varint(1)
             .varint(clock as i32)
             .varlong(self.day_time as i64)
-            .f32(0.0)
-            .f32(self.rules.advance_time as i32 as f32) // speed
+            .f32(self.clock.part)
+            .f32(if self.rules.advance_time && !self.clock.paused { self.clock.rate } else { 0.0 })
     }
     pub fn spawn_packet(&self) -> Packet {
-        Packet::new(gourd_data::packet::play_s2c::SET_DEFAULT_SPAWN_POSITION).string("minecraft:overworld").pos(self.spawn).f32(0.0).f32(0.0)
+        Packet::new(gourd_data::packet::play_s2c::SET_DEFAULT_SPAWN_POSITION)
+            .string("minecraft:overworld")
+            .pos(self.spawn)
+            .f32(self.spawn_look.0)
+            .f32(self.spawn_look.1)
     }
 }

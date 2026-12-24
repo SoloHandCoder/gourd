@@ -74,3 +74,29 @@ impl Server {
         }
     }
 }
+
+/// The clock behind day and night, see `Server::day_time`.
+pub struct Clock {
+    pub paused: bool,
+    /// Ticks per tick.
+    pub rate: f32,
+    /// What is left of a tick at rates that aren't whole.
+    pub part: f32,
+}
+impl Default for Clock {
+    fn default() -> Self {
+        Self { paused: false, rate: 1.0, part: 0.0 }
+    }
+}
+impl Clock {
+    /// By how many ticks the time moves now.
+    pub fn advance(&mut self) -> u64 {
+        if self.paused {
+            return 0;
+        }
+        self.part += self.rate;
+        let whole = self.part.floor();
+        self.part -= whole;
+        whole as u64
+    }
+}

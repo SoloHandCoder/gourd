@@ -359,7 +359,8 @@ fn unzip(zip: &[u8]) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
 
 /// Enabled packs in the order they are read. New ones in the folder are enabled at the end.
 fn enabled(s: &Server) -> Vec<String> {
-    let list = |k: &str| s.level.get("DataPacks").and_then(|d| d.get(k)).map_or(vec![], |l| l.as_list().iter().filter_map(Nbt::as_str).collect::<Vec<_>>());
+    let list =
+        |k: &str| s.level.get("DataPacks").and_then(|d| d.get(k)).map_or(vec![], |l| l.as_list().iter().filter_map(Nbt::as_str).collect::<Vec<_>>());
     let there = available(&s.config);
     let mut out: Vec<String> = vec![VANILLA.into()];
     out.extend(list("Enabled").into_iter().filter(|p| there.iter().any(|t| t == p)).map(str::to_owned));
@@ -388,7 +389,9 @@ pub fn reload(s: &mut Server) {
 /// Who runs functions that nobody called.
 fn nobody(s: &Server) -> Stack {
     let at = Origin { entity: None, ..Stack::of(s, Source::Console).at };
-    Stack { silent: true, ..Stack::new(Source::Console, at, LEVEL) }
+    let mut stack = Stack::new(Source::Console, at, LEVEL);
+    stack.silent = true;
+    stack
 }
 /// Runs the functions of the load and tick tags and those that are due.
 pub fn tick(s: &mut Server) {
@@ -440,9 +443,9 @@ pub(super) fn register(c: &mut Commands) {
             Ok(0)
         })
         .then("run", Step::Return, Target::Root);
-    c.add("schedule", 2, "Runs a function later")
-        .on("function <function:function> <time:time> [mode:append|replace]", schedule)
-        .on("clear <id:function@schedules>", |c| {
+    c.add("schedule", 2, "Runs a function later").on("function <function:function> <time:time> [mode:append|replace]", schedule).on(
+        "clear <id:function@schedules>",
+        |c| {
             let id = c.str("id");
             let before = c.s.functions.events.len();
             c.s.functions.events.retain(|e| e.id != id);
@@ -450,7 +453,8 @@ pub(super) fn register(c: &mut Commands) {
                 0 => Err(tr!("commands.schedule.cleared.failure", full(id))),
                 n => c.done(tr!("commands.schedule.cleared.success", n, full(id)), n),
             }
-        });
+        },
+    );
     c.add("reload", 2, "Reads the data packs again").on("", |c| {
         c.done(tr!("commands.reload.success"), 0)?;
         reload(c.s);
@@ -576,7 +580,9 @@ fn schedule(c: &mut Ctx) -> Outcome {
         },
     };
     let time = c.s.game_time as i64 + ticks as i64;
-    if c.word("mode") != Some("append") {
+    let append = c.word("mode") == Some("append");
+    let l = &mut c.s.functions;
+    if !append {
         l.events.retain(|e| e.id != id);
     }
     l.schedule(Event { time, id: id.into() });

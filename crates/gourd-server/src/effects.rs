@@ -78,21 +78,23 @@ fn immune(b: &Body, effect: u16) -> bool {
 }
 
 /// Gives an effect; weaker or shorter ones than the active one are ignored. Instant effects act at once.
-pub fn add(s: &mut Server, target: EntityId, e: Effect) {
+/// False if nothing changed.
+pub fn add(s: &mut Server, target: EntityId, e: Effect) -> bool {
     if instant(e.id) {
-        return apply_instant(s, target, e, 1.0, Cause::new(damage_type::MAGIC));
+        apply_instant(s, target, e, 1.0, Cause::new(damage_type::MAGIC));
+        return true;
     }
     if !is_living(s, target) || e.ticks == 0 {
-        return;
+        return false;
     }
-    let Some(b) = s.body_mut(target) else { return };
+    let Some(b) = s.body_mut(target) else { return false };
     if immune(b, e.id) {
-        return;
+        return false;
     }
     let longer = |a: i32, b: i32| a == -1 || b != -1 && a > b;
     match b.living.effects.iter_mut().find(|o| o.id == e.id) {
         Some(old) if e.level > old.level || e.level == old.level && longer(e.ticks, old.ticks) => *old = e,
-        Some(_) => return,
+        Some(_) => return false,
         None => b.living.effects.push(e),
     }
     if e.id == effect::ABSORPTION {
@@ -102,13 +104,14 @@ pub fn add(s: &mut Server, target: EntityId, e: Effect) {
     if let Some(p) = s.players.get(&target) {
         p.send(e.packet(target));
     }
+    true
 }
 /// Ends one effect, or all of them.
-pub fn clear(s: &mut Server, target: EntityId, effect: Option<u16>) {
-    let Some(b) = s.body_mut(target) else { return };
+pub fn clear(s: &mut Server, target: EntityId, effect: Option<u16>) -> bool {
+    let Some(b) = s.body_mut(target) else { return false };
     let gone: Vec<Effect> = b.living.effects.extract_if(.., |e| effect.is_none_or(|x| x == e.id)).collect();
     if gone.is_empty() {
-        return;
+        return false;
     }
     if gone.iter().any(|e| e.id == effect::ABSORPTION) {
         b.living.absorption = 0.0;
@@ -120,6 +123,7 @@ pub fn clear(s: &mut Server, target: EntityId, effect: Option<u16>) {
     if gone.iter().any(|e| e.id == effect::HEALTH_BOOST) {
         heal(s, target, 0.0); // clamps to the new maximum
     }
+    true
 }
 /// Tells a player about all its effects again, after the client rebuilt its world.
 pub fn send_all(s: &Server, id: EntityId) {
@@ -170,7 +174,7 @@ pub fn tick(s: &mut Server, id: EntityId) {
                 hurt(s, id, 1.0, Cause::new(damage_type::WITHER));
             }
             effect::HUNGER => crate::survival::exhaust(s, id, 0.005 * (level + 1) as f32),
-            effect::ABSORPTION if s.body(id).is_some_and(|b| b.living.absorption <= 0.0) => clear(s, id, Some(kind)),
+            effect::ABSORPTION if s.body(id).is_some_and(|b| b.living.absorption <= 0.0) => drop(clear(s, id, Some(kind))),
             _ => {}
         }
     }
@@ -288,7 +292,7 @@ pub fn apply_list(s: &mut Server, id: EntityId, list: &Value) {
                     clear(s, id, Some(kind));
                 }
             }
-            "clear_all_effects" => clear(s, id, None),
+            "clear_all_effects" => drop(clear(s, id, None)),
             "teleport_randomly" => teleport_randomly(s, id, e["diameter"].as_f64().unwrap_or(16.0)),
             _ => {}
         }

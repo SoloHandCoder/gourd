@@ -69,11 +69,13 @@ impl Server {
                 self.player_command(id, r.varint()?, r.varint()?);
             }
             c2s::PUNCH => {
+                p.viewer.active();
                 p.vitals.swing = 0;
                 self.send_watchers(id, Packet::new(s2c::SWING_ANIMATION).varint(id).varint(0).varint(1).varint(6), false);
                 self.fire(&mut Event::Swing { player: id });
             }
             c2s::CHAT => {
+                p.viewer.active();
                 let m = r.string(256)?.to_owned();
                 self.chat(id, m);
             }

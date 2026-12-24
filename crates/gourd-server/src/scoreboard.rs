@@ -6,7 +6,7 @@ use crate::entity::EntityId;
 use crate::server::Server;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_protocol::{Nbt, Packet, Text, compound};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Display slots in wire order; the last 16 are only seen by teams of that colour.
 pub const SLOTS: [&str; 19] = [
@@ -147,7 +147,19 @@ pub struct Scoreboard {
     teams: BTreeMap<String, Team>,
     team_of: BTreeMap<String, String>,
     queue: Vec<Packet>,
+    /// Lists of lines that single players see instead of the objective in the sidebar.
+    sidebars: HashMap<EntityId, Sidebar>,
+    sidebar_changed: bool,
 }
+#[derive(Clone, Debug, PartialEq)]
+struct Sidebar {
+    title: Text,
+    lines: Vec<Text>,
+}
+const SIDEBAR: usize = 1;
+/// Objective behind the sidebars of single players.
+const OWN_SIDEBAR: &str = "gourd_sidebar";
+const MAX_LINES: usize = 15;
 
 /// Method numbers shared by objective and team packets.
 const ADD: u8 = 0;
@@ -204,6 +216,7 @@ impl Scoreboard {
             let all = self.introduce(o);
             self.queue.extend(all);
         }
+        self.sidebar_changed |= slot == SIDEBAR;
         self.queue.push(Packet::new(s2c::SET_DISPLAY_OBJECTIVE).varint(slot as i32).string(objective.as_deref().unwrap_or("")));
         if let Some(old) = old.filter(|o| !self.visible(o)) {
             self.queue.push(Packet::new(s2c::SET_OBJECTIVE).string(&old).u8(REMOVE));
@@ -508,6 +521,50 @@ pub fn tick(s: &mut Server) {
 pub fn flush(s: &mut Server) {
     for p in std::mem::take(&mut s.scoreboard.queue) {
         s.broadcast(p);
+    }
+    if std::mem::take(&mut s.scoreboard.sidebar_changed) {
+        for p in s.scoreboard.sidebars.keys().filter_map(|id| s.players.get(id)) {
+            p.send(Packet::new(s2c::SET_DISPLAY_OBJECTIVE).varint(SIDEBAR as i32).string(OWN_SIDEBAR));
+        }
+    }
+}
+
+/// Shows a player lines of text in the sidebar, in place of the objective everybody sees there. Sends only what changed,
+/// so that nothing flickers.
+pub fn set_sidebar(s: &mut Server, player: EntityId, title: Text, mut lines: Vec<Text>) {
+    lines.truncate(MAX_LINES);
+    let Some(p) = s.players.get(&player) else { return };
+    // plain numbers, which are hidden
+    let objective = |method: u8| Packet::new(s2c::SET_OBJECTIVE).string(OWN_SIDEBAR).u8(method).text(&title).varint(0).bool(true).varint(0);
+    let old = s.scoreboard.sidebars.remove(&player);
+    match &old {
+        None => {
+            p.send(objective(ADD));
+            p.send(Packet::new(s2c::SET_DISPLAY_OBJECTIVE).varint(SIDEBAR as i32).string(OWN_SIDEBAR));
+        }
+        Some(o) if o.title != title => p.send(objective(CHANGE)),
+        _ => {}
+    }
+    let old = old.map_or(vec![], |o| o.lines);
+    // line i has the fixed score 100 - i, so lines keep their order when others come and go
+    for (i, l) in lines.iter().enumerate().filter(|(i, l)| old.get(*i) != Some(l)) {
+        let k = Packet::new(s2c::SET_SCORE).string(&format!("line{i}")).string(OWN_SIDEBAR).varint(100 - i as i32);
+        p.send(k.bool(true).text(l).bool(false));
+    }
+    for i in lines.len()..old.len() {
+        p.send(Packet::new(s2c::RESET_SCORE).string(&format!("line{i}")).bool(true).string(OWN_SIDEBAR));
+    }
+    s.scoreboard.sidebars.insert(player, Sidebar { title, lines });
+}
+/// Goes back to what everybody sees.
+pub fn clear_sidebar(s: &mut Server, player: EntityId) {
+    if s.scoreboard.sidebars.remove(&player).is_some()
+        && let Some(p) = s.players.get(&player)
+    {
+        p.send(Packet::new(s2c::SET_OBJECTIVE).string(OWN_SIDEBAR).u8(REMOVE));
+        if let Some(shown) = s.scoreboard.shown(SIDEBAR) {
+            p.send(Packet::new(s2c::SET_DISPLAY_OBJECTIVE).varint(SIDEBAR as i32).string(shown));
+        }
     }
 }
 

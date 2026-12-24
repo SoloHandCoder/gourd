@@ -98,7 +98,8 @@ pub fn describe(e: &Entity) -> Nbt {
 fn show(b: &mut Body) {
     b.marks = mark::ALL.iter().filter(|(key, _)| flag(&b.nbt, key)).fold(0, |m, (_, bit)| m | bit);
     let on = |bit| b.marks & bit != 0;
-    let (glowing, silent, floats, still, named) = (on(mark::GLOWING), on(mark::SILENT), on(mark::NO_GRAVITY), on(mark::NO_AI), on(mark::NAME_VISIBLE));
+    let (glowing, silent, floats, still, named) =
+        (on(mark::GLOWING), on(mark::SILENT), on(mark::NO_GRAVITY), on(mark::NO_AI), on(mark::NAME_VISIBLE));
     let glowing = glowing || crate::effects::has(b, gourd_data::effect::GLOWING);
     b.meta.set_bit(md::ENTITY_DATA_SHARED_FLAGS_ID, 6, glowing);
     for (field, on) in [(md::ENTITY_DATA_SILENT, silent), (md::ENTITY_DATA_NO_GRAVITY, floats), (md::ENTITY_DATA_CUSTOM_NAME_VISIBLE, named)] {
@@ -138,7 +139,16 @@ fn show_display(b: &mut Body) {
             let item = n.get("item").map_or(ItemStack::EMPTY, ItemStack::from_nbt);
             k.set(md::ITEM_DISPLAY_DATA_ITEM_STACK_ID, |p| p.item(&item));
             const SHOWN: [&str; 10] = [
-                "none", "thirdperson_lefthand", "thirdperson_righthand", "firstperson_lefthand", "firstperson_righthand", "head", "gui", "ground", "fixed", "on_shelf",
+                "none",
+                "thirdperson_lefthand",
+                "thirdperson_righthand",
+                "firstperson_lefthand",
+                "firstperson_righthand",
+                "head",
+                "gui",
+                "ground",
+                "fixed",
+                "on_shelf",
             ];
             let how = SHOWN.iter().position(|s| Some(*s) == n.str("item_display")).unwrap_or(0);
             k.set(md::ITEM_DISPLAY_DATA_ITEM_DISPLAY_ID, |p| p.u8(how as u8));
@@ -496,6 +506,33 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
         super::mount(s, p, id);
     }
     Some(id)
+}
+
+/// Entities of `/summon` that are more than data to us but aren't loaded with chunks: lit TNT, falling blocks, projectiles.
+pub fn bring_to_life(e: &mut Entity) {
+    let b = &mut e.body;
+    e.kind = match b.kind {
+        e::TNT => {
+            let fuse = b.nbt.i64("fuse").unwrap_or(80) as i32;
+            let state = b.nbt.get("block_state").and_then(crate::commands::args::state).unwrap_or(gourd_data::state::TNT);
+            b.meta.set(md::PRIMED_TNT_DATA_FUSE_ID, |m| m.varint(fuse));
+            b.meta.set(md::PRIMED_TNT_DATA_BLOCK_STATE_ID, |m| m.varint(state as i32));
+            Kind::Tnt { fuse, owner: None }
+        }
+        e::FALLING_BLOCK => {
+            let state = b.nbt.get("BlockState").and_then(crate::commands::args::state).unwrap_or(gourd_data::state::SAND);
+            let p = b.block_pos();
+            b.data = state as i32;
+            b.meta.set(md::FALLING_BLOCK_ENTITY_DATA_START_POS, |m| m.pos(p));
+            let hurts = if flag(&b.nbt, "HurtEntities") { b.nbt.f64("FallHurtAmount").unwrap_or(0.0) as f32 } else { 0.0 };
+            let most = b.nbt.f64("FallHurtMax").unwrap_or(40.0) as f32;
+            Kind::Falling(crate::blocks::falling::FallingBlock { state, age: b.nbt.i64("Time").unwrap_or(0).max(0) as u32, damage: (hurts, most) })
+        }
+        _ => match crate::projectile::from_nbt(b) {
+            Some(p) => Kind::Projectile(Box::new(p)),
+            None => Kind::Other,
+        },
+    };
 }
 
 /// The entity at the bottom of a stack of riders, if it is something that gets saved with a chunk.

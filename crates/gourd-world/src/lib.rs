@@ -53,6 +53,11 @@ pub trait Generator: Send + Sync {
         let _ = (dim, what, from, radius);
         None
     }
+    /// The nearest of some biomes within `radius` blocks. May take a while too.
+    fn find_biome(&self, dim: Dim, wanted: &[u16], from: BlockPos, radius: i32) -> Option<(u16, BlockPos)> {
+        let _ = (dim, wanted, from, radius);
+        None
+    }
 }
 
 /// Loads and saves chunks. Called from worker threads.

@@ -39,6 +39,8 @@ pub fn parse_seed(text: &str) -> Option<i64> {
     Some(t.parse().unwrap_or_else(|_| rng::java_hash(t) as i64))
 }
 
+pub use rng::Rng;
+
 /// The default world type.
 pub struct NormalGenerator {
     dims: [World; 3],
@@ -123,6 +125,9 @@ impl NormalGenerator {
 }
 
 impl Generator for NormalGenerator {
+    fn find_biome(&self, dim: Dim, wanted: &[u16], from: BlockPos, radius: i32) -> Option<(u16, BlockPos)> {
+        self.dims[dim as usize].terrain.find_biome(wanted, from, radius)
+    }
     fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk {
         self.dims[dim as usize].chunk(pos)
     }

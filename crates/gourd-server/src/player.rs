@@ -65,6 +65,8 @@ pub struct Player {
     pub trade: Option<crate::mobs::trade::Session>,
     /// Health, hunger, experience, effects: see `survival.rs`.
     pub vitals: crate::survival::Vitals,
+    /// Things shown to this player only, see `viewer.rs`.
+    pub viewer: crate::viewer::Viewer,
     /// On the death screen.
     pub dead: bool,
     /// Block being mined: position, start tick.
@@ -170,6 +172,7 @@ impl Server {
             enchant_seed: rand::random(),
             trade: None,
             vitals: Default::default(),
+            viewer: Default::default(),
             dead: false,
             digging: None,
             ping: 0,
@@ -274,6 +277,7 @@ impl Server {
         self.save_player(id);
         let Some(p) = self.players.remove(&id) else { return };
         self.conns.remove(&p.conn.id);
+        crate::scoreboard::clear_sidebar(self, id);
         self.update_status();
         for w in p.body.seen_by.iter().filter_map(|w| self.players.get(w)) {
             w.send(Packet::new(s2c::REMOVE_ENTITIES).varint(1).varint(id));

@@ -11,7 +11,6 @@ macro_rules! tr {
 
 mod admin;
 pub mod args;
-mod block;
 mod data;
 mod engine;
 mod execute;
@@ -26,8 +25,10 @@ pub mod select;
 mod tree;
 mod world;
 
-pub use data::{block_nbt, entity_nbt, set_entity_nbt};
+pub use data::{Storages, block_nbt, entity_nbt, set_entity_nbt};
 pub use engine::Stack;
+pub use items::{entity_slot, set_entity_slot};
+pub use misc::sprint_report;
 pub use tree::{ArgKind, Command, Commands, DynamicHandler, send_tree, suggest};
 
 use crate::entity::{EntityId, Vec3};
@@ -39,6 +40,7 @@ use gourd_protocol::{ItemStack, Nbt, Text};
 use gourd_world::{BlockPos, Dim};
 use select::{Coord, Origin, Range, Selector};
 use serde_json::Value as Json;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Where a command came from and where answers go.
@@ -103,9 +105,9 @@ impl<'a> Ctx<'a> {
     fn text(&self, name: &str) -> Option<&'a Text> {
         if let Some(Value::Text(t)) = self.value(name) { Some(t) } else { None }
     }
-    /// A text argument with selectors in it replaced by the names of whom they find.
-    fn shown_text(&self, name: &str) -> Text {
-        self.text(name).cloned().unwrap_or_else(|| Text::plain(""))
+    /// A text argument with everything it refers to filled in: names, scores, data.
+    fn shown_text(&mut self, name: &str) -> Text {
+        self.text(name).map_or_else(|| Text::plain(""), |t| data::resolve(self, &t.0))
     }
     fn nbt(&self, name: &str) -> Option<&'a Nbt> {
         if let Some(Value::Nbt(n)) = self.value(name) { Some(n) } else { None }
@@ -306,7 +308,7 @@ fn server_list(s: &Server, list: &str) -> Vec<String> {
         "whitelist" => a.whitelist.iter().map(|u| u.name.clone()).collect(),
         "commands" => s.commands.list(4).map(|c| c.0.to_owned()).collect(),
         "sounds" => gourd_data::registry("sound_event").iter().map(|n| format!("minecraft:{n}")).collect(),
-        "mobs" => world::summonable().map(|e| format!("minecraft:{}", e.name)).collect(),
+        "mobs" | "summonable" => world::summonable().map(|e| format!("minecraft:{}", e.name)).collect(),
         "bossbars" => s.bossbars.custom().keys().map(|k| k.to_string()).collect(),
         "holders" => s.scoreboard.owners().into_iter().filter(|n| !n.starts_with('#')).map(str::to_owned).collect(),
         "triggers" => s.scoreboard.objectives().iter().filter(|o| o.1.criteria == "trigger").map(|o| o.0.clone()).collect(),
@@ -315,7 +317,23 @@ fn server_list(s: &Server, list: &str) -> Vec<String> {
             let all = s.players.values().map(|p| &p.body).chain(s.worlds.iter().flat_map(|w| w.entities.values()).map(|e| &e.body));
             all.flat_map(tags).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
         }
-        "structures" => s.generator.structures(),
+        "structures" | "template_pools" | "features" => {
+            let names = &gourd_data::NAMES[list.trim_end_matches('s')];
+            names.as_array().into_iter().flatten().filter_map(Json::as_str).map(functions::full).collect()
+        }
+        "modifiers" => {
+            let all = s.players.values().map(|p| &p.body).chain(s.worlds.iter().flat_map(|w| w.entities.values()).map(|e| &e.body));
+            all.flat_map(|b| &b.living.modifiers).map(|m| functions::full(&m.id)).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+        }
+        "packs_on" => functions::pack_names(s, true),
+        "packs_off" => functions::pack_names(s, false),
+        "storages" => s.storages.names(),
+        "sequences" => s.sequences.names().cloned().collect(),
+        "stopwatches" => s.stopwatches.keys().cloned().collect(),
+        "time_markers" => world::TIMES.iter().map(|t| functions::full(t.0)).collect(),
+        "tick_rates" => vec!["20".into()],
+        "tick_steps" => vec!["1t".into(), "1s".into()],
+        "tick_sprints" => ["60s", "1d", "3d"].map(Into::into).to_vec(),
         _ => s.functions.names(list),
     }
 }
@@ -415,7 +433,6 @@ pub fn register(s: &mut Server) {
     let c = &mut s.commands;
     for r in [
         admin::register,
-        block::register,
         data::register,
         execute::register,
         functions::register,
@@ -444,6 +461,33 @@ pub fn run(s: &mut Server, src: Source, line: &str) {
         }
         Err(e) => explain(s, &at, line, e),
     }
+}
+/// What command blocks run, parsed: line -> version of the commands it was parsed with, and command or error.
+#[derive(Default)]
+pub struct ParsedLines(HashMap<String, (u64, ParsedLine)>);
+type ParsedLine = Result<Arc<tree::Parsed>, args::ParseError>;
+
+/// Runs the line of a command block and returns how many times it worked.
+pub(crate) fn run_block(s: &mut Server, src: Source, line: &str) -> i32 {
+    let mut at = Stack::of(s, src);
+    let version = s.commands.version;
+    let known = s.parsed.0.get(line).filter(|p| p.0 == version).map(|p| p.1.clone());
+    let parsed = known.unwrap_or_else(|| {
+        let parsed = s.commands.parse(line, at.level).map(Arc::new);
+        if s.parsed.0.len() >= 4096 {
+            s.parsed.0.clear();
+        }
+        s.parsed.0.insert(line.to_owned(), (version, parsed.clone()));
+        parsed
+    });
+    let successes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = successes.clone();
+    at = at.on_result(move |_, ok, _| counter.set(counter.get() + ok as i32));
+    match parsed {
+        Ok(command) => engine::execute(s, command, at),
+        Err(e) => explain(s, &at, line, e),
+    }
+    successes.get()
 }
 /// Shows what is wrong with a line and where.
 fn explain(s: &Server, at: &Stack, line: &str, e: args::ParseError) {

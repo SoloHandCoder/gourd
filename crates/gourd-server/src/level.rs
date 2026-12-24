@@ -142,6 +142,16 @@ impl Server {
         let read = |r: Result<Option<Nbt>>| r.inspect_err(|e| tracing::error!("could not read saved data: {e:#}")).ok().flatten();
         self.scoreboard = crate::scoreboard::Scoreboard::load(read(read_data(&*storage, "scoreboard")));
         self.bossbars = crate::bossbar::BossBars::load(read(read_data(&*storage, "custom_boss_events")));
+        self.sequences = crate::sequences::Sequences::load(read(read_data(&*storage, "random_sequences")));
+        if let Some(own) = read(read_data(&*storage, "world_clocks")).as_ref().and_then(|c| c.get("minecraft:overworld")) {
+            let c = &mut self.clock;
+            c.paused = own.i64("paused") == Some(1);
+            c.rate = own.f64("rate").unwrap_or(1.0) as f32;
+            c.part = own.f64("partial_tick").unwrap_or(0.0) as f32;
+        }
+        if let Some(spawn) = self.level.get("spawn") {
+            self.spawn_look = (spawn.f64("yaw").unwrap_or(0.0) as f32, spawn.f64("pitch").unwrap_or(0.0) as f32);
+        }
         self.functions.load_events(read(read_data(&*storage, "scheduled_events")));
         for w in &mut self.worlds {
             w.forced = crate::chunks::read_forced(read(read_dim_data(&*storage, w.dim, "chunk_tickets")));
@@ -153,6 +163,7 @@ impl Server {
         write_data(storage, "scoreboard", self.scoreboard.save())?;
         write_data(storage, "custom_boss_events", self.bossbars.save())?;
         write_data(storage, "scheduled_events", self.functions.save_events())?;
+        write_data(storage, "random_sequences", self.sequences.save())?;
         self.storages.save()?;
         for w in &self.worlds {
             write_dim_data(storage, w.dim, "world_border", w.border.save())?;
@@ -182,6 +193,8 @@ impl Server {
         l.set("GameType", game_mode);
         let mut spawn = l.get("spawn").cloned().unwrap_or(compound! { "dimension" => "minecraft:overworld", "yaw" => 0f32, "pitch" => 0f32 });
         spawn.set("pos", vec![x, y, z]);
+        spawn.set("yaw", self.spawn_look.0);
+        spawn.set("pitch", self.spawn_look.1);
         l.set("spawn", spawn);
         let mut d = l.get("difficulty_settings").cloned().unwrap_or(compound! { "hardcore" => false, "locked" => false });
         d.set("difficulty", difficulty);
@@ -192,6 +205,9 @@ impl Server {
             let mut c = read_data(&*self.storage, "world_clocks")?.unwrap_or(Nbt::Compound(vec![]));
             let mut own = c.get("minecraft:overworld").cloned().unwrap_or(Nbt::Compound(vec![]));
             own.set("total_ticks", self.day_time as i64);
+            own.set("paused", self.clock.paused);
+            own.set("rate", self.clock.rate);
+            own.set("partial_tick", self.clock.part);
             c.set("minecraft:overworld", own);
             write_data(&*self.storage, "world_clocks", c)?;
             write_data(&*self.storage, "weather", self.weather.to_nbt())

@@ -1,45 +1,34 @@
 //! Things plugins put on screens and into the world that have to go away with the plugin: boss bars, sidebars, tab names,
 //! menus, holograms. Also lightning and fireworks.
 use super::{PluginId, text};
+use crate::bossbar::{Bar, COLORS};
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos, distance};
 use crate::player::Player;
+use crate::scoreboard;
 use crate::server::Server;
 use crate::survival::Cause;
 use gourd_data::{component, entity, flag, info, metadata, packet::play_s2c as s2c, state};
 use gourd_plugin_types::{BarChange, EntityChange, EntityRef, UiChange};
 use gourd_protocol::{ItemStack, Packet, Text};
 use gourd_world::Dim;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use uuid::Uuid;
 
-/// Scoreboard objective behind sidebars.
-const SIDEBAR: &str = "gourd_sidebar";
-const MAX_LINES: usize = 15;
+/// Segments of the styles of boss bars.
+const SEGMENTS: [u8; 5] = [0, 6, 10, 12, 20];
 
 #[derive(Default)]
 pub struct Ui {
-    bars: HashMap<(PluginId, u32), Bar>,
-    sidebars: HashMap<EntityId, Sidebar>,
+    /// Ids in `Server::bossbars`.
+    bars: HashMap<(PluginId, u32), Uuid>,
+    /// Whose sidebar somebody sees, see `scoreboard.rs`.
+    sidebars: HashMap<EntityId, PluginId>,
     tab_names: HashMap<EntityId, (PluginId, Text)>,
     headers: HashMap<EntityId, PluginId>,
     menus: HashMap<EntityId, u64>,
     holograms: HashMap<EntityId, Hologram>,
     /// Entities that vanish by themselves: tick, dimension, id.
     fading: Vec<(u64, Dim, EntityId)>,
-}
-struct Bar {
-    uuid: Uuid,
-    title: Text,
-    progress: f32,
-    color: i32,
-    overlay: i32,
-    everyone: bool,
-    seen: HashSet<EntityId>,
-}
-struct Sidebar {
-    plugin: PluginId,
-    title: String,
-    lines: Vec<String>,
 }
 /// Kept here because the entity itself is lost when its chunk unloads.
 struct Hologram {
@@ -52,90 +41,46 @@ struct Hologram {
 
 // ---- boss bars ----
 
-const COLORS: [&str; 7] = ["pink", "blue", "red", "green", "yellow", "purple", "white"];
-const SEGMENTS: [u8; 5] = [0, 6, 10, 12, 20];
-
-impl Bar {
-    fn packet(&self, operation: i32) -> Packet {
-        Packet::new(s2c::BOSS_EVENT).uuid(self.uuid).varint(operation)
-    }
-    fn add(&self) -> Packet {
-        self.packet(0).text(&self.title).f32(self.progress).varint(self.color).varint(self.overlay).u8(0)
-    }
-    fn send(&self, s: &HashMap<EntityId, Player>, p: Packet) {
-        let b = p.build();
-        self.seen.iter().filter_map(|i| s.get(i)).for_each(|p| p.conn.send_bytes(b.clone()));
-    }
-}
-
 pub fn change_bar(s: &mut Server, plugin: PluginId, id: u32, c: BarChange) -> Result<(), String> {
     if let BarChange::Create { title } = c {
-        let title = text::parse(&title);
-        let bar = Bar { uuid: Uuid::new_v4(), title, progress: 1.0, color: 6, overlay: 0, everyone: false, seen: HashSet::new() };
-        s.plugins.ui.bars.insert((plugin, id), bar);
+        let bar = s.bossbars.add(Bar::new(text::parse(&title)));
+        if let Some(old) = s.plugins.ui.bars.insert((plugin, id), bar) {
+            s.bossbars.remove(old);
+        }
         return Ok(());
     }
-    let id_of = |r: EntityRef| super::api::player_id(s, r);
-    let player = match &c {
-        BarChange::Show(p) | BarChange::Hide(p) => id_of(*p),
+    let account = |r: EntityRef| super::api::player_id(s, r).map(|id| s.players[&id].profile.uuid);
+    let account = match &c {
+        BarChange::Show(p) | BarChange::Hide(p) => account(*p),
         _ => None,
     };
     // a removed bar ignores everything
-    let Some(bar) = s.plugins.ui.bars.get_mut(&(plugin, id)) else { return Ok(()) };
-    let players = &s.players;
+    let Some(&uuid) = s.plugins.ui.bars.get(&(plugin, id)) else { return Ok(()) };
+    let Some(bar) = s.bossbars.get_mut(uuid) else { return Ok(()) };
     match c {
         BarChange::Create { .. } => {}
-        BarChange::Title(t) => {
-            let t = text::parse(&t);
-            if t != bar.title {
-                bar.title = t;
-                bar.send(players, bar.packet(3).text(&bar.title));
-            }
-        }
-        BarChange::Progress(p) => {
-            let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
-            if p != bar.progress {
-                bar.progress = p;
-                bar.send(players, bar.packet(2).f32(p));
-            }
-        }
+        BarChange::Title(t) => bar.look.name = text::parse(&t),
+        BarChange::Progress(p) => bar.look.progress = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 },
         BarChange::Color(c) => {
             let i = COLORS.iter().position(|n| *n == c).ok_or_else(|| super::names::unknown("boss bar colour", &c, COLORS.into_iter()))?;
-            bar.color = i as i32;
-            bar.send(players, bar.packet(4).varint(bar.color).varint(bar.overlay));
+            bar.look.color = i as u8;
         }
         BarChange::Segments(n) => {
             let i = SEGMENTS.iter().position(|s| *s == n).ok_or(format!("a boss bar can have 0, 6, 10, 12 or 20 segments, not {n}"))?;
-            bar.overlay = i as i32;
-            bar.send(players, bar.packet(4).varint(bar.color).varint(bar.overlay));
+            bar.look.style = i as u8;
         }
-        BarChange::Show(_) => {
-            if let Some(p) = player
-                && bar.seen.insert(p)
-            {
-                players[&p].send(bar.add());
-            }
-        }
-        BarChange::Hide(_) => {
-            if let Some(p) = player
-                && bar.seen.remove(&p)
-            {
-                players[&p].send(bar.packet(1));
-            }
-        }
+        BarChange::Show(_) => account.into_iter().for_each(|a| bar.show_to(a)),
+        BarChange::Hide(_) => account.into_iter().for_each(|a| bar.hide_from(a)),
         BarChange::ShowAll => {
             bar.everyone = true;
-            let new: Vec<EntityId> = players.keys().filter(|p| !bar.seen.contains(p)).copied().collect();
-            new.iter().for_each(|p| players[p].send(bar.add()));
-            bar.seen.extend(new);
+            bar.hidden.clear();
         }
         BarChange::HideAll => {
             bar.everyone = false;
-            bar.send(players, bar.packet(1));
-            bar.seen.clear();
+            bar.players.clear();
         }
         BarChange::Remove => {
-            bar.send(players, bar.packet(1));
+            s.bossbars.remove(uuid);
             s.plugins.ui.bars.remove(&(plugin, id));
         }
     }
@@ -156,16 +101,13 @@ pub fn change(s: &mut Server, plugin: PluginId, id: EntityId, c: UiChange) {
             p.send(Packet::new(s2c::SET_TITLE_TEXT).text(&text::parse(&title)));
         }
         UiChange::ClearTitle => p.send(Packet::new(s2c::CLEAR_TITLES).bool(true)),
-        UiChange::Sidebar { title, mut lines } => {
-            lines.truncate(MAX_LINES);
-            let new = Sidebar { plugin, title, lines };
-            update_sidebar(p, s.plugins.ui.sidebars.get(&id), &new);
-            s.plugins.ui.sidebars.insert(id, new);
+        UiChange::Sidebar { title, lines } => {
+            scoreboard::set_sidebar(s, id, text::parse(&title), lines.iter().map(|l| text::parse(l)).collect());
+            s.plugins.ui.sidebars.insert(id, plugin);
         }
         UiChange::ClearSidebar => {
-            if s.plugins.ui.sidebars.remove(&id).is_some() {
-                p.send(Packet::new(s2c::SET_OBJECTIVE).string(SIDEBAR).u8(1));
-            }
+            s.plugins.ui.sidebars.remove(&id);
+            scoreboard::clear_sidebar(s, id);
         }
         UiChange::TabHeader { header, footer } => {
             p.send(Packet::new(s2c::TAB_LIST).text(&text::parse(&header)).text(&text::parse(&footer)));
@@ -185,30 +127,6 @@ fn tab_name(p: &Player, name: Option<&Text>) -> Packet {
     Packet::new(s2c::PLAYER_INFO_UPDATE).u8(1 << 5).varint(1).uuid(p.profile.uuid).option(name, |p, n| p.text(n))
 }
 
-/// Sends only what changed, so the client doesn't flicker.
-fn update_sidebar(p: &Player, old: Option<&Sidebar>, new: &Sidebar) {
-    // render type integer, numbers hidden
-    let objective =
-        |method: u8| Packet::new(s2c::SET_OBJECTIVE).string(SIDEBAR).u8(method).text(&text::parse(&new.title)).varint(0).bool(true).varint(0);
-    match old {
-        None => {
-            p.send(objective(0));
-            p.send(Packet::new(s2c::SET_DISPLAY_OBJECTIVE).varint(1).string(SIDEBAR));
-        }
-        Some(o) if o.title != new.title => p.send(objective(2)),
-        _ => {}
-    }
-    let old = old.map_or(&[][..], |o| &o.lines);
-    // Line i has the fixed score 100 - i, so lines keep their order when others come and go.
-    for (i, l) in new.lines.iter().enumerate().filter(|(i, l)| old.get(*i) != Some(l)) {
-        let k = Packet::new(s2c::SET_SCORE).string(&format!("line{i}")).string(SIDEBAR).varint(100 - i as i32);
-        p.send(k.bool(true).text(&text::parse(l)).bool(false));
-    }
-    for i in new.lines.len()..old.len() {
-        p.send(Packet::new(s2c::RESET_SCORE).string(&format!("line{i}")).bool(true).string(SIDEBAR));
-    }
-}
-
 /// Shows a new player what is there for everyone.
 pub fn joined(s: &mut Server, id: EntityId) {
     let Some(p) = s.players.get(&id) else { return };
@@ -217,16 +135,12 @@ pub fn joined(s: &mut Server, id: EntityId) {
             p.send(tab_name(o, Some(name)));
         }
     }
-    for b in s.plugins.ui.bars.values_mut().filter(|b| b.everyone) {
-        b.seen.insert(id);
-        p.send(b.add());
-    }
 }
 pub fn left(s: &mut Server, id: EntityId) {
     let ui = &mut s.plugins.ui;
-    ui.bars.values_mut().for_each(|b| {
-        b.seen.remove(&id);
-    });
+    if let Some(account) = s.players.get(&id).map(|p| p.profile.uuid) {
+        ui.bars.values().filter_map(|b| s.bossbars.get_mut(*b).map(|b| b.players.remove(&account))).for_each(drop);
+    }
     ui.sidebars.remove(&id);
     ui.tab_names.remove(&id);
     ui.headers.remove(&id);
@@ -255,15 +169,9 @@ pub fn teardown(s: &mut Server, plugin: PluginId) {
     open.into_iter().for_each(|p| close_menu(s, p));
     let ui = &mut s.plugins.ui;
     let players = &s.players;
-    ui.bars.retain(|k, b| {
-        if k.0 == plugin {
-            b.send(players, b.packet(1));
-        }
-        k.0 != plugin
-    });
+    ui.bars.extract_if(|k, _| k.0 == plugin).for_each(|(_, b)| drop(s.bossbars.remove(b)));
     let mine = |ps: Vec<EntityId>| ps.into_iter().filter_map(|p| players.get(&p));
-    let bars = ui.sidebars.extract_if(|_, b| b.plugin == plugin).map(|x| x.0).collect();
-    mine(bars).for_each(|p| p.send(Packet::new(s2c::SET_OBJECTIVE).string(SIDEBAR).u8(1)));
+    let sidebars: Vec<EntityId> = ui.sidebars.extract_if(|_, p| *p == plugin).map(|x| x.0).collect();
     let names = ui.tab_names.extract_if(|_, n| n.0 == plugin).map(|x| x.0).collect();
     let resets: Vec<_> = mine(names).map(|p| tab_name(p, None).build()).collect();
     resets.iter().for_each(|b| players.values().for_each(|p| p.conn.send_bytes(b.clone())));
@@ -271,6 +179,7 @@ pub fn teardown(s: &mut Server, plugin: PluginId) {
     let empty = || Packet::new(s2c::TAB_LIST).text(&Text::plain("")).text(&Text::plain(""));
     mine(headers).for_each(|p| p.send(empty()));
     let holograms: Vec<EntityId> = ui.holograms.extract_if(|_, h| h.plugin == plugin).map(|x| x.0).collect();
+    sidebars.into_iter().for_each(|p| scoreboard::clear_sidebar(s, p));
     for id in holograms {
         s.worlds.iter_mut().filter_map(|w| w.entities.get_mut(&id)).for_each(|e| e.removed = true);
     }

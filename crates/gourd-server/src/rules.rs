@@ -56,6 +56,8 @@ rules! {
     immediate_respawn: bool = false,
     keep_inventory: bool = false,
     lava_source_conversion: bool = false,
+    /// Show players where the others are.
+    locator_bar: bool = true,
     /// Tell other operators about commands.
     log_admin_commands: bool = true,
     /// Most blocks a single command may change.

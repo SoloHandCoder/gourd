@@ -230,7 +230,12 @@ impl Body {
         if !self.meta.values.is_empty() {
             out.push(self.meta.packet(self.id, self.meta.values.keys()).build());
         }
-        let own: Vec<u16> = self.attributes.keys().filter_map(|k| gourd_data::id_of("attribute", k)).chain(self.living.modifiers.iter().map(|m| m.attribute)).collect();
+        let own: Vec<u16> = self
+            .attributes
+            .keys()
+            .filter_map(|k| gourd_data::id_of("attribute", k))
+            .chain(self.living.modifiers.iter().map(|m| m.attribute))
+            .collect();
         if !own.is_empty() {
             out.push(crate::stats::packet(self, &own).build());
         }

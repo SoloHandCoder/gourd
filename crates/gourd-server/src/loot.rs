@@ -383,7 +383,9 @@ fn change<'a>(m: &'a Value, ctx: &Context<'a>, i: &mut ItemStack) {
                 i.set_component(component::POTION_CONTENTS, potion(p));
             }
         }
-        "set_ominous_bottle_amplifier" => i.set_component(component::OMINOUS_BOTTLE_AMPLIFIER, Packet::raw().varint(number(&m["amplifier"], ctx) as i32)),
+        "set_ominous_bottle_amplifier" => {
+            i.set_component(component::OMINOUS_BOTTLE_AMPLIFIER, Packet::raw().varint(number(&m["amplifier"], ctx) as i32))
+        }
         "set_stew_effect" => {
             let list: Vec<&Value> = m["effects"].as_array().into_iter().flatten().collect();
             if !list.is_empty() {
@@ -464,7 +466,8 @@ fn change<'a>(m: &'a Value, ctx: &Context<'a>, i: &mut ItemStack) {
             i.set_data(component::LORE, all.into());
         }
         "copy_name" => {
-            let from = ctx.place.and_then(|p| if m["source"] == "this" { p.this } else { p.killer }.map(|b| crate::survival::display_name(p.s, b.id)));
+            let from =
+                ctx.place.and_then(|p| if m["source"] == "this" { p.this } else { p.killer }.map(|b| crate::survival::display_name(p.s, b.id)));
             if let Some(name) = from {
                 i.set_data(component::CUSTOM_NAME, name.to_nbt());
             }

@@ -246,14 +246,16 @@ pub(super) fn register(c: &mut Commands) {
             let (id, max) = (scores::bar(c, "id")?, c.word("value") == Some("max"));
             Ok(Box::new(move |s, v| {
                 if let Some(b) = s.bossbars.get_mut(id) {
-                    let (value, most) = if max { (b.value, v) } else { (v, b.max) };
-                    b.set_value(value, most);
+                    let (value, most) = b.custom.as_ref().map_or((0, 100), |c| (c.value, c.max));
+                    if max { b.set_value(value, v) } else { b.set_value(v, most) }
                 }
             }))
         };
-        b = b
-            .then(&format!("store {what} score <targets:holders> <objective:objective>"), store(into_score), Target::Execute)
-            .then(&format!("store {what} bossbar <id:id@bossbars> <value:value|max>"), store(into_bar), Target::Execute);
+        b = b.then(&format!("store {what} score <targets:holders> <objective:objective>"), store(into_score), Target::Execute).then(
+            &format!("store {what} bossbar <id:id@bossbars> <value:value|max>"),
+            store(into_bar),
+            Target::Execute,
+        );
         for to in data::places("target") {
             let spec = format!("store {what} {to} <path:path> <type:int|float|short|long|double|byte> <scale:double>");
             b = b.then(&spec, store(|c| Ok(Box::new(data::keep(c)?))), Target::Execute);

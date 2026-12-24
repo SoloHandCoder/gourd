@@ -150,6 +150,16 @@ impl Server {
         }
     }
 
+    /// Sends whole chunks again to everybody who has them, after changes that have no packet of their own.
+    pub fn resend_chunks(&self, dim: Dim, chunks: impl Iterator<Item = ChunkPos>) {
+        for (at, c) in chunks.filter_map(|at| Some((at, self.world(dim).chunks.get(&at)?))) {
+            let mut packet = None;
+            for p in self.players.values().filter(|p| p.body.dim == dim && p.chunks.contains(&at)) {
+                p.conn.send_bytes(packet.get_or_insert_with(|| c.to_packet().build()).clone());
+            }
+        }
+    }
+
     fn stream_chunks(&mut self, id: i32) {
         let Some(p) = self.players.get_mut(&id) else { return };
         let (dim, center, dist) = (p.body.dim, p.body.chunk(), p.view_distance);
