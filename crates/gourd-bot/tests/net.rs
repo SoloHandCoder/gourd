@@ -516,7 +516,7 @@ fn riders_get_off_before_they_are_moved() {
     assert!(gourd_server::mobs::mount(&mut s, id, cart));
     s.tick();
     s.tick();
-    s.teleport(id, [5.5, -60.0, 5.5], 0.0, 0.0);
+    run(&mut s, Source::Console, "tp Tester 5.5 -60 5.5");
     s.tick();
     // sat down, then got off and only then was moved
     let empty = Packet::raw().varint(cart).varint(0).buf;

@@ -355,7 +355,10 @@ fn go(s: &mut Server, id: EntityId, way: &Way) {
     let Some(b) = s.body_mut(id) else { return };
     let riders = std::mem::take(&mut b.passengers);
     for r in &riders {
-        if let Some(b) = s.body_mut(*r) {
+        // players get off in `Server::teleport`
+        if !s.players.contains_key(r)
+            && let Some(b) = s.body_mut(*r)
+        {
             b.vehicle = None;
         }
         go(s, *r, way);
