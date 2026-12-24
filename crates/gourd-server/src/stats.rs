@@ -160,6 +160,15 @@ pub fn enchant_bonus(item: &ItemStack, slot: usize, key: &str, hit: Hit) -> f64 
     }
     sum
 }
+/// Does something worn protect from this kind of damage altogether? Frost Walker does from hot ground.
+pub fn immune(b: &Body, damage_type: u16) -> bool {
+    let hit = Hit { damage_type: Some(damage_type), ..Default::default() };
+    b.equipment.iter().enumerate().any(|(slot, item)| {
+        let working = enchantments(item).into_iter().filter_map(|(e, _)| ENCHANTMENTS.get(e as usize));
+        let working = working.filter(|e| e.slots.iter().any(|s| slot_matches(s, slot)));
+        working.flat_map(|e| e.effects["minecraft:damage_immunity"].as_array().into_iter().flatten()).any(|p| requirements(&p["requirements"], hit))
+    })
+}
 fn requirements(r: &Value, hit: Hit) -> bool {
     if r.is_null() {
         return true;
