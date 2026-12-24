@@ -129,6 +129,8 @@ pub enum Io<'a> {
 
     /// Like [`Io::UdpListen`], on an address of the computer that the plugin chooses.
     UdpListenAt(SocketAddr),
+    /// `u32`: packets of this UDP socket that came and weren't handled yet, with all those of the current call.
+    UdpWaiting(u32),
 }
 
 #[derive(Debug, Serialize, Deserialize)]

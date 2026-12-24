@@ -21,6 +21,8 @@ struct Virtual {
 #[derive(Default)]
 pub(crate) struct Handlers {
     udp: HashMap<u32, Slot<dyn FnMut(SocketAddr, &[u8]) -> Result>>,
+    /// How many packets of each UDP socket this call has handled, with the current one.
+    pub done: HashMap<u32, u32>,
     listeners: HashMap<u32, Slot<dyn FnMut(TcpConnection) -> Result>>,
     tcp: HashMap<u32, Tcp>,
     http: HashMap<u32, OnAnswer>,
@@ -30,6 +32,7 @@ pub(crate) struct Handlers {
 pub(crate) fn wake(w: Wake) {
     match w {
         Wake::Udp { socket, from, data } => {
+            rt(|r| *r.net.done.entry(socket).or_default() += 1);
             if let Some(h) = rt(|r| r.net.udp.get(&socket).cloned()) {
                 h.run(|f| report("on_packet", f(from, data)));
             }
@@ -112,6 +115,13 @@ impl UdpSocket {
     /// Its own address; useful if it was opened with port 0, which means any that is free.
     pub fn address(&self) -> Result<SocketAddr> {
         address(self.0)
+    }
+    /// How many packets have come that weren't handled yet, with the one that is being handled now. If this grows, the worker
+    /// is too slow, and it may be better to leave out what is too late anyway.
+    pub fn waiting(&self) -> u32 {
+        // the server counts those of this call until its end
+        let done = rt(|r| r.net.done.get(&self.0).map_or(0, |n| n - 1));
+        io_as::<u32>(&Io::UdpWaiting(self.0)).unwrap_or(0).saturating_sub(done)
     }
     pub fn close(&self) {
         let _ = io(&Io::CloseSocket(self.0));

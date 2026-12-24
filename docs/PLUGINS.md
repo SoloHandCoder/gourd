@@ -856,7 +856,7 @@ chooses another address of the computer. Port 0 takes any free one, `udp.address
 which; the owner then has to allow `"udp:0"`.
 
 A UDP socket can only send to addresses that sent it something in the last minutes. If packets come faster than the worker
-reads them, some are lost, like on the internet, but the game doesn't get slower. TCP gives you pieces of any size, not the
+reads them, some are lost, like on the internet, but the game doesn't get slower (`udp.waiting()` tells how many are waiting). TCP gives you pieces of any size, not the
 pieces that were sent. When the plugin is reloaded or crashes, all of this is closed.
 
 On one computer, a packet to a worker and back takes about 0.2 milliseconds, instead of up to 50 through the game.

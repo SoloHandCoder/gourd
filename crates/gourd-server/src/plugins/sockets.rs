@@ -34,7 +34,7 @@ pub struct Socket {
     task: JoinHandle<()>,
 }
 enum Kind {
-    Udp { socket: std::net::UdpSocket, peers: Arc<Mutex<Peers>> },
+    Udp { socket: std::net::UdpSocket, peers: Arc<Mutex<Peers>>, waiting: Counts },
     Listener,
     Tcp { out: mpsc::UnboundedSender<Vec<u8>>, waiting: Arc<AtomicUsize> },
 }
@@ -64,9 +64,11 @@ impl Peers {
 }
 
 /// Counts something as waiting until it is dropped.
-pub struct Waiting(Arc<(AtomicUsize, AtomicUsize)>, usize);
+pub struct Waiting(Counts, usize);
+/// Packets and bytes.
+type Counts = Arc<(AtomicUsize, AtomicUsize)>;
 impl Waiting {
-    fn new(all: &Arc<(AtomicUsize, AtomicUsize)>, bytes: usize) -> Option<Self> {
+    fn new(all: &Counts, bytes: usize) -> Option<Self> {
         if all.0.load(Ordering::Relaxed) >= UDP_PACKETS || all.1.load(Ordering::Relaxed) + bytes > UDP_BYTES {
             return None;
         }
@@ -129,15 +131,15 @@ impl Shared {
         let _guard = self.env.runtime.enter();
         let reader = UdpSocket::from_std(reader).map_err(|e| e.to_string())?;
         let id = self.new_id();
-        let peers = Arc::new(Mutex::new(Peers::default()));
-        let task = self.env.runtime.spawn(read_udp(id, reader, peers.clone(), mailbox.clone(), self.name.clone()));
+        let (peers, waiting) = (Arc::new(Mutex::new(Peers::default())), Counts::default());
+        let task = self.env.runtime.spawn(read_udp(id, reader, (peers.clone(), waiting.clone()), mailbox.clone(), self.name.clone()));
         let local = socket.local_addr().map_err(|e| e.to_string())?;
-        self.add_socket(id, Socket { owner, local, kind: Kind::Udp { socket, peers }, task })
+        self.add_socket(id, Socket { owner, local, kind: Kind::Udp { socket, peers, waiting }, task })
     }
     /// Packets the system has no room for are lost, as they may be on their way too.
     pub fn udp_send(&self, id: u32, to: SocketAddr, data: &[u8]) -> Result<(), String> {
         let all = self.sockets.read().unwrap();
-        let Some(Socket { kind: Kind::Udp { socket, peers }, local, .. }) = all.get(&id) else { return Err("this UDP socket is closed".into()) };
+        let Some(Socket { kind: Kind::Udp { socket, peers, .. }, local, .. }) = all.get(&id) else { return Err("this UDP socket is closed".into()) };
         let to = canonical(to);
         if !peers.lock().unwrap().knows(&to) {
             return Err(format!("{to} didn't send anything here. A UDP socket can only answer"));
@@ -149,6 +151,12 @@ impl Shared {
         match socket.send_to(data, to) {
             Err(e) if data.len() > 65_507 => Err(e.to_string()),
             _ => Ok(()),
+        }
+    }
+    pub fn udp_waiting(&self, id: u32) -> u32 {
+        match self.sockets.read().unwrap().get(&id) {
+            Some(Socket { kind: Kind::Udp { waiting, .. }, .. }) => waiting.0.load(Ordering::Relaxed) as u32,
+            _ => 0,
         }
     }
 
@@ -350,8 +358,7 @@ fn fetch(agent: &ureq::Agent, request: ureq::http::Request<Vec<u8>>) -> Result<(
     Ok((r.status().as_u16(), body))
 }
 
-async fn read_udp(id: u32, socket: UdpSocket, peers: Arc<Mutex<Peers>>, mailbox: Mailbox, name: String) {
-    let waiting = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+async fn read_udp(id: u32, socket: UdpSocket, (peers, waiting): (Arc<Mutex<Peers>>, Counts), mailbox: Mailbox, name: String) {
     let mut buf = vec![0; 65_536];
     let (mut lost, mut told) = (0u64, None::<Instant>);
     let (mut counts, mut second) = (HashMap::<IpAddr, u32>::new(), Instant::now());

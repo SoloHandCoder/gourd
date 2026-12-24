@@ -203,6 +203,11 @@ fn udp() {
     times.sort();
     println!("UDP echo through a worker: median {:?}, 99% {:?}, worst {:?}", times[250], times[495], times[499]);
     assert!(times[250] < Duration::from_millis(10), "a packet must not wait for a tick");
+    c.send(b"waiting").unwrap();
+    let mut b = [0; 100];
+    let n = c.recv(&mut b).unwrap();
+    let waiting: u32 = std::str::from_utf8(&b[..n]).unwrap().parse().unwrap();
+    assert!((1..10).contains(&waiting), "{waiting}");
 
     // someone floods the port for two seconds: the game goes on, and so does the port
     let stop = std::sync::atomic::AtomicBool::new(false);

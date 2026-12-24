@@ -195,7 +195,10 @@ fn work(worker: Worker, udp: bool) -> Result {
         let socket = worker.listen_udp(0)?;
         let port = socket.address()?.port();
         every(ticks(20), move || main.send(&Answer::Port(port)));
-        socket.on_packet(move |from, data| socket.send(from, data));
+        socket.on_packet(move |from, data| match data {
+            b"waiting" => socket.send(from, socket.waiting().to_string().as_bytes()),
+            _ => socket.send(from, data),
+        });
     }
     worker.on_message(move |order: Order| {
         match order {

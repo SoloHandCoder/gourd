@@ -334,6 +334,7 @@ fn handle(plugin: &'static Plugin, call: Call, rest: &[u8]) -> Vec<u8> {
             return encode(&r);
         }
         Call::Wake => {
+            rt(|r| r.net.done.clear());
             let (mut rest, mut i) = (rest, 0);
             while !rest.is_empty() {
                 let Ok((w, after)) = decode_part::<Wake>(rest) else { break };
