@@ -179,6 +179,10 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
 
         Request::Entity(e) => ok(entity_info(s, e)),
         Request::Player(e) => ok(player_id(s, e).map(|id| player_info(&s.players[&id])).unwrap_or_default()),
+        Request::Effects(e) => {
+            let all = find(s, e).and_then(|id| s.body(id)).map(|b| &b.living.effects);
+            ok(all.into_iter().flatten().map(|e| (gourd_data::name_of("mob_effect", e.id), e.level, e.ticks)).collect::<Vec<_>>())
+        }
         Request::Exists(e) => ok(find(s, e).is_some_and(|id| !is_removed(s, id)) || ui::hologram(s, e).is_some()),
         Request::ChangeEntity(e, c) => {
             if ui::change_hologram(s, e, &c)? {

@@ -195,6 +195,11 @@ impl Entity {
     pub fn effect(&self, name: &str, level: i32, time: crate::Ticks) {
         self.change(EntityChange::Effect { name: name.into(), level: level.max(1) - 1, ticks: time.0 as i32 });
     }
+    /// Its potion effects with their levels, where 1 is the normal one.
+    pub fn effects(&self) -> Vec<(String, i32)> {
+        let all: Vec<(String, i32, i32)> = ask(Request::Effects(self.0));
+        all.into_iter().map(|e| (e.0, e.1 + 1)).collect()
+    }
     #[track_caller]
     pub fn remove_effect(&self, name: &str) {
         self.change(EntityChange::ClearEffect(Some(name.into())));

@@ -383,7 +383,7 @@ for p in players() {
     p.message("&bHi!");
 }
 for p in player.world().players_near(player, 10.0) {
-    p.effect("glowing", 1, seconds(5));
+    p.effect("glowing", 1, seconds(5)); // p.effects() tells which ones someone has
 }
 ```
 

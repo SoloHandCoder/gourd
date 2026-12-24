@@ -308,6 +308,7 @@ fn main(server: &mut Setup) {
         p.heal(3);
         same!(p.health(), 9.0);
         p.effect("speed", 2, seconds(5));
+        same!(p.effects(), [("speed".to_string(), 2)]);
         p.set_level(7);
         same!(p.level(), 7);
         w.drop_item(p, "dirt").ok_or("drop")?;

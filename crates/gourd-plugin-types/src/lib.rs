@@ -709,6 +709,8 @@ pub enum Request {
     DeathMessage,
     SetDeathMessage(Option<String>),
     SetDeathDrops(DeathDrops),
+    /// `Vec<(String, i32, i32)>`: potion effects with their levels (0 is the first) and the ticks left (-1 is for ever).
+    Effects(EntityRef),
 }
 
 /// What happens to the items of someone who dies.
