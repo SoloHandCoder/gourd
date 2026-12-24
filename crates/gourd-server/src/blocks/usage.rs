@@ -172,10 +172,12 @@ fn with_item(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st:
                 _ => return false,
             }
             s.set_block(dim, p, set_int(st, "honey_level", 0));
+            devices::hive::harvested(s, dim, p, Some(id));
         }
         "ChiseledBookShelfBlock" => return devices::bookshelf(s, id, hand, dim, p, st, face, cursor),
         "ShelfBlock" if hand == 0 => return devices::shelf(s, id, dim, p, st, face, cursor),
         "DecoratedPotBlock" => return devices::pot(s, id, hand, dim, p),
+        "VaultBlock" => return devices::trial::unlock(s, id, hand, dim, p, st),
         "CampfireBlock" => return devices::cook(s, id, hand, dim, p),
         "RedStoneOreBlock" => {
             light_ore(s, dim, p, st);

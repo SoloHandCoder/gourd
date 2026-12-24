@@ -109,6 +109,10 @@ impl Rig {
         let all = self.s.world(W).entities.values().filter(|e| !e.removed);
         all.filter_map(|e| if let Kind::Item(i) = &e.kind { Some(i.item.clone()) } else { None }).collect()
     }
+    /// Did it drop? The player may have picked it up already.
+    fn got(&self, item: u16) -> bool {
+        self.drops().iter().chain(&self.s.players[&self.id()].inventory.slots).any(|i| i.id == item)
+    }
     /// Level events since the last look: (event, data).
     fn events(&mut self) -> Vec<(i32, i32)> {
         self.settle();
@@ -469,7 +473,7 @@ fn item_frames() {
     r.set(AT, "air", &[]);
     r.ticks(101);
     assert!(r.all(entity::ITEM_FRAME).is_empty());
-    assert!(r.drops().iter().any(|i| i.id == ITEM_FRAME));
+    assert!(r.got(ITEM_FRAME));
 }
 
 #[test]
@@ -490,7 +494,7 @@ fn paintings() {
     assert_eq!(r.s.body(painting).unwrap().block.unwrap().1, area);
     r.attack(painting);
     assert!(r.all(entity::PAINTING).is_empty());
-    assert!(r.drops().iter().any(|i| i.id == PAINTING));
+    assert!(r.got(PAINTING));
 }
 
 #[test]
@@ -553,7 +557,7 @@ fn leads() {
     r.set(AT, "air", &[]);
     r.ticks(102);
     assert!(holder(&r, cow).is_none() && r.all(entity::LEASH_KNOT).is_empty());
-    assert!(r.drops().iter().any(|i| i.id == LEAD));
+    assert!(r.got(LEAD));
 }
 
 #[test]
@@ -621,13 +625,12 @@ fn sculk_spreads() {
     let mut r = Rig::new("creative");
     let me = r.id();
     r.set(AT, "sculk_catalyst", &[]);
-    for _ in 0..4 {
-        let cow = gourd_server::mobs::spawn_mob(&mut r.s, W, [4.5, -60.0, 2.5], entity::COW).unwrap();
-        r.s.mob_mut(cow).unwrap().max = 1000.0;
-        gourd_server::survival::hurt(&mut r.s, cow, 5000.0, gourd_server::survival::Cause::by(gourd_data::damage_type::PLAYER_ATTACK, me));
-    }
+    let cow = gourd_server::mobs::spawn_mob(&mut r.s, W, [4.5, -60.0, 2.5], entity::COW).unwrap();
+    r.s.mob_mut(cow).unwrap().max = 1000.0;
+    gourd_server::survival::hurt(&mut r.s, cow, 5000.0, gourd_server::survival::Cause::by(gourd_data::damage_type::PLAYER_ATTACK, me));
     assert!(prop_on(r.at(AT), "bloom"));
     assert!(r.all(entity::EXPERIENCE_ORB).is_empty());
+    assert!(devices::sculk::feed(&mut r.s, W, [4.5, -60.0, 2.5], 300));
     r.ticks(1);
     assert!(!r.nbt(AT, "cursors").unwrap().as_list().is_empty());
     r.ticks(400);
@@ -654,4 +657,142 @@ fn projectiles_hit_blocks() {
     assert!(prop_on(r.at((4, -60, 2)), "lit"));
     assert_eq!(r.at(AT), 0);
     assert_eq!(r.drops().iter().filter(|i| i.id == BRICK).map(|i| i.count).sum::<i32>(), 4);
+}
+
+#[test]
+fn trial_spawners() {
+    let mut r = Rig::new("survival");
+    let me = r.id();
+    r.set(AT, "trial_spawner", &[]);
+    devices::trial::set_mob(&mut r.s, W, AT, entity::COW);
+    let state = |r: &Rig| prop(r.at(AT), "trial_spawner_state").unwrap().to_owned();
+    let mut killed = 0;
+    for _ in 0..4000 {
+        r.ticks(1);
+        for cow in r.all(entity::COW) {
+            if r.s.mob(cow).unwrap().health > 0.0 {
+                killed += 1;
+                gourd_server::survival::hurt(&mut r.s, cow, 5000.0, gourd_server::survival::Cause::new(gourd_data::damage_type::GENERIC));
+            }
+        }
+        if state(&r) == "cooldown" {
+            break;
+        }
+    }
+    assert_eq!((state(&r).as_str(), killed), ("cooldown", 6));
+    let prizes = |r: &Rig| r.drops().iter().filter(|i| !matches!(i.id, BEEF | LEATHER)).count();
+    let got = prizes(&r) + r.s.players[&me].inventory.slots.iter().filter(|i| !matches!(i.id, BEEF | LEATHER) && !i.is_empty()).count();
+    assert!(got > 0, "{:?}", r.drops());
+    // an omen starts a harder fight even now
+    gourd_server::survival::add_effect(&mut r.s, me, effect::BAD_OMEN, 0, 1000);
+    r.ticks(21);
+    assert!(prop_on(r.at(AT), "ominous") && gourd_server::effects::has(&r.s.players[&me].body, effect::TRIAL_OMEN));
+    // things fall from above all the time
+    let mut hung = false;
+    for _ in 0..600 {
+        r.ticks(1);
+        hung |= !r.all(entity::OMINOUS_ITEM_SPAWNER).is_empty();
+    }
+    assert!(hung);
+    assert_eq!((state(&r).as_str(), r.all(entity::COW).len()), ("active", 2));
+}
+
+#[test]
+fn vaults() {
+    let mut r = Rig::new("survival");
+    r.set(AT, "vault", &[]);
+    r.ticks(25);
+    assert_eq!(prop(r.at(AT), "vault_state"), Some("active"));
+    r.hold(ItemStack::new(TRIAL_KEY, 2));
+    r.click(AT, 2);
+    assert_eq!((prop(r.at(AT), "vault_state"), r.held().count), (Some("unlocking"), 1));
+    r.ticks(600);
+    assert!(!r.drops().is_empty() || r.s.players[&r.id()].inventory.slots.iter().filter(|i| !i.is_empty()).count() > 1);
+    // once per player
+    r.click(AT, 2);
+    assert_eq!((prop(r.at(AT), "vault_state"), r.held().count), (Some("inactive"), 1));
+}
+
+#[test]
+fn bees() {
+    let mut r = Rig::new("survival");
+    r.s.day_time = 1000;
+    let hive = (6, -58, 6);
+    r.set(hive, "beehive", &[]);
+    r.set((9, -60, 6), "poppy", &[]);
+    let bee = gourd_server::mobs::spawn_mob(&mut r.s, W, [7.5, -59.0, 4.5], entity::BEE).unwrap();
+    r.s.mob_mut(bee).unwrap().age = 0;
+    let inside = |r: &Rig| r.nbt(hive, "bees").map_or(0, |l| l.as_list().len());
+    let ran = (0..3000).take_while(|_| {
+        r.ticks(1);
+        inside(&r) == 0
+    });
+    let ran = ran.count();
+    let left: Vec<_> = r.all(entity::BEE).iter().map(|b| (r.s.body(*b).unwrap().pos, r.s.body(*b).unwrap().nbt.clone())).collect();
+    assert!(ran < 3000 && left.is_empty(), "the bee never came home: {left:?}");
+    let stored = r.nbt(hive, "bees").unwrap().as_list()[0].clone();
+    assert_eq!(stored.get("entity_data").unwrap().i64("HasNectar"), Some(1));
+    r.s.day_time = 1000;
+    r.ticks(2460);
+    assert_eq!((prop(r.at(hive), "honey_level"), r.all(entity::BEE).len()), (Some("1"), 1));
+    // taking honey without smoke makes them angry
+    r.set(hive, "beehive", &[("honey_level", "5")]);
+    let bee = compound! { "entity_data" => compound! { "id" => "minecraft:bee" }, "ticks_in_hive" => 0, "min_ticks_in_hive" => 600 };
+    devices::entity_mut(&mut r.s, W, hive).unwrap().nbt.set("bees", vec![bee]);
+    let id = r.id();
+    r.s.teleport(id, [6.5, -60.0, 4.5], 0.0, 0.0);
+    r.settle();
+    r.hold(ItemStack::new(SHEARS, 1));
+    r.click(hive, 2);
+    assert_eq!(inside(&r), 0);
+    assert!(r.all(entity::BEE).iter().any(|b| r.s.mob(*b).unwrap().target == Some(id)));
+}
+
+#[test]
+fn golems_and_statues() {
+    let mut r = Rig::new("survival");
+    for (p, b) in [((2, -60, 2), "iron_block"), ((2, -59, 2), "iron_block"), ((1, -59, 2), "iron_block"), ((3, -59, 2), "iron_block")] {
+        r.set(p, b, &[]);
+    }
+    r.set((2, -58, 2), "carved_pumpkin", &[]);
+    assert_eq!((r.all(entity::IRON_GOLEM).len(), r.at((2, -60, 2)), r.at((3, -59, 2))), (1, 0, 0));
+    r.set((5, -60, 2), "exposed_copper", &[]);
+    r.set((5, -59, 2), "carved_pumpkin", &[("facing", "east")]);
+    assert_eq!(r.all(entity::COPPER_GOLEM).len(), 1);
+    assert_eq!((gourd_data::block_of(r.at((5, -60, 2))).name, prop(r.at((5, -60, 2)), "facing")), ("exposed_copper_chest", Some("east")));
+    // an old one freezes, an axe wakes the statue again
+    let golem = r.all(entity::COPPER_GOLEM)[0];
+    let b = r.s.body_mut(golem).unwrap();
+    b.nbt.set("weather_state", "oxidized");
+    for _ in 0..5000 {
+        r.ticks(1);
+        if r.all(entity::COPPER_GOLEM).is_empty() {
+            break;
+        }
+    }
+    assert!(r.all(entity::COPPER_GOLEM).is_empty());
+    r.set(AT, "copper_golem_statue", &[]);
+    r.hold(ItemStack::new(IRON_AXE, 1));
+    r.click(AT, 1);
+    assert_eq!((r.at(AT), r.all(entity::COPPER_GOLEM).len(), r.held().damage()), (0, 1, 1));
+}
+
+#[test]
+fn creaking_heart() {
+    let mut r = Rig::new("survival");
+    r.s.day_time = 14000;
+    let heart = (6, -59, 6);
+    r.set((6, -60, 6), "pale_oak_log", &[]);
+    r.set((6, -58, 6), "pale_oak_log", &[]);
+    r.set(heart, "creaking_heart", &[]);
+    assert_eq!(prop(r.at(heart), "creaking_heart_state"), Some("awake"));
+    r.ticks(100);
+    let Some(&creaking) = r.all(entity::CREAKING).first() else { panic!("no creaking: {:?}", devices::entity(&r.s, W, heart).unwrap().nbt) };
+    let cause = gourd_server::survival::Cause::by(gourd_data::damage_type::PLAYER_ATTACK, r.id());
+    gourd_server::survival::hurt(&mut r.s, creaking, 100.0, cause);
+    assert!(r.s.mob(creaking).unwrap().alive());
+    let clumps = (4..9).flat_map(|x| (-60..-56).flat_map(move |y| (4..9).map(move |z| (x, y, z))));
+    assert!(clumps.filter(|p| gourd_data::block_of(r.at(*p)).name == "resin_clump").count() > 0);
+    r.set(heart, "air", &[]);
+    assert!(r.all(entity::CREAKING).is_empty());
 }

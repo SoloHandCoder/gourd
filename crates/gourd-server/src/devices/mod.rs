@@ -4,13 +4,17 @@ pub mod beacon;
 mod campfire;
 mod conduit;
 pub mod crafter;
+pub mod golem;
 pub mod hanging;
+pub mod heart;
+pub mod hive;
 pub mod jukebox;
 pub mod leash;
 pub mod sculk;
 pub mod stand;
 mod storage;
 pub mod tools;
+pub mod trial;
 pub mod vibration;
 
 pub use campfire::cook;
@@ -24,7 +28,7 @@ use crate::projectile::Projectile;
 use crate::server::Server;
 use crate::survival::Cause;
 use gourd_data::packet::play_s2c as s2c;
-use gourd_data::{State, block_entity as be, block_of, entity as e, flag, game_event as g, id_of, in_tag, info, prop_on, sound, with};
+use gourd_data::{State, block, block_entity as be, block_of, entity as e, flag, game_event as g, id_of, in_tag, info, prop_on, sound, with};
 use gourd_protocol::{ItemStack, Packet};
 use gourd_world::{BlockEntity, BlockPos, ChunkPos, Dim};
 use std::collections::{HashMap, HashSet};
@@ -48,10 +52,26 @@ pub struct Data {
     wardens: HashMap<EntityId, HashMap<EntityId, i32>>,
     /// Sculk catalysts with the charges they spread.
     catalysts: HashMap<BlockPos, Vec<sculk::Cursor>>,
+    /// What ominous trial spawners may drop, chosen once.
+    ominous: HashMap<BlockPos, Vec<ItemStack>>,
+    /// Items waiting in the air, with the ticks they did so.
+    omens: HashMap<EntityId, u32>,
+    bees: HashMap<EntityId, hive::Bee>,
+    hearts: HashMap<BlockPos, heart::Heart>,
+    /// Copper golems.
+    golems: HashSet<EntityId>,
+}
+
+impl Data {
+    /// What a comparator reads from a creaking heart.
+    pub fn heart_output(&self, p: BlockPos) -> u8 {
+        self.hearts.get(&p).map_or(0, |h| h.output)
+    }
 }
 
 fn ticks(kind: u16) -> bool {
-    matches!(kind, be::BEACON | be::JUKEBOX | be::CRAFTER | be::CAMPFIRE | be::CONDUIT)
+    use be::*;
+    matches!(kind, BEACON | JUKEBOX | CRAFTER | CAMPFIRE | CONDUIT | TRIAL_SPAWNER | VAULT | BEEHIVE | CREAKING_HEART)
 }
 
 /// The block entity at a position.
@@ -103,6 +123,9 @@ pub fn tick(s: &mut Server) {
         sculk::tick(s, dim);
         vibration::tick(s, dim);
         sculk::wardens(s, dim);
+        trial::omens(s, dim);
+        hive::work(s, dim);
+        golem::tick(s, dim);
         s.world_mut(dim).devices.struck.retain(|_, t| now - *t <= 5);
         let w = s.world_mut(dim);
         let chunks = &w.chunks;
@@ -121,6 +144,10 @@ pub fn tick(s: &mut Server) {
                 be::CRAFTER => crafter::tick(s, dim, p, st),
                 be::CAMPFIRE => campfire::tick(s, dim, p, st),
                 be::CONDUIT => conduit::tick(s, dim, p),
+                be::TRIAL_SPAWNER => trial::tick(s, dim, p, st),
+                be::VAULT => trial::vault(s, dim, p, st),
+                be::BEEHIVE => hive::tick(s, dim, p, st),
+                be::CREAKING_HEART => heart::tick(s, dim, p, st),
                 _ => {}
             }
         }
@@ -131,6 +158,9 @@ pub fn tick(s: &mut Server) {
 
 /// A block of another kind is at `p`, with its block entity.
 pub fn appeared(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
+    if matches!(info(st).block, block::CARVED_PUMPKIN | block::JACK_O_LANTERN) {
+        golem::pumpkin_placed(s, dim, p, st);
+    }
     if info(st).is(flag::BLOCK_ENTITY) {
         watch(s, dim, p);
         neighbour_changed(s, dim, p, st);
@@ -143,6 +173,8 @@ pub fn neighbour_changed(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     match block_of(st).class {
         "JukeboxBlock" => jukebox::look_above(s, dim, p, st),
         "ShelfBlock" => storage::shelf_power(s, dim, p, st),
+        "BeehiveBlock" => hive::neighbour_changed(s, dim, p, st),
+        "CreakingHeartBlock" => heart::neighbour_changed(s, dim, p, st),
         _ => {}
     }
 }
@@ -160,6 +192,8 @@ pub fn removed(s: &mut Server, dim: Dim, p: BlockPos, old: State, b: &BlockEntit
     match b.kind {
         be::JUKEBOX if jukebox::playing(b) => s.level_event(dim, p, 1011, 0, None),
         be::SHELF => storage::leave(s, dim, p, old),
+        be::BEEHIVE if b.nbt.get("bees").is_some_and(|l| !l.as_list().is_empty()) => hive::broken(s, dim, p, old, b),
+        be::CREAKING_HEART => heart::broken(s, dim, p, old, b.nbt.get("creaking")),
         be::CONDUIT if s.world_mut(dim).devices.active.remove(&p) => {
             s.block_sound(dim, p, gourd_data::sound::BLOCK_CONDUIT_DEACTIVATE, 1.0, 1.0, None);
         }
@@ -184,10 +218,26 @@ pub fn spawned(s: &mut Server, b: &Body) {
         vibration::listen(s, b.dim, b.id, 16.0, "warden_can_listen");
         s.world_mut(b.dim).devices.wardens.insert(b.id, HashMap::new());
     }
+    let d = &mut s.world_mut(b.dim).devices;
+    match b.kind {
+        e::BEE => _ = d.bees.insert(b.id, hive::Bee::read(&b.nbt)),
+        e::OMINOUS_ITEM_SPAWNER => _ = d.omens.insert(b.id, 0),
+        e::COPPER_GOLEM => _ = d.golems.insert(b.id),
+        _ => {}
+    }
 }
 /// Right click on a block with something that becomes an entity, or with a lead.
 pub fn use_entity_item(s: &mut Server, id: EntityId, hand: i32, p: BlockPos, face: usize) -> bool {
-    hanging::place(s, id, hand, p, face) || stand::place(s, id, hand, p, face) || leash::use_on(s, id, hand, p)
+    let Some(dim) = s.body(id).map(|b| b.dim) else { return false };
+    let held = crate::blocks::usage::held(s, id, hand);
+    if info(s.block(dim, p)).block == block::TRIAL_SPAWNER
+        && let Some(kind) = held.name().strip_suffix("_spawn_egg").and_then(|n| id_of("entity_type", n))
+    {
+        trial::set_mob(s, dim, p, kind);
+        crate::blocks::usage::consume(s, id, hand);
+        return true;
+    }
+    hanging::place(s, id, hand, p, face) || stand::place(s, id, hand, p, face) || leash::use_on(s, id, hand, p) || golem::wake(s, id, hand, dim, p)
 }
 /// Right click on an entity, `height` above its feet. True if it was handled here.
 pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32, height: f64) -> bool {
@@ -195,19 +245,23 @@ pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32, h
     let same = s.players.get(&player).is_some_and(|p| able(p) && s.entity(target).is_some_and(|t| t.body.dim == p.body.dim && !t.removed));
     same && (hanging::interact(s, player, target, hand)
         || stand::interact(s, player, target, hand, height)
-        || leash::interact(s, player, target, hand))
+        || leash::interact(s, player, target, hand)
+        || golem::interact(s, player, target, hand))
 }
 /// Damage to things that break instead of dying. `None` for everything else.
 pub fn hurt(s: &mut Server, id: EntityId, amount: f32, cause: Cause) -> Option<bool> {
     let b = &s.entity(id)?.body;
     let hangs = b.block.is_some();
-    if !hangs && b.kind != e::ARMOR_STAND {
+    if !hangs && !matches!(b.kind, e::ARMOR_STAND | e::CREAKING) || b.kind == e::CREAKING && b.nbt.get("home_pos").is_none() {
         return None;
     }
     let mut e = Event::Damage { target: id, source: cause.attacker, amount, cancelled: false };
     s.fire(&mut e);
     if matches!(e, Event::Damage { cancelled: true, .. }) {
         return Some(false);
+    }
+    if s.body(id).is_some_and(|b| b.kind == e::CREAKING) {
+        return heart::struck(s, id, cause);
     }
     Some(if hangs { hanging::hurt(s, id, cause) } else { stand::hurt(s, id, cause) })
 }

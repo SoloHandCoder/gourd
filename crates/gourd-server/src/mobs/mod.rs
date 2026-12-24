@@ -10,7 +10,7 @@ mod interact;
 mod looks;
 mod motion;
 pub mod path;
-mod save;
+pub(crate) mod save;
 mod senses;
 mod spawning;
 pub mod table;

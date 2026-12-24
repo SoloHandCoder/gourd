@@ -419,6 +419,15 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
     {
         return convert(s, id, e::ZOMBIE_VILLAGER);
     }
+    let base = def(kind).map_or(0, |d| d.xp) as i32;
+    let worth = match kind {
+        _ if baby && !small => 0,
+        _ if cube => size,
+        _ if base == 2 => random_range(1..=3),
+        _ if small => base * 5 / 2,
+        _ => base,
+    };
+    let taken = crate::devices::sculk::feed(s, dim, pos, worth);
     if baby && !small {
         return;
     }
@@ -446,17 +455,8 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
         let r = || random_range(-0.1..0.1);
         s.drop_item(dim, pos, [r(), 0.2, r()], i, 10);
     }
-    if by_player && s.rules.mob_drops {
-        let base = def(kind).map_or(0, |d| d.xp) as i32;
-        let amount = match kind {
-            _ if cube => size,
-            _ if base == 2 => random_range(1..=3),
-            _ if small => base * 5 / 2,
-            _ => base,
-        };
-        if !crate::devices::sculk::feed(s, dim, pos, amount) {
-            drop_xp(s, dim, pos, amount);
-        }
+    if by_player && s.rules.mob_drops && !taken {
+        drop_xp(s, dim, pos, worth);
     }
 }
 

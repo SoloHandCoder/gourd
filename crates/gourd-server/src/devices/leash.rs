@@ -5,11 +5,11 @@
 use super::{center, hanging, vibration};
 use crate::blocks::usage;
 use crate::entity::{Body, Entity, EntityId, Kind, Leash, block_pos, distance};
+use crate::mobs::save::from_uuid;
 use crate::server::Server;
 use gourd_data::{block_in_tag, entity as e, game_event, item, sound};
 use gourd_protocol::{ItemStack, Nbt, compound};
 use gourd_world::{BlockPos, Dim};
-use uuid::Uuid;
 
 /// Longer leads snap.
 const LONGEST: f64 = 12.0;
@@ -31,10 +31,6 @@ fn can_be_led(e: &Entity) -> bool {
         _ => false,
     }
 }
-fn int_array(id: Uuid) -> Nbt {
-    let v = id.as_u128();
-    Nbt::IntArray((0..4).map(|i| (v >> (96 - 32 * i)) as i32).collect())
-}
 fn play(s: &Server, id: EntityId, noise: u16) {
     if let Some(b) = s.body(id) {
         s.sound(b.dim, b.pos, noise, 6, 1.0, 1.0, None);
@@ -47,7 +43,7 @@ pub fn tie(s: &mut Server, id: EntityId, holder: EntityId) {
     let (at, dim) = (h.pos, h.dim);
     let saved = match h.block {
         Some(((x, y, z), _)) => vec![x, y, z].into(),
-        None => compound! { "UUID" => int_array(h.uuid) },
+        None => compound! { "UUID" => from_uuid(h.uuid) },
     };
     crate::mobs::dismount(s, id);
     let old = s.body_mut(id).and_then(|b| {
@@ -71,6 +67,13 @@ pub fn untie(s: &mut Server, id: EntityId, drop: bool) {
     }
     if let Some(old) = old {
         loosen_knot(s, old.holder);
+    }
+}
+/// Before something led vanishes for another reason than death.
+pub fn untie_if_tied(s: &mut Server, id: EntityId) {
+    if s.body(id).is_some_and(|b| b.leash.is_some()) {
+        let drop = s.rules.entity_drops;
+        untie(s, id, drop);
     }
 }
 /// Knots without a lead disappear.
@@ -238,7 +241,7 @@ fn restore(s: &mut Server, dim: Dim, id: EntityId) {
             block_in_tag(s.block(dim, at), "fences").then(|| hanging::knot(s, dim, at))
         }
         Some(n) => {
-            let is_it = |b: &Body| n.get("UUID") == Some(&int_array(b.uuid));
+            let is_it = |b: &Body| n.get("UUID") == Some(&from_uuid(b.uuid));
             let player = s.players.values().map(|p| &p.body).find(|b| b.dim == dim && is_it(b));
             player.or_else(|| s.world(dim).entities.values().map(|e| &e.body).find(|b| is_it(b))).map(|b| b.id)
         }

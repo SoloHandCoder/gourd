@@ -4,6 +4,7 @@
 //! shriekers listen as long as they are loaded; mobs call [`listen`] once and then ask for [`heard`] every tick.
 use super::{center, sculk};
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos, distance};
+use crate::mobs::save::{from_uuid, uuid};
 use crate::physics;
 use crate::player::GameMode;
 use crate::server::Server;
@@ -13,7 +14,6 @@ use gourd_data::{State, block_in_tag, game_event as g, id_of, in_tag, info, name
 use gourd_protocol::{Nbt, Packet, compound};
 use gourd_world::{BlockPos, Dim};
 use std::collections::HashMap;
-use uuid::Uuid;
 
 /// The largest range of any listener.
 const FARTHEST: f64 = 16.0;
@@ -54,15 +54,14 @@ impl Listener {
     }
     /// The way vanilla stores it.
     pub fn to_nbt(&self, s: &Server) -> Nbt {
-        let uuid = |id: Option<EntityId>| id.and_then(|i| s.body(i)).map(|b| b.uuid.as_u128());
         let entry = |v: &Vibration| {
             let mut n = compound! {
                 "game_event" => format!("minecraft:{}", name_of("game_event", v.event)),
                 "distance" => v.distance as f32,
                 "pos" => Nbt::List(v.pos.map(Nbt::Double).to_vec()),
             };
-            if let Some(u) = uuid(v.source) {
-                n.set("source", Nbt::IntArray((0..4).map(|i| (u >> (96 - 32 * i)) as i32).collect()));
+            if let Some(b) = v.source.and_then(|i| s.body(i)) {
+                n.set("source", from_uuid(b.uuid));
             }
             n
         };
@@ -79,8 +78,7 @@ impl Listener {
     pub fn from_nbt(n: &Nbt, s: &Server) -> Self {
         let read = |n: &Nbt| {
             let pos: Vec<f64> = n.get("pos")?.as_list().iter().filter_map(Nbt::as_f64).collect();
-            let source = n.get("source").and_then(|u| if let Nbt::IntArray(v) = u { Some(v) } else { None });
-            let source = source.map(|v| Uuid::from_u128(v.iter().fold(0, |a, i| a << 32 | *i as u32 as u128)));
+            let source = n.get("source").and_then(uuid);
             Some(Vibration {
                 event: id_of("game_event", n.str("game_event")?)?,
                 pos: pos.try_into().ok()?,

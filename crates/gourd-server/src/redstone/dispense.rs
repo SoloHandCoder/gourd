@@ -206,6 +206,7 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
         "fill_bottle" => {
             if prop_int(st, "honey_level") >= 5 {
                 s.set_block(dim, target, with(st, "honey_level", "0"));
+                crate::devices::hive::harvested(s, dim, target, None);
                 exchange(s, src, stack, ItemStack::new(item::HONEY_BOTTLE, 1))
             } else if info(st).fluid_kind() == 1 {
                 exchange(s, src, stack, water_bottle())
