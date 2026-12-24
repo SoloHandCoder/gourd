@@ -254,6 +254,7 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
         amount *= 5.0;
     }
     if amount > 0.0 && crate::using::block_with_shield(s, target, amount, cause) {
+        crate::progress::hurt(s, target, cause, crate::progress::Harm { lost: 0.0, dealt: amount, taken: 0.0, absorbed: 0.0, blocked: true });
         return false;
     }
     if cause.is("damages_helmet") && !s.body(target).unwrap().equipment[5].is_empty() {
@@ -300,6 +301,8 @@ pub fn hurt(s: &mut Server, target: EntityId, amount: f32, cause: Cause) -> bool
     if let Some(a) = cause.attacker.filter(|_| cause.kind != damage_type::THORNS && cause.direct == cause.attacker) {
         thorns(s, target, a);
     }
+    let harm = crate::progress::Harm { lost: old - left.max(0.0), dealt: full, taken: amount, absorbed, blocked: false };
+    crate::progress::hurt(s, target, cause, harm);
     if dead {
         die(s, target, cause);
     } else if !s.players.contains_key(&target) {
@@ -424,9 +427,12 @@ fn totem(s: &mut Server, id: EntityId, cause: Cause) -> bool {
     let list = &crate::stats::component(&b.equipment[hand], "death_protection")["death_effects"];
     if let Some(p) = s.players.get(&id) {
         let slot = p.inventory.hand_slot(hand as i32);
-        let mut left = p.inventory.slots[slot].clone();
+        let held = p.inventory.slots[slot].clone();
+        let mut left = held.clone();
         left.take(1);
         s.set_slot(id, slot, left);
+        crate::progress::used(s, id, held.id);
+        crate::progress::trigger(s, id, "used_totem", crate::progress::Facts { item: Some(&held), ..Default::default() });
     } else if let Some(b) = s.body_mut(id) {
         b.equipment[hand] = ItemStack::EMPTY;
     }
@@ -442,6 +448,7 @@ fn die(s: &mut Server, id: EntityId, cause: Cause) {
     let cause = Cause { attacker: cause.attacker.or(recent.filter(|_| !s.players.contains_key(&id))), ..cause };
     let message = death_message(s, id, cause, recent);
     s.fire(&mut Event::Death { entity: id, killer: cause.attacker.or(recent) });
+    crate::progress::killed(s, id, Cause { attacker: cause.attacker.or(recent), ..cause });
     let rules = s.rules.clone();
     let Some(p) = s.players.get_mut(&id) else {
         if is_living(s, id) {
@@ -893,6 +900,8 @@ fn land(s: &mut Server, id: EntityId) {
     let Some(b) = s.body_mut(id).filter(|b| b.fall_distance > 0.0) else { return };
     let distance = b.fall_distance;
     let (dim, pos) = (b.dim, b.pos);
+    crate::progress::landed(s, id, distance);
+    let Some(b) = s.body(id) else { return };
     let safe = attribute(b, attr::SAFE_FALL_DISTANCE);
     let multiplier = attribute(b, attr::FALL_DAMAGE_MULTIPLIER);
     let ground = s.block(dim, block_pos([pos[0], pos[1] - 0.2, pos[2]]));
@@ -953,6 +962,7 @@ pub fn moved(s: &mut Server, id: EntityId, from: Vec3, to: Vec3, on_ground: bool
             hurt(s, id, damage as f32, Cause::new(damage_type::FLY_INTO_WALL));
         }
     }
+    crate::progress::moved(s, id, from, to, jumped);
     if on_ground {
         land(s, id);
     }

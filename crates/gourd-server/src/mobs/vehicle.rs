@@ -76,6 +76,7 @@ pub fn mount(s: &mut Server, rider: EntityId, vehicle: EntityId) -> bool {
         let k = Packet::new(gourd_data::packet::play_s2c::UPDATE_ATTRIBUTES).varint(vehicle);
         p.send(k.list(list.into_iter(), |p, (id, v)| p.varint(id as i32).f64(v).varint(0)));
     }
+    crate::progress::mounted(s, vehicle);
     true
 }
 

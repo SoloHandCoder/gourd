@@ -141,6 +141,7 @@ static SHAPES: &[(&str, Shape)] = &[
     ("dye", COLORS),
     ("dyed_color", Int),
     ("map_id", VarInt),
+    ("map_decorations", Nbt),
     ("charged_projectiles", List(&Item)),
     ("bundle_contents", List(&Item)),
     (

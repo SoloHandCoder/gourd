@@ -41,6 +41,8 @@ pub struct Server {
     pub access: crate::access::Access,
     pub rules: crate::rules::Rules,
     pub timing: Timing,
+    /// Drawn maps, see `maps.rs`.
+    pub maps: crate::maps::Maps,
     pub plugins: crate::plugins::Plugins,
     pub net: Arc<NetShared>,
     /// Set to stop after the current tick. Shared with signal handlers and tests.
@@ -51,6 +53,21 @@ pub struct Server {
     net_rx: tokio::sync::mpsc::UnboundedReceiver<NetEvent>,
     console: mpsc::Receiver<String>,
     _runtime: tokio::runtime::Runtime,
+}
+
+/// Waits until the system or Ctrl+C asks the server to end, so that it can save first.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} }
+        return;
+    }
+    ctrl_c.await;
 }
 
 /// How long recent ticks took.
@@ -96,9 +113,8 @@ impl Server {
         });
         let s = stop.clone();
         runtime.spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                s.store(true, Ordering::Relaxed);
-            }
+            shutdown_signal().await;
+            s.store(true, Ordering::Relaxed);
         });
         let mut server = Server {
             worlds: Dim::ALL.map(World::new),
@@ -119,6 +135,7 @@ impl Server {
             captured: Default::default(),
             access: crate::access::Access::load(&config),
             rules: crate::rules::Rules { pvp: config.pvp, ..crate::rules::Rules::load(&config) },
+            maps: Default::default(),
             timing: Timing::default(),
             plugins: Default::default(),
             net: net.clone(),
@@ -210,6 +227,8 @@ impl Server {
         crate::survival::tick(self);
         crate::containers::tick(self);
         crate::plugins::tick(self);
+        crate::progress::tick(self);
+        crate::maps::tick(self);
         self.tick_players();
         self.tick_chunks();
         self.track_entities();

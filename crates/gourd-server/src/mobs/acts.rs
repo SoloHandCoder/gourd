@@ -3,6 +3,7 @@ use super::table::{Shot, Target, def};
 use super::{Look, drop_xp, fangs, looks, spawn_mob, spawn_with};
 use crate::entity::{EntityId, Kind, Vec3, distance};
 use crate::physics;
+use crate::progress::Facts;
 use crate::server::Server;
 use crate::survival::{self, Cause, hurt};
 use gourd_data::{damage_type, effect, entity as e, item, packet::play_s2c as s2c, sound, state};
@@ -244,19 +245,24 @@ fn breed(s: &mut Server, a: EntityId, b: EntityId) {
     let (dim, pos, kind) = (one.body.dim, one.body.pos, one.body.kind);
     let child = if kind != two.body.kind { e::MULE } else { kind };
     let look = Look { sheared: false, color: mix(ma.look.color, mb.look.color), ..parent.look.clone() };
+    let feeder = ma.fed_by.or(mb.fed_by);
     let (tame, owner) = (ma.tame && one.body.ty().supers.contains(&"TamableAnimal"), ma.owner);
     for id in [a, b] {
         if let Some(m) = s.mob_mut(id) {
-            (m.love, m.age) = (0, 6000);
+            (m.love, m.age, m.fed_by) = (0, 6000, None);
         }
     }
-    spawn_with(s, dim, pos, child, |_, m| {
+    let born = spawn_with(s, dim, pos, child, |_, m| {
         if child != e::MULE {
             m.look = look;
         }
         (m.tame, m.owner, m.persistent) = (tame, owner, true);
         m.make_baby();
     });
+    if let Some(p) = feeder {
+        crate::progress::count(s, p, "animals_bred", 1);
+        crate::progress::trigger(s, p, "bred_animals", Facts { entity: born, parents: Some((a, b)), ..Default::default() });
+    }
     drop_xp(s, dim, pos, random_range(1..=7));
 }
 /// Wool colour of a lamb: the dyes mixed if there is a recipe for it, else one of the parents'.
@@ -297,6 +303,7 @@ fn buck(s: &mut Server, id: EntityId) {
             m.owner = owner;
         }
         event(s, id, 7);
+        crate::progress::trigger(s, rider, "tame_animal", Facts { entity: Some(id), ..Default::default() });
     } else {
         m.temper += 5;
         super::dismount(s, rider);

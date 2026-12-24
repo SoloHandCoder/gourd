@@ -5,6 +5,7 @@
 //! everything after it, `a|b` a choice of words and `<name:a|b>` a choice that is stored like an argument.
 //! `<name:type@list>` completes from a list only the server knows, see [`server_list`].
 mod admin;
+mod advancement;
 pub mod args;
 mod player;
 pub mod select;
@@ -411,6 +412,7 @@ fn server_list(s: &Server, list: &str) -> Vec<String> {
         "not_listed" => online().filter(|p| !a.whitelisted(p.uuid)).map(|p| p.name.clone()).collect(),
         "whitelist" => a.whitelist.iter().map(|u| u.name.clone()).collect(),
         "commands" => s.commands.list(4).map(|c| c.0.to_owned()).collect(),
+        "advancements" => crate::progress::TREE.all.iter().map(|a| format!("minecraft:{}", a.id)).collect(),
         "sounds" => gourd_data::registry("sound_event").iter().map(|n| format!("minecraft:{n}")).collect(),
         "mobs" => world::summonable().map(|e| format!("minecraft:{}", e.name)).collect(),
         _ => vec![],
@@ -454,6 +456,7 @@ impl Server {
 pub fn register(s: &mut Server) {
     let c = &mut s.commands;
     admin::register(c);
+    advancement::register(c);
     player::register(c);
     world::register(c);
 }
