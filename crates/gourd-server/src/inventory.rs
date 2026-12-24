@@ -49,6 +49,18 @@ impl Inventory {
     }
 }
 
+/// Is a number of an item within the limits clients insist on?
+fn sane(id: u16, wire: &[u8]) -> bool {
+    use gourd_data::component::*;
+    let min = match id {
+        DAMAGE => 0,
+        MAX_DAMAGE | MAX_STACK_SIZE => 1,
+        _ => return true,
+    };
+    let max = if id == MAX_STACK_SIZE { 99 } else { i32::MAX };
+    gourd_protocol::Reader::new(wire).varint().is_ok_and(|n| (min..=max).contains(&n))
+}
+
 impl Server {
     /// Sends the whole inventory window.
     pub fn send_inventory(&mut self, id: EntityId) {
@@ -81,13 +93,15 @@ impl Server {
         let Some(p) = self.players.get_mut(&id) else { return };
         // component data we can't read would be passed on to other clients and could crash them
         let sent = item.components.added.len();
-        item.components.added.retain(|(c, wire)| gourd_protocol::component::to_nbt(*c, wire).is_some());
+        item.components.added.retain(|(c, wire)| gourd_protocol::component::to_nbt(*c, wire).is_some() && sane(*c, wire));
         let refused = item.components.added.len() < sent;
         if !p.creative() || item.count > item.max_stack() {
             return;
         }
         if slot == -1 {
-            self.throw_item(id, item);
+            if p.guard.drops.allow(crate::guard::DROP_LIMIT) {
+                self.throw_item(id, item);
+            }
         } else if (1..=45).contains(&slot) {
             p.inventory.slots[slot as usize] = item;
             crate::containers::client_set(self, id, slot as usize);

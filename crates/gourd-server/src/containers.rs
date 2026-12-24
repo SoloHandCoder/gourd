@@ -44,7 +44,7 @@ enum Source {
 #[derive(Clone, Debug)]
 pub struct Menu {
     /// Window number, 1-100.
-    id: i32,
+    pub id: i32,
     pub kind: Kind,
     pub dim: Dim,
     /// The block it belongs to; meaningless for custom menus.

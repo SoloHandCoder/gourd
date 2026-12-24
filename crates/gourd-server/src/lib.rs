@@ -21,6 +21,7 @@ pub mod entity;
 pub mod events;
 pub mod fluids;
 pub mod golems;
+pub mod guard;
 pub mod interact;
 pub mod inventory;
 pub mod items;

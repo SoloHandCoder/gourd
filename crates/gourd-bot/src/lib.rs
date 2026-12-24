@@ -403,7 +403,22 @@ impl Bot {
     pub fn command(&mut self, c: &str) {
         self.send(Packet::new(play_c2s::CHAT_COMMAND).string(c));
     }
+    /// Goes there in a straight line, no faster than servers allow.
     pub fn move_to(&mut self, pos: [f64; 3], on_ground: bool) {
+        const STEP: f64 = 3.0;
+        loop {
+            let d: [f64; 3] = std::array::from_fn(|i| pos[i] - self.pos[i]);
+            let far = d.iter().map(|d| d * d).sum::<f64>().sqrt();
+            if far <= 9.0 {
+                break;
+            }
+            self.jump_to(std::array::from_fn(|i| self.pos[i] + d[i] * STEP / far), on_ground);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.jump_to(pos, on_ground);
+    }
+    /// Claims to be somewhere, however far that is.
+    pub fn jump_to(&mut self, pos: [f64; 3], on_ground: bool) {
         self.pos = pos;
         self.send(Packet::new(play_c2s::MOVE_PLAYER_POS).f64(pos[0]).f64(pos[1]).f64(pos[2]).u8(on_ground as u8));
     }

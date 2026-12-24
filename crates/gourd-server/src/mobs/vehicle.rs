@@ -118,11 +118,12 @@ pub fn move_vehicle(s: &mut Server, player: EntityId, pos: Vec3, yaw: f32, pitch
             _ => false,
         };
     let sane = pos.iter().all(|c| c.is_finite() && c.abs() < 3.2E7) && yaw.is_finite() && pitch.is_finite();
-    if !steers || !sane || distance(b.pos, pos) > 10.0 {
+    let id = b.id;
+    if !steers || !sane || !crate::guard::vehicle_moves(s, player, id, pos) {
+        let (Some(p), Some(b)) = (s.players.get(&player), s.body(id)) else { return };
         let k = Packet::new(gourd_data::packet::play_s2c::MOVE_VEHICLE);
         return p.send(b.pos.into_iter().fold(k, Packet::f64).f32(b.yaw).f32(b.pitch));
     }
-    let id = b.id;
     if let Some(b) = s.body_mut(id) {
         // velocity would be sent back to the rider's client, which adds it to its own
         b.vel = [0.0; 3];

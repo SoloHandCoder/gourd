@@ -26,6 +26,8 @@ pub struct Config {
     /// Reload a plugin when its file changes. Handy while writing one.
     pub plugin_auto_reload: bool,
     pub pvp: bool,
+    /// Players who hang in the air without being able to fly are kicked unless this is on.
+    pub allow_flight: bool,
     /// Animals and monsters appear by themselves.
     pub spawn_mobs: bool,
     pub whitelist: bool,
@@ -72,6 +74,7 @@ impl Default for Config {
             plugin_dir: "plugins".into(),
             plugin_auto_reload: false,
             pvp: true,
+            allow_flight: false,
             spawn_mobs: true,
             whitelist: false,
             compression_threshold: 256,

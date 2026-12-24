@@ -24,7 +24,7 @@ pub use looks::Look;
 pub use save::{bring_to_life, change, describe, spawn_nbt};
 pub use spawning::Habitat;
 pub use spawning::{populate, sky_darkness};
-pub use vehicle::{Vehicle, attack as attack_vehicle, dismount, mount, move_vehicle, paddle};
+pub use vehicle::{Vehicle, attack as attack_vehicle, dismount, is_vehicle, mount, move_vehicle, paddle};
 
 use crate::entity::{Body, Entity, EntityId, Kind, Vec3};
 use crate::server::Server;

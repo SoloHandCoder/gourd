@@ -54,7 +54,8 @@ pub fn is_free(w: &World, b: Aabb) -> bool {
     block_boxes(w, b).is_empty()
 }
 
-fn clip(boxes: &[Aabb], b: &mut Aabb, axis: usize, mut d: f64) -> f64 {
+/// Moves a box along an axis until it touches another; returns how far it got.
+pub(crate) fn clip(boxes: &[Aabb], b: &mut Aabb, axis: usize, mut d: f64) -> f64 {
     let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
     for o in boxes {
         if [u, v].iter().all(|&i| o.min[i] < b.max[i] - 1e-7 && o.max[i] > b.min[i] + 1e-7) {

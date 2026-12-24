@@ -65,6 +65,8 @@ pub struct Player {
     pub trade: Option<crate::mobs::trade::Session>,
     /// Health, hunger, experience, effects: see `survival.rs`.
     pub vitals: crate::survival::Vitals,
+    /// Keeps an eye on what the client sends, see `guard.rs`.
+    pub guard: crate::guard::Guard,
     /// Things shown to this player only, see `viewer.rs`.
     pub viewer: crate::viewer::Viewer,
     /// Advancements, statistics, known recipes.
@@ -192,6 +194,7 @@ impl Server {
             enchant_seed: rand::random(),
             trade: None,
             vitals: Default::default(),
+            guard: Default::default(),
             viewer: Default::default(),
             progress: Default::default(),
             dead: false,
@@ -337,6 +340,7 @@ impl Server {
         p.teleport = Some(t);
         (p.body.pos, p.body.yaw, p.body.pitch, p.body.head_yaw) = (pos, yaw, pitch, yaw);
         p.body.fall_distance = 0.0;
+        p.guard.moved_to(pos);
         let mut k = Packet::new(s2c::PLAYER_POSITION).varint(t);
         for c in pos.into_iter().chain([0.0; 3]) {
             k = k.f64(c);
