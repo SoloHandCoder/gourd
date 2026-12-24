@@ -143,10 +143,11 @@ fn pyramid(p: &mut Pen, r: &mut Rng) {
         (dot(1, 1, 2), STONE),
         (dot(1, 2, 2), state::SANDSTONE_SLAB),
         ([4, 3, 5, 4, 3, 17], STONE),
-        ([3, 1, 5, 4, 2, 16], AIR),
     ] {
         both(p, b, s);
     }
+    p.fill([3, 1, 5, 4, 2, 16], AIR);
+    p.fill([15, 1, 5, 16, 2, 16], AIR);
     p.put(2, 1, 2, stairs("west"));
     p.put(18, 1, 2, stairs("east"));
     for z in (5..=17).step_by(2) {

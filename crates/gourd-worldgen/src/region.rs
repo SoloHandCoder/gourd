@@ -118,6 +118,8 @@ pub struct Region<'a> {
     pub record: Option<Vec<BlockPos>>,
     /// Randomness for blocks that decide on their own shape.
     pub random: Rng,
+    /// Lakes and geodes are older than structures, although they are made later: they leave them alone.
+    pub spare_structures: bool,
 }
 
 impl<'a> Region<'a> {
@@ -140,7 +142,12 @@ impl<'a> Region<'a> {
             flows: vec![],
             record: None,
             random,
+            spare_structures: false,
         }
+    }
+    fn spared(&self, cell: usize, i: usize) -> bool {
+        let built = &self.bases[cell / self.sections].extras.built;
+        self.spare_structures && !built.is_empty() && built[cell % self.sections * 64 + i / 64] >> (i % 64) & 1 == 1
     }
     #[inline]
     fn chunk(&self, x: i32, z: i32) -> Option<usize> {
@@ -202,6 +209,7 @@ impl<'a> Region<'a> {
     pub fn swap(&mut self, p: BlockPos, s: State) {
         if let Some((c, i)) = self.cell(p)
             && self.cells[c].get(i) != s
+            && !self.spared(c, i)
         {
             Arc::make_mut(&mut self.cells[c]).set(i, s);
         }
@@ -212,7 +220,7 @@ impl<'a> Region<'a> {
             v.push(p);
         }
         let old = self.cells[c].get(i);
-        if old == s {
+        if old == s || self.spared(c, i) {
             return true;
         }
         Arc::make_mut(&mut self.cells[c]).set(i, s);

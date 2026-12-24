@@ -81,13 +81,14 @@ fn stairs(s: State, near: &dyn Fn(Dir) -> State) -> State {
     with(s, "shape", new)
 }
 
-/// Whether the face of a block at a height covers a rectangle, given in sixteenths.
+/// Whether the top (`y` = 1) or bottom of a block covers a rectangle, given in sixteenths. Fences are higher than a block.
 fn covers(s: State, y: f64, [x0, z0, x1, z1]: [i32; 4]) -> bool {
-    let n = |v: i32| v as f64 / 16.0;
-    let hit = |b: &Aabb| {
-        (if y == 0.0 { b.min[1] == 0.0 } else { b.max[1] == y }) && b.min[0] <= n(x0) && b.min[2] <= n(z0) && b.max[0] >= n(x1) && b.max[2] >= n(z1)
+    let boxes = shape(info(s).collision);
+    let hit = |b: &Aabb, x: f64, z: f64| {
+        (if y == 0.0 { b.min[1] <= 0.0 } else { b.max[1] >= y }) && b.min[0] < x && b.min[2] < z && b.max[0] > x && b.max[2] > z
     };
-    shape(info(s).collision).iter().any(hit)
+    let middle = |v: i32| (v as f64 + 0.5) / 16.0;
+    (x0..x1).all(|x| (z0..z1).all(|z| boxes.iter().any(|b| hit(b, middle(x), middle(z)))))
 }
 
 fn wall(s: State, near: &dyn Fn(Dir) -> State) -> State {

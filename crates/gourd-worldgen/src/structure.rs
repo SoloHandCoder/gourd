@@ -296,6 +296,8 @@ pub struct Extras {
     pub joints: Vec<BlockPos>,
     /// Features that belong to structures: step and number of the structure, position.
     pub features: Vec<(usize, usize, Features)>,
+    /// A bit per block of the chunk that belongs to a structure, empty without any.
+    pub built: Vec<u64>,
     /// Heights like in `Region`, after building.
     pub heights: Option<Box<[[i16; 256]; 4]>>,
 }
@@ -655,6 +657,10 @@ impl crate::template::Place for Site<'_> {
     fn set(&mut self, p: BlockPos, s: State) -> bool {
         let Some((section, i)) = self.cell(p) else { return false };
         Arc::make_mut(&mut self.base.states[section]).set(i, s);
+        if self.out.built.is_empty() {
+            self.out.built = vec![0; self.base.states.len() * 64];
+        }
+        self.out.built[section * 64 + i / 64] |= 1 << (i % 64);
         self.out.entities.retain(|e| e.0 != p);
         true
     }

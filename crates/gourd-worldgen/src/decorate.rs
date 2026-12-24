@@ -128,6 +128,7 @@ impl Decorations {
         kinds.dedup();
         let built = &bases[4].extras.features;
         for (step, features) in self.steps.iter().enumerate() {
+            w.spare_structures = step < 3;
             for (_, index, features) in built.iter().filter(|b| b.0 == step) {
                 r.set_feature_seed(seed, *index, step);
                 for (f, p) in features {

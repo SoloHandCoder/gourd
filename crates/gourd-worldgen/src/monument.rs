@@ -198,9 +198,6 @@ struct Hull {
 }
 
 impl Part for Hull {
-    fn reach(&self) -> i32 {
-        5
-    }
     fn build(&self, w: &mut Site, r: &mut Rng) {
         let sea = w.t.heights.sea;
         let mut b = Brush { p: Pen::new(w, self.frame), at: [0; 3], size: [58, 58] };
@@ -644,7 +641,7 @@ fn hull(b: &mut Brush) {
     for (x, low, high) in
         [(15, 0, 0), (23, 2, 2), (22, 3, 3), (21, 4, 4), (17, 5, 5), (16, 6, 6), (15, 7, 9), (16, 10, 10), (17, 11, 11), (21, 12, 12)]
     {
-        let end = if high == 0 || low >= 4 { 28 } else { 28 - low };
+        let end = if low == 2 || low == 3 { 26 } else { 28 };
         b.two(GRAY, [x, low, 21, end, high, 21]);
     }
     b.two(LIGHT, [28, 4, 20, 28, 4, 21]);
