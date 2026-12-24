@@ -121,8 +121,8 @@ enum Test {
     /// Empty: is in any team.
     Team(String),
     Scores(Vec<(String, Range)>),
-    /// Done, or for one criterion of it.
-    Advancements(Vec<(String, Option<String>, bool)>),
+    /// Advancements by name: done or not, or which of their criteria are.
+    Advancements(Vec<(String, Json)>),
     Predicate(Json),
     Nbt(Nbt),
 }
@@ -241,21 +241,7 @@ impl Selector {
                         })?;
                         f.tests.push((true, Test::Scores(all)));
                     }
-                    "advancements" => {
-                        let mut all = vec![];
-                        block(c, |c, name| {
-                            let name = gourd_data::strip_ns(&name).to_owned();
-                            if c.peek() == Some('{') {
-                                return block(c, |c, criterion| {
-                                    all.push((name.clone(), Some(criterion), truth(c)?));
-                                    Ok(())
-                                });
-                            }
-                            all.push((name, None, truth(c)?));
-                            Ok(())
-                        })?;
-                        f.tests.push((true, Test::Advancements(all)));
-                    }
+                    "advancements" => f.tests.push((true, Test::Advancements(advancements(c)?))),
                     "type" => {
                         let tag = c.eat('#');
                         let name = c.id();
@@ -354,6 +340,25 @@ fn truth(c: &mut Cursor) -> Parsed<bool> {
         w => start.fail(tr!("parsing.bool.invalid", w)),
     }
 }
+/// `{story/root=true,story/mine_stone={get_stone=false}}`
+fn advancements(c: &mut Cursor) -> Parsed<Vec<(String, Json)>> {
+    let mut all = vec![];
+    block(c, |c, name| {
+        let want = if c.peek() == Some('{') {
+            let mut criteria = serde_json::Map::new();
+            block(c, |c, criterion| {
+                criteria.insert(criterion, truth(c)?.into());
+                Ok(())
+            })?;
+            criteria.into()
+        } else {
+            truth(c)?.into()
+        };
+        all.push((gourd_data::strip_ns(&name).to_owned(), want));
+        Ok(())
+    })?;
+    Ok(all)
+}
 impl Test {
     fn holds(&self, s: &Server, b: &Body) -> bool {
         let player = s.players.get(&b.id);
@@ -365,14 +370,12 @@ impl Test {
             Test::Name(n) => s.name_of(b.id) == *n,
             Test::GameMode(m) => player.is_some_and(|p| p.gamemode == *m),
             Test::Level(r) => player.is_some_and(|p| r.has(p.vitals.xp_level as f64)),
+            Test::Advancements(list) => player.is_some_and(|p| list.iter().all(|(id, want)| p.progress.fits(id, want))),
             Test::Pitch(r) => r.has(b.pitch as f64),
             Test::Yaw(r) => r.has((b.yaw as f64 + 180.0).rem_euclid(360.0) - 180.0),
             Test::Scores(all) => {
                 let name = s.score_name(b.id);
                 all.iter().all(|(o, r)| s.scoreboard.get(&name, o).is_some_and(|v| r.has(v as f64)))
-            }
-            Test::Advancements(all) => {
-                player.is_some() && all.iter().all(|(a, criterion, want)| crate::predicate::advancement(s, b.id, a, criterion.as_deref()) == *want)
             }
             Test::Predicate(p) => crate::predicate::entity(s, p, b),
             Test::Nbt(n) => super::data::entity_nbt(s, b.id).is_some_and(|have| super::nbt::matches(n, &have)),

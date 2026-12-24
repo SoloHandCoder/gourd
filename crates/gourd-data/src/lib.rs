@@ -27,6 +27,11 @@ json!(
     "recipes.json"
 );
 json!(
+    /// Every advancement, by id without namespace (`story/root`).
+    ADVANCEMENTS,
+    "advancements.json"
+);
+json!(
     /// Every loot table, by path (`blocks/stone`, `entities/zombie`, `chests/...`).
     LOOT_TABLES,
     "loot_tables.json"
@@ -261,6 +266,19 @@ pub fn shape(id: u16) -> &'static [Aabb] {
 /// Looks a block up by name; the `minecraft:` namespace is optional.
 pub fn block_by_name(name: &str) -> Option<&'static Block> {
     TABLE.names.get(strip_ns(name)).map(|&i| block(i))
+}
+/// Colour id of a block on maps, 0 for blocks that don't show.
+pub fn map_color(state: State) -> u8 {
+    static T: LazyLock<Vec<u8>> = LazyLock::new(|| {
+        let v: Vec<Value> = serde_json::from_str(include_str!("../../../data/map_colors.json")).expect("map_colors.json");
+        let one = |v: &Value| v.as_u64().unwrap() as u8;
+        let states = |(b, v): (&Block, &Value)| match v {
+            Value::Array(a) => a.iter().map(one).collect(),
+            v => vec![one(v); b.states as usize],
+        };
+        blocks().iter().zip(&v).flat_map(states).collect()
+    });
+    T.get(state as usize).copied().unwrap_or(0)
 }
 /// Which note block sound a block makes, such as `harp`.
 pub fn instrument(state: State) -> &'static str {

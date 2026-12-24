@@ -292,12 +292,22 @@ mod tests {
 
     #[test]
     fn chains_and_conditions() {
-        let mut s = Server::start(Config::for_tests()).unwrap();
+        let mut s = Server::start(Config {
+            address: "127.0.0.1:0".into(),
+            online_mode: false,
+            world_type: "flat".into(),
+            world_dir: String::new(),
+            plugin_dir: String::new(),
+            spawn_mobs: false,
+            ..Config::default()
+        })
+        .unwrap();
         s.load_chunk_now(Dim::Overworld, (0, 0));
         let at = |x: i32| (x, 100, 1);
         let place = |s: &mut Server, x: i32, block: &str, command: &str| {
             s.set_block(Dim::Overworld, at(x), gourd_data::parse_state(block).unwrap());
             set(s, Source::Block(Dim::Overworld, at(x)), "Command", command);
+            set(s, Source::Block(Dim::Overworld, at(x)), "auto", block.starts_with("chain"));
         };
         place(&mut s, 1, "command_block[facing=east]", "/setblock 5 100 5 stone");
         place(&mut s, 2, "chain_command_block[facing=east,conditional=true]", "setblock 6 100 5 stone");

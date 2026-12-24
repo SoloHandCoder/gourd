@@ -3,6 +3,7 @@
 //! Every method that changes something queues the packets for it; [`tick`] sends them to everybody. Clients only know
 //! objectives that are shown somewhere. Scores belong to names: of players, uuids of other entities, or made up ones.
 use crate::entity::EntityId;
+use crate::progress::Stat;
 use crate::server::Server;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_protocol::{Nbt, Packet, Text, compound};
@@ -91,6 +92,8 @@ impl Format {
 #[derive(Clone, Debug)]
 pub struct Objective {
     pub criteria: String,
+    /// The statistic it counts, if `criteria` is one.
+    stat: Option<Stat>,
     pub title: Text,
     /// Shows hearts instead of numbers in the player list.
     pub hearts: bool,
@@ -180,7 +183,14 @@ impl Scoreboard {
         if self.objectives.contains_key(name) {
             return false;
         }
-        let o = Objective { criteria: criteria.into(), title, hearts: criteria == "health", auto_display: false, format: None };
+        let o = Objective {
+            criteria: criteria.into(),
+            stat: Stat::parse(criteria),
+            title,
+            hearts: criteria == "health",
+            auto_display: false,
+            format: None,
+        };
         self.objectives.insert(name.into(), o);
         self.scores.insert(name.into(), BTreeMap::new());
         true
@@ -282,6 +292,12 @@ impl Scoreboard {
     pub fn count(&mut self, owner: &str, criteria: &str, by: i32) {
         for name in self.with_criteria(criteria) {
             self.add(owner, &name, by);
+        }
+    }
+    /// The same for a statistic. Called very often, so the usual case that nobody counts it is cheap.
+    pub fn count_stat(&mut self, owner: &str, stat: Stat, by: i32) {
+        if self.objectives.values().any(|o| o.stat == Some(stat)) {
+            self.count(owner, &stat.criterion(), by);
         }
     }
     fn with_criteria(&self, criteria: &str) -> Vec<String> {

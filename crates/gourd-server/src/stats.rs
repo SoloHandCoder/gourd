@@ -1,6 +1,7 @@
 //! Numbers behind living things and their gear: attributes, enchantments and durability.
 use crate::entity::{Body, EntityId};
 use crate::inventory::OFFHAND;
+use crate::progress::{Facts, Stat};
 use crate::server::Server;
 use gourd_data::{ITEM_COMPONENTS, component, enchantment, id_of, in_tag, registry, strip_ns};
 use gourd_protocol::{ItemStack, Nbt, Packet, Reader, compound};
@@ -288,6 +289,7 @@ pub fn wear(item: &mut ItemStack, amount: i32) -> bool {
 impl Server {
     /// Wears out what an entity has in an equipment slot (0 main hand, 1 off hand, 2-5 feet to head).
     pub fn wear_equipment(&mut self, id: EntityId, slot: usize, amount: i32) {
+        let mut worn = ItemStack::EMPTY;
         let broke = if let Some(p) = self.players.get_mut(&id) {
             if p.creative() {
                 return;
@@ -295,14 +297,19 @@ impl Server {
             let at = [p.inventory.hand_slot(0), OFFHAND, 8, 7, 6, 5][slot];
             let mut item = p.inventory.slots[at].clone();
             let broke = wear(&mut item, amount);
+            worn.clone_from(&p.inventory.slots[at]);
+            let left = max_damage(&item) - item.damage();
             if item != p.inventory.slots[at] {
                 self.set_slot(id, at, item);
+                let left = if broke { 0 } else { left as i64 };
+                crate::progress::trigger(self, id, "item_durability_changed", Facts { item: Some(&worn), number: left, ..Default::default() });
             }
             broke
         } else {
             self.body_mut(id).is_some_and(|b| wear(&mut b.equipment[slot], amount))
         };
         if broke {
+            crate::progress::award(self, id, Stat::new(crate::progress::Kind::Broken, worn.id), 1);
             self.entity_event(id, [47, 48, 52, 51, 50, 49][slot]);
         }
     }

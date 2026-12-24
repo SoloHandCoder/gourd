@@ -103,6 +103,7 @@ pub fn add(s: &mut Server, target: EntityId, e: Effect) -> bool {
     show(b);
     if let Some(p) = s.players.get(&target) {
         p.send(e.packet(target));
+        crate::progress::trigger(s, target, "effects_changed", Default::default());
     }
     true
 }

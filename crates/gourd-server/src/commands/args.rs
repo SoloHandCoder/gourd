@@ -978,7 +978,13 @@ impl Arg {
                 let tag = *tags && c.eat('#');
                 match c.id() {
                     "" => return start.fail(tr!("argument.id.invalid")),
-                    n if tag => Value::Str(format!("#{n}")),
+                    n if tag
+                        && gourd_data::NAMES[*kind]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|v| v.as_str().and_then(|v| v.strip_prefix('#')) == Some(n))) =>
+                    {
+                        Value::Str(format!("#{n}"))
+                    }
                     n if gourd_data::NAMES[*kind].as_array().is_some_and(|a| a.iter().any(|v| v == n)) => Value::Str(n.to_owned()),
                     n => return start.fail(tr!("argument.resource.not_found", format!("minecraft:{n}"), format!("minecraft:worldgen/{kind}"))),
                 }
@@ -1093,7 +1099,11 @@ impl Arg {
             Arg::GameMode => GameMode::NAMES.map(Into::into).to_vec(),
             Arg::Dimension => Dim::ALL.map(|d| format!("minecraft:{}", d.name())).to_vec(),
             Arg::Entry(r) | Arg::Entries(r) => ids(r),
-            Arg::Named(_, kind, _) => super::server_list(s, &format!("{kind}s")),
+            Arg::Named(_, kind, tags) => {
+                let mut all = super::server_list(s, &format!("{kind}s"));
+                all.retain(|n| *tags || !n.starts_with('#'));
+                all
+            }
             Arg::Particle => ids("particle_type"),
             Arg::Objective => s.scoreboard.objectives().keys().cloned().collect(),
             Arg::Team => s.scoreboard.teams().keys().cloned().collect(),
@@ -1150,7 +1160,7 @@ mod tests {
         assert_eq!(t["extra"][1]["bold"], true);
         assert_eq!(text("hello").unwrap()["text"], "hello");
         for bad in
-            ["{text:a,color:nope}", "{bold:true}", "[]", "{text:a", r#"{text:a,click_event:{action:open_url,url:"file:///x"}}"#, "{text:a,font:x}"]
+            ["{text:a,color:nope}", "{bold:true}", "[]", "{text:a", r#"{text:a,click_event:{action:open_url,url:"file:///x"}}"#, "{text:a,fnt:x}"]
         {
             assert!(text(bad).is_err(), "{bad}");
         }
@@ -1160,7 +1170,7 @@ mod tests {
         assert!(matches!(parse(Arg::from_spec("int(1..64)"), "64"), Ok(Value::Int(64))));
         assert!(parse(Arg::from_spec("int(1..64)"), "65").is_err() && parse(Arg::from_spec("int(1..)"), "0").is_err());
         assert!(matches!(parse(Arg::from_spec("time"), "1.5s"), Ok(Value::Int(30))));
-        assert!(matches!(parse(Arg::Block, "minecraft:oak_log[axis=x]"), Ok(Value::Block(_))));
+        assert!(matches!(parse(Arg::Block, "minecraft:oak_log[axis=x]"), Ok(Value::Block(..))));
         assert_eq!(
             parse(Arg::Block, "oak_log[axis=q]").unwrap_err().message.to_plain(),
             "Block minecraft:oak_log does not accept 'q' for axis property"

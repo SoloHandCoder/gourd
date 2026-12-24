@@ -22,7 +22,7 @@ mod terrain;
 mod tree;
 
 use decorate::{AROUND, Decorations};
-use density::Scratch;
+use density::{Scratch, Vol};
 use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator};
 use region::Diff;
 use std::collections::HashMap;
@@ -130,6 +130,11 @@ impl Generator for NormalGenerator {
     }
     fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk {
         self.dims[dim as usize].chunk(pos)
+    }
+    fn biome_map(&self, dim: Dim, (x, y, z): BlockPos, step: i32, size: usize) -> Option<Vec<u16>> {
+        let v = Vol { size: [size, 1, size], min: [x, y & !3, z], step: [step; 3] };
+        let cells = self.dims[dim as usize].terrain.cells(&v, &mut Scratch::default());
+        Some((0..size * size).map(|i| cells[i % size * size + i / size]).collect())
     }
     fn spawn(&self) -> BlockPos {
         // inland and away from rivers, as near to the middle of the world as possible

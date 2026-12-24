@@ -198,11 +198,11 @@ impl Server {
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 /// `2026-12-23 14:05:09 +0000` from seconds since 1970.
-fn format_date(t: i64) -> String {
+pub(crate) fn format_date(t: i64) -> String {
     let (day, s) = (t.div_euclid(86400), t.rem_euclid(86400));
     // civil date with years starting in March, so leap days come last
     let z = day + 719468;
@@ -216,7 +216,7 @@ fn format_date(t: i64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} +0000", s / 3600, s / 60 % 60, s % 60)
 }
 /// The inverse, with any UTC offset. `None` for `forever` and anything unreadable.
-fn parse_date(text: &str) -> Option<i64> {
+pub(crate) fn parse_date(text: &str) -> Option<i64> {
     let mut parts = text.split(' ');
     let (date, time, zone) = (parts.next()?, parts.next()?, parts.next().unwrap_or("+0000"));
     let nums = |s: &str, sep| s.split(sep).map(|n| n.parse::<i64>().ok()).collect::<Option<Vec<_>>>().filter(|v| v.len() == 3);

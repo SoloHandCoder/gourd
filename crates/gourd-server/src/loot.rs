@@ -15,10 +15,14 @@ use serde_json::Value;
 pub fn block_broken(s: &mut Server, player: EntityId, dim: Dim, pos: BlockPos, state: State) {
     let Some(p) = s.players.get(&player) else { return };
     let tool = p.inventory.held().clone();
-    if p.creative() || !s.rules.block_drops || !can_harvest(&tool, state) {
+    if p.creative() || !can_harvest(&tool, state) {
         return;
     }
     let luck = crate::effects::luck(&p.body);
+    crate::progress::harvested(s, player, pos, state, &tool);
+    if !s.rules.block_drops {
+        return;
+    }
     drop_with(s, dim, pos, state, Context { tool: Some(&tool), block: state, luck, ..Default::default() });
     if enchant(&tool, enchantment::SILK_TOUCH) == 0 {
         let points = ore_xp(state);
@@ -414,8 +418,8 @@ fn change<'a>(m: &'a Value, ctx: &Context<'a>, i: &mut ItemStack) {
             let list = select_enchantments(i, number(&m["levels"], ctx) as i32, &options(&m["options"]));
             put_enchantments(i, list);
         }
-        // maps to structures are not drawn yet, a blank map would be misleading
-        "exploration_map" => i.count = 0,
+        // needs the world: `maps::explore` does the rest
+        "exploration_map" => crate::maps::mark_explorer(i, m),
         "discard" => i.count = 0,
         "sequence" => each(&m["modifiers"]).filter(|m| holds(&m["condition"], ctx)).for_each(|m| change(m, ctx, i)),
         "filtered" => {

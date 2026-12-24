@@ -79,6 +79,8 @@ rules! {
     respawn_radius: i32 = 10,
     /// Tell players what their commands did.
     send_command_feedback: bool = true,
+    /// Announce advancements in chat.
+    show_advancement_messages: bool = true,
     show_death_messages: bool = true,
     spawn_mobs: bool = true,
     spawn_monsters: bool = true,

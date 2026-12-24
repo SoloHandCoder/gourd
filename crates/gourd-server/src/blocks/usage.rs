@@ -6,6 +6,7 @@ use super::{center, fire, grow, offset, random, roll, signs};
 use crate::entity::EntityId;
 use crate::inventory::HOTBAR;
 use crate::player::GameMode;
+use crate::progress::{Facts, count, trigger};
 use crate::server::Server;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{State, block, block_entity, block_of, flag, id_of, in_tag, info, item, item_components, prop, prop_int, prop_on, sound, state};
@@ -100,15 +101,20 @@ pub fn use_on(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, fa
     let may_build = pl.gamemode != GameMode::Adventure;
     let held = held(s, id, hand);
     if may_build && with_item(s, id, hand, dim, p, st, face, cursor, &held) {
+        crate::progress::used_on(s, id, &held, p);
         return true;
     }
     // what follows ignores the item, so only one hand gets to do it
-    hand == 0
+    let done = hand == 0
         && (crate::command_block::open(s, id, dim, p, st)
             || crate::redstone::use_block(s, id, dim, p, st)
             || crate::sleep::use_bed(s, id, dim, p)
             || crate::containers::open_block(s, id, dim, p)
-            || bare(s, id, dim, p, st, cursor, may_build))
+            || bare(s, id, dim, p, st, cursor, may_build));
+    if done {
+        crate::progress::clicked(s, id, p, st);
+    }
+    done
 }
 
 /// Blocks that want a certain item.
@@ -148,6 +154,7 @@ fn with_item(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st:
             if is(st, block::FLOWER_POT) {
                 s.set_block(dim, p, potted.default);
                 consume(s, id, hand);
+                count(s, id, "pot_flower", 1);
             }
         }
         "JukeboxBlock" if !prop_on(st, "has_record") => {
@@ -159,6 +166,7 @@ fn with_item(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st:
             s.set_block(dim, p, set_bool(st, "has_record", true));
             s.level_event(dim, p, 1010, song as i32, None);
             consume(s, id, hand);
+            count(s, id, "play_record", 1);
         }
         "RespawnAnchorBlock" if held.id == item::GLOWSTONE && !empty && prop_int(st, "charges") < 4 => {
             s.set_block(dim, p, set_int(st, "charges", prop_int(st, "charges") + 1));
@@ -353,6 +361,7 @@ fn eat_cake(s: &mut Server, id: EntityId) -> bool {
     p.vitals.food = (p.vitals.food + 2).min(20);
     p.vitals.saturation = (p.vitals.saturation + 0.4).min(p.vitals.food as f32);
     crate::survival::send_all(s, id);
+    count(s, id, "eat_cake_slice", 1);
     true
 }
 fn block_event(s: &Server, dim: Dim, p: BlockPos, a: u8, b: u8) {
@@ -536,6 +545,7 @@ fn cauldron(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st: 
         // washing colours off
         i if in_tag("item", "shulker_boxes", i) && i != item::SHULKER_BOX => {
             set_held(s, id, hand, ItemStack { id: item::SHULKER_BOX, ..held.clone() });
+            count(s, id, "clean_shulker_box", 1);
             s.set_block(dim, p, lower(1));
             return true;
         }
@@ -544,12 +554,14 @@ fn cauldron(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos, st: 
             let mut clean = held.clone();
             clean.clear_component(c);
             set_held(s, id, hand, clean);
+            count(s, id, "clean_armor", 1);
             s.set_block(dim, p, lower(1));
             return true;
         }
     };
     s.set_block(dim, p, new);
     exchange(s, id, hand, item);
+    count(s, id, if matches!(held.id, item::BUCKET | item::GLASS_BOTTLE) { "use_cauldron" } else { "fill_cauldron" }, 1);
     sound_all(s, dim, p, sound);
     true
 }
@@ -731,6 +743,7 @@ pub fn item_in_air(s: &mut Server, id: EntityId, hand: i32) -> bool {
             }
             s.set_block(dim, q, st);
             place_sound(s, dim, q, st, None);
+            crate::progress::placed(s, id, &held, q);
             consume(s, id, hand);
             true
         }
@@ -763,7 +776,9 @@ fn fill_bucket(s: &mut Server, id: EntityId, hand: i32, dim: Dim, p: BlockPos) -
     };
     s.set_block(dim, p, left);
     s.block_sound(dim, p, sound, 1.0, 1.0, Some(id));
-    exchange(s, id, hand, ItemStack::new(full, 1));
+    let full = ItemStack::new(full, 1);
+    exchange(s, id, hand, full.clone());
+    trigger(s, id, "filled_bucket", Facts { item: Some(&full), ..Default::default() });
     // things that only live in water may have lost it
     if left != 0 && !can_survive(s.world(dim), p, left) {
         s.destroy_block(dim, p, true);
@@ -818,6 +833,7 @@ fn pour(s: &mut Server, id: EntityId, hand: i32, dim: Dim, clicked: BlockPos, fa
         crate::mobs::spawn_mob(s, dim, [p.0 as f64 + 0.5, p.1 as f64, p.2 as f64 + 0.5], kind);
     }
     s.block_sound(dim, p, sound, 1.0, 1.0, Some(id));
+    crate::progress::placed(s, id, held, p);
     exchange(s, id, hand, ItemStack::new(item::BUCKET, 1));
     true
 }

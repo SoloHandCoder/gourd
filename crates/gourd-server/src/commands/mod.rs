@@ -10,6 +10,7 @@ macro_rules! tr {
 }
 
 mod admin;
+mod advancement;
 pub mod args;
 mod data;
 mod engine;
@@ -307,6 +308,7 @@ fn server_list(s: &Server, list: &str) -> Vec<String> {
         "not_listed" => online().filter(|p| !a.whitelisted(p.uuid)).map(|p| p.name.clone()).collect(),
         "whitelist" => a.whitelist.iter().map(|u| u.name.clone()).collect(),
         "commands" => s.commands.list(4).map(|c| c.0.to_owned()).collect(),
+        "advancements" => crate::progress::TREE.all.iter().map(|a| format!("minecraft:{}", a.id)).collect(),
         "sounds" => gourd_data::registry("sound_event").iter().map(|n| format!("minecraft:{n}")).collect(),
         "mobs" | "summonable" => world::summonable().map(|e| format!("minecraft:{}", e.name)).collect(),
         "bossbars" => s.bossbars.custom().keys().map(|k| k.to_string()).collect(),
@@ -325,6 +327,7 @@ fn server_list(s: &Server, list: &str) -> Vec<String> {
             let all = s.players.values().map(|p| &p.body).chain(s.worlds.iter().flat_map(|w| w.entities.values()).map(|e| &e.body));
             all.flat_map(|b| &b.living.modifiers).map(|m| functions::full(&m.id)).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
         }
+        "recipes" => gourd_data::RECIPES.as_object().into_iter().flat_map(|r| r.keys()).map(|r| functions::full(r)).collect(),
         "packs_on" => functions::pack_names(s, true),
         "packs_off" => functions::pack_names(s, false),
         "storages" => s.storages.names(),
@@ -433,6 +436,7 @@ pub fn register(s: &mut Server) {
     let c = &mut s.commands;
     for r in [
         admin::register,
+        advancement::register,
         data::register,
         execute::register,
         functions::register,

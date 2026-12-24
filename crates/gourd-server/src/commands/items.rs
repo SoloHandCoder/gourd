@@ -5,6 +5,7 @@ use crate::entity::{EntityId, Kind, Vec3};
 use crate::inventory::OFFHAND;
 use crate::loot::{self, Context};
 use crate::player::Player;
+use crate::progress::recipes;
 use crate::server::Server;
 use crate::survival;
 use gourd_data::component;
@@ -301,11 +302,10 @@ pub(super) fn register(c: &mut Commands) {
     c.add("clear", 2, "Removes items from inventories").on("[targets:players] [item:items] [maxCount:int(0..)]", clear);
     c.add("enchant", 2, "Enchants the item in hand").on("<targets:entities> <enchantment:enchantment> [level:int(0..)]", enchant);
     c.add("recipe", 2, "Unlocks recipes")
-        // everybody knows every recipe
-        .on("give <targets:players> *", |c| c.targets("targets").and(Err(tr!("commands.recipe.give.failed"))))
-        .on("give <targets:players> <recipe:id>", |c| c.targets("targets").and(Err(tr!("commands.recipe.give.failed"))))
-        .on("take <targets:players> *", |c| c.targets("targets").and(Err(tr!("commands.recipe.take.failed"))))
-        .on("take <targets:players> <recipe:id>", |c| c.targets("targets").and(Err(tr!("commands.recipe.take.failed"))));
+        .on("give <targets:players> <all:=*>", |c| recipe(c, true))
+        .on("give <targets:players> <recipe:id@recipes>", |c| recipe(c, true))
+        .on("take <targets:players> <all:=*>", |c| recipe(c, false))
+        .on("take <targets:players> <recipe:id@recipes>", |c| recipe(c, false));
 }
 
 fn copy(c: &mut Ctx, how: &str) -> Outcome {
@@ -379,6 +379,27 @@ fn rolled(c: &Ctx, ctx: Context) -> Result<Vec<ItemStack>, Text> {
     }
     Ok(loot::roll_inline(table, ctx))
 }
+fn recipe(c: &mut Ctx, give: bool) -> Outcome {
+    let targets = c.targets("targets")?;
+    let all = gourd_data::RECIPES.as_object();
+    let names: Vec<&str> = if c.has("all") {
+        all.into_iter().flat_map(|r| r.keys()).map(String::as_str).collect()
+    } else {
+        let name = c.str("recipe");
+        all.and_then(|r| r.get_key_value(name))
+            .map(|r| vec![r.0.as_str()])
+            .ok_or_else(|| tr!("argument.resource.not_found", full(name), "minecraft:recipe"))?
+    };
+    let (word, change): (_, fn(&mut crate::Server, EntityId, Vec<&str>) -> usize) =
+        if give { ("give", |s, id, n| recipes::unlock(s, id, n)) } else { ("take", |s, id, n| recipes::lock(s, id, n)) };
+    let changed: usize = targets.iter().map(|id| change(c.s, *id, names.clone())).sum();
+    if changed == 0 {
+        return Err(tr!(&format!("commands.recipe.{word}.failed")));
+    }
+    let (many, who) = c.who(&targets);
+    c.done(tr!(&format!("commands.recipe.{word}.success.{many}"), names.len(), who), changed)
+}
+
 /// Puts rolled items where the command wants them.
 fn drop_all(c: &mut Ctx, items: Vec<ItemStack>, table: Option<&str>) -> Outcome {
     let (mut used, dim) = (vec![], c.origin().dim);

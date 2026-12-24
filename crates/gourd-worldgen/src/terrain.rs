@@ -175,7 +175,7 @@ impl Terrain {
     }
 
     /// Biomes of 4x4x4 cells ordered x, z, y.
-    fn cells(&self, v: &Vol, s: &mut Scratch) -> Vec<u16> {
+    pub(crate) fn cells(&self, v: &Vol, s: &mut Scratch) -> Vec<u16> {
         let mut out = Vec::with_capacity(v.len());
         match &self.biomes {
             Biomes::Climate(c) => {

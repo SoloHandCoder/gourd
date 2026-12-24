@@ -10,6 +10,9 @@ use gourd_protocol::ItemStack;
 
 pub fn place(s: &mut Server, id: EntityId, recipe: i32, all: bool) {
     let Some(&shown) = usize::try_from(recipe).ok().and_then(|i| SHOWN.get(i)) else { return };
+    if !s.players.get(&id).is_some_and(|p| p.progress.recipes.known.contains(shown.name())) {
+        return;
+    }
     let Some(v) = view(s, id) else { return };
     let Some(cells) = layout(&v, shown) else { return };
     let mut placed = true;

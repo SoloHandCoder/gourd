@@ -269,17 +269,17 @@ fn functions() {
     w("t/function/macro.mcfunction", "$scoreboard players set $(who) n $(value)\nscoreboard players add m n \\\n  1");
     w("t/function/broken.mcfunction", "say hi\nnot a command");
     w("t/function/later.mcfunction", "scoreboard players set later n 1");
-    w("t/predicate/yes.json", r#"{"condition":"minecraft:random_chance","chance":1}"#);
+    w("t/predicate/yes.json", r#"{"type":"minecraft:random_chance","chance":1}"#);
     let mut c = f.start();
     c.all(
         r#"
         scoreboard players get load n => load has 1 [n]
-        execute store result score r n run function t:give_back =>
+        execute store result score r n run function t:give_back => Running function t:give_back | Function t:give_back returned 1
         scoreboard players get r n => r has 1 [n]
-        execute store result score r n run function t:early =>
+        execute store result score r n run function t:early => Running function t:early | Function t:early returned 5
         scoreboard players get r n => r has 5 [n]
         scoreboard players get e n => e has 1 [n]
-        execute store success score r n run function t:fails =>
+        execute store success score r n run function t:fails => Running function t:fails | Function t:fails returned 0
         scoreboard players get r n => r has 0 [n]
         execute if function t:give_back run seed => Seed: [1]
         execute if function t:fails run seed =>

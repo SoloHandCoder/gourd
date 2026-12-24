@@ -47,6 +47,8 @@ pub struct Mob {
     pub small: bool,
     /// Ticks of love mode left.
     pub love: i32,
+    /// The player whose food brought it on.
+    pub fed_by: Option<EntityId>,
     pub look: Look,
     pub tame: bool,
     pub owner: Option<Uuid>,
@@ -90,6 +92,7 @@ impl Mob {
             age: 0,
             small: false,
             love: 0,
+            fed_by: None,
             look: Look::default(),
             tame: false,
             owner: None,

@@ -61,6 +61,7 @@ for n in static["item"]:
     items[n] = json.load(open(os.path.join(gen, f"reports/minecraft/components/item/{n}.json")))["components"]
 save("items.json", {n: {strip(k): v for k, v in c.items()} for n, c in items.items()})
 save("recipes.json", tree("recipe"))
+save("advancements.json", tree("advancement"))
 save("loot_tables.json", tree("loot_table"))
 save("dispense_behaviors.json", tree("dispense_behavior"))
 save("damage_types.json", tree("damage_type"))
@@ -109,7 +110,7 @@ def climate(dim):
 
 wg["biome_parameters"] = {d: climate(d) for d in ("overworld", "nether")}
 save("worldgen.json", json.loads(json.dumps(wg).replace("minecraft:", "")))
-for f in ("blocks.json", "entities.json", "serializers.json", "instruments.json"):
+for f in ("blocks.json", "entities.json", "serializers.json", "instruments.json", "map_colors.json"):
     save(f, json.load(open(os.path.join(ex, f))))
 
 # block states a tool or honeycomb turns into others: item -> [{from: to, ...}] with sound, particle and conditions

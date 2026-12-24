@@ -322,6 +322,7 @@ impl Server {
     fn save_players(&mut self) {
         let ids: Vec<_> = self.players.keys().copied().collect();
         ids.into_iter().for_each(|id| self.save_player(id));
+        crate::maps::save(self);
     }
     /// Writes everything to disk and waits for it. Entities stay in the world.
     pub fn save_all(&mut self) {

@@ -2,8 +2,9 @@
 //!
 //! They stay the JSON they were read as. Whatever is unknown or has nothing to look at does not hold.
 use crate::components::{ItemExt, holder_set};
-use crate::entity::{Body, EntityId, Vec3, block_pos, distance};
+use crate::entity::{Body, Vec3, block_pos, distance};
 use crate::loot::{Context, Place};
+use crate::progress::Stat;
 use crate::server::Server;
 use gourd_data::{id_of, strip_ns};
 use gourd_protocol::{ItemStack, Nbt};
@@ -276,11 +277,17 @@ fn body(s: &Server, p: &Value, b: &Body, from: Vec3) -> bool {
                         && in_range(&v["food"]["saturation"], p.vitals.saturation as f64)
                         && (modes.is_null() || *modes == p.gamemode.name() || list(modes).any(|m| *m == p.gamemode.name()))
                         && v["input"].as_object().into_iter().flatten().all(|(k, want)| *want == input(k))
-                        && v["advancements"].as_object().into_iter().flatten().all(|(a, want)| match want {
-                            Value::Bool(done) => advancement(s, b.id, a, None) == *done,
-                            all => all.as_object().into_iter().flatten().all(|(c, done)| *done == advancement(s, b.id, a, Some(c))),
+                        && v["advancements"].as_object().into_iter().flatten().all(|(a, want)| p.progress.fits(strip_ns(a), want))
+                        && v["recipes"]
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .all(|(r, want)| p.progress.recipes.known.contains(strip_ns(r)) == (want == true))
+                        && list(&v["stats"]).all(|t| {
+                            let name = |k: &str| strip_ns(t[k].as_str().unwrap_or(""));
+                            Stat::named(name("type"), name("stat")).is_some_and(|k| in_range(&t["value"], p.progress.stats.get(k) as f64))
                         })
-                        && ["looking_at", "stats", "recipes"].iter().all(|k| v[*k].is_null())
+                        && v["looking_at"].is_null()
                 }),
                 "type_specific/cube_mob" => mob.is_some_and(|m| in_range(&v["size"], m.look.size as f64)),
                 "type_specific/sheep" => mob.is_some_and(|m| v["sheared"].as_bool().is_none_or(|w| w == m.look.sheared)),
@@ -289,11 +296,6 @@ fn body(s: &Server, p: &Value, b: &Body, from: Vec3) -> bool {
         })
     })
 }
-/// Whether a player has an advancement, or one criterion of it.
-pub fn advancement(_s: &Server, _player: EntityId, _name: &str, _criterion: Option<&str>) -> bool {
-    false // TODO(progress): ask the player's advancements
-}
-
 fn location(s: &Server, p: &Value, dim: Dim, pos: Vec3) -> bool {
     let at = block_pos(pos);
     let w = s.world(dim);
