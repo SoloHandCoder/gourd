@@ -172,6 +172,7 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             ok(())
         }
         Request::Tick => ok(s.tick),
+        Request::OnlineMode => ok(s.config.online_mode),
         Request::SpawnPoint => {
             let (x, y, z) = s.spawn;
             ok(Place { pos: types::BlockPos::new(x, y, z).into(), ..Default::default() })

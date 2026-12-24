@@ -96,8 +96,11 @@ fn main(server: &mut Setup) -> Result {
             }
             "registry" => {
                 check!(registry("block")[1] == "stone" && registry("nonsense").is_empty());
+                check!(tag("item", "planks").contains(&"oak_planks".into()) && tag("item", "nonsense").is_empty());
+                check!(registry("tag/item").contains(&"planks".into()) && tag("worldgen/biome", "is_nether").len() > 2);
                 check!(block_states().len() > 20_000 && block_states()[1] == "stone");
                 check!(packet_id("login_c2s", "hello") == 0);
+                check!(english_texts()["multiplayer.player.joined"] == "%s joined the game");
             }
             "fetch" => {
                 let url = config.url.clone();
@@ -113,6 +116,8 @@ fn main(server: &mut Setup) -> Result {
             }
             "spectating" => return Ok(ctx.reply(ctx.player()?.spectating().map_or("own eyes".into(), |e| e.display_name()))),
             "clock" => check!(clock() > Duration::ZERO),
+            "online" => check!(online_mode()),
+            "offline" => check!(!online_mode()),
             _ => return Err("what?".into()),
         }
         ctx.reply(format!("{what} ok"));
@@ -245,14 +250,19 @@ fn work(worker: Worker, udp: bool) -> Result {
             }
             Order::Tcp => {
                 let listener = worker.listen_tcp(0)?;
-                listener.on_connect(|c| {
+                let port = listener.address()?.port();
+                listener.on_connect(move |c| {
+                    if c.local_address()? != format!("127.0.0.1:{port}").parse()? || c.address()? == c.local_address()? {
+                        return Err("wrong address".into());
+                    }
                     c.on_data(move |d| {
                         c.send(d)?;
                         c.close();
                         Ok(())
-                    })
+                    });
+                    Ok(())
                 });
-                let c = worker.connect_tcp(&format!("127.0.0.1:{}", listener.address()?.port()))?;
+                let c = worker.connect_tcp(&format!("127.0.0.1:{port}"))?;
                 c.send(&[5; 3000])?;
                 let got = shared(0);
                 c.on_data(move |d| got.edit(|g| *g += d.len()));

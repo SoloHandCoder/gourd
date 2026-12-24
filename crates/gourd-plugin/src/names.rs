@@ -56,7 +56,18 @@ pub fn names(kind: NameKind) -> Vec<String> {
 pub fn registry(name: &str) -> Vec<String> {
     crate::rt::io_as(&gourd_plugin_types::Io::Registry(name)).unwrap_or_default()
 }
+/// What is in a tag, in the order of the numbers: `tag("item", "planks")`. `registry("tag/item")` gives the names of all tags
+/// of items.
+pub fn tag(registry: &str, name: &str) -> Vec<String> {
+    self::registry(&format!("tag/{registry}/{name}"))
+}
 /// Every state of every block, such as `oak_log[axis=y]`, in the order of the numbers that chunk packets use.
 pub fn block_states() -> Vec<String> {
     crate::rt::io_as(&gourd_plugin_types::Io::BlockStates).unwrap_or_default()
+}
+/// The English texts of the game by their key, for texts that a client would translate itself: `multiplayer.player.joined` is
+/// `%s joined the game`.
+pub fn english_texts() -> std::collections::HashMap<String, String> {
+    let all: Vec<(String, String)> = crate::rt::io_as(&gourd_plugin_types::Io::Texts).unwrap_or_default();
+    all.into_iter().collect()
 }

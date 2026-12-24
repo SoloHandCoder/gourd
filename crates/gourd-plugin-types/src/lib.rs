@@ -713,6 +713,8 @@ pub enum Request {
     SetDeathDrops(DeathDrops),
     /// `Vec<(String, i32, i32)>`: potion effects with their levels (0 is the first) and the ticks left (-1 is for ever).
     Effects(EntityRef),
+    /// `bool`: `online_mode` in `gourd.toml`.
+    OnlineMode,
 }
 
 /// What happens to the items of someone who dies.

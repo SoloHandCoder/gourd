@@ -131,6 +131,10 @@ pub enum Io<'a> {
     UdpListenAt(SocketAddr),
     /// `u32`: packets of this UDP socket that came and weren't handled yet, with all those of the current call.
     UdpWaiting(u32),
+    /// `SocketAddr`: this computer's end of a TCP connection.
+    TcpHere(u32),
+    /// `Vec<(String, String)>`: the English texts of the game, by key.
+    Texts,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
