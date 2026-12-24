@@ -120,6 +120,10 @@ impl Terrain {
         }
     }
 
+    /// Random numbers that don't belong to a feature, for a chunk that is being decorated.
+    pub fn region_random(&self, chunk: ChunkPos) -> Rng {
+        self.graph.random.id("worldgen_region_random").positional().at(chunk.0 * 16, 0, chunk.1 * 16)
+    }
     /// Biomes the dimension can have, in the order their features are numbered.
     pub fn possible_biomes(&self) -> Vec<u16> {
         match &self.biomes {

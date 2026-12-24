@@ -4,11 +4,14 @@
 //! those are decorated, so that all chunks around see the same building.
 use crate::Cache;
 use crate::aquifer::SOLID;
+use crate::city::EndCity;
 use crate::data::WG;
 use crate::density::Scratch;
 use crate::fortress::Fortress;
 use crate::jigsaw::{Jigsaw, Pools};
+use crate::mansion::Mansion;
 use crate::mineshaft::Mineshaft;
+use crate::monument::Monument;
 use crate::placement::{Loader, Placed};
 use crate::portal::Portal;
 use crate::providers::{HeightP, float};
@@ -17,11 +20,12 @@ use crate::rng::Rng;
 use crate::ruins::{Igloo, NetherFossil, OceanRuin, Shipwreck, Treasure};
 use crate::stronghold::Stronghold;
 use crate::template::Bounds;
+use crate::temples::Temple;
 use crate::terrain::{Base, Terrain};
 use gourd_data::{State, state};
 use gourd_protocol::Nbt;
 use gourd_world::chunk::{BlockEntity, Cells};
-use gourd_world::{BlockPos, ChunkPos};
+use gourd_world::{BlockPos, ChunkPos, Spawn, SpawnArea};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -130,6 +134,8 @@ struct Kind {
     biomes: Vec<u16>,
     adapt: Adapt,
     plan: Option<Box<dyn Plan>>,
+    /// Mobs that appear here instead of those of the biome, by category, and whether only inside of its pieces.
+    spawns: Vec<(String, bool, Arc<Vec<Spawn>>)>,
 }
 
 /// Structures sharing a grid.
@@ -222,7 +228,7 @@ impl Rings {
     }
 }
 
-fn biomes_of(j: &Value) -> Vec<u16> {
+pub fn biomes_of(j: &Value) -> Vec<u16> {
     match j {
         Value::String(s) => match s.strip_prefix('#') {
             Some(t) => gourd_data::tag("worldgen/biome", t).to_vec(),
@@ -231,6 +237,16 @@ fn biomes_of(j: &Value) -> Vec<u16> {
         Value::Array(a) => a.iter().flat_map(biomes_of).collect(),
         _ => vec![],
     }
+}
+
+fn spawns_of(j: &Value) -> Vec<(String, bool, Arc<Vec<Spawn>>)> {
+    let read = |v: &Value| {
+        let n = |k: &str| v["count"].as_i64().or(v["count"][k].as_i64()).unwrap_or(1) as i32;
+        let kind = gourd_data::id_of("entity_type", v["type"].as_str()?)?;
+        Some(Spawn { kind, weight: v["weight"].as_u64().unwrap_or(1) as u32, min: n("min_inclusive"), max: n("max_inclusive") })
+    };
+    let of = |v: &Value| Arc::new(v["spawns"].as_array().into_iter().flatten().filter_map(read).collect());
+    j.as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v["bounding_box"] == "piece", of(v))).collect()
 }
 
 /// Builds everything but the placement, for one type of structure.
@@ -242,6 +258,12 @@ fn plan(j: &Value, t: &Terrain, pools: &Arc<Pools>) -> Option<Box<dyn Plan>> {
         "igloo" => Box::new(Igloo),
         "nether_fossil" => Box::new(NetherFossil { height: HeightP::parse(&j["height"], t.heights)? }),
         "ruined_portal" => Box::new(Portal::parse(j)?),
+        "ocean_monument" => Box::new(Monument::new()),
+        "woodland_mansion" => Box::new(Mansion::new()),
+        "end_city" => Box::new(EndCity::new()),
+        "desert_pyramid" => Box::new(Temple::Desert),
+        "jungle_temple" => Box::new(Temple::Jungle),
+        "swamp_hut" => Box::new(Temple::Hut),
         "mineshaft" => Box::new(Mineshaft { mesa: j["mineshaft_type"] == "mesa" }),
         "fortress" => Box::new(Fortress),
         "stronghold" => Box::new(Stronghold),
@@ -305,7 +327,7 @@ impl Structures {
             if plan.is_none() {
                 tracing::warn!("unknown structure {name}");
             }
-            kinds.insert(name, Arc::new(Kind { name: name.clone(), step, index, biomes, adapt, plan }));
+            kinds.insert(name, Arc::new(Kind { name: name.clone(), step, index, biomes, adapt, plan, spawns: spawns_of(&j["spawn_overrides"]) }));
         }
         let all: Vec<(&String, &Value)> = WG["structure_set"].as_object().into_iter().flatten().collect();
         let sets: Vec<SetOf> = all
@@ -403,6 +425,29 @@ impl Structures {
                 if s.as_ref().as_ref().is_some_and(|s| s.bounds.touches(&chunk)) {
                     out.push(s);
                 }
+            }
+        }
+        out
+    }
+
+    /// Where in a chunk structures have mobs of their own.
+    pub fn spawn_areas(&self, t: &Terrain, pos: ChunkPos) -> Vec<SpawnArea> {
+        let chunk = column(pos, 0);
+        let corners = |b: Bounds| [(b.min[0], b.min[1], b.min[2]), (b.max[0], b.max[1], b.max[2])];
+        let mut out = vec![];
+        for s in self.around(t, pos) {
+            let Some(s) = s.as_ref() else { continue };
+            let Some(whole) = s.pieces.iter().map(|p| p.bounds).reduce(|a, b| a.join(&b)).filter(|b| b.touches(&chunk)) else { continue };
+            for (category, by_piece, spawns) in &s.kind.spawns {
+                let pieces = s.pieces.iter().map(|p| p.bounds).filter(|b| b.touches(&chunk)).map(corners);
+                let boxes = if *by_piece { pieces.collect() } else { vec![corners(whole)] };
+                out.push(SpawnArea {
+                    structure: s.kind.name.clone(),
+                    category: category.clone(),
+                    boxes,
+                    whole: corners(whole),
+                    spawns: spawns.clone(),
+                });
             }
         }
         out

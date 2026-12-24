@@ -57,6 +57,8 @@ impl Server {
                 Chunk::new(dim, pos)
             });
             gourd_world::light::prepare(&mut c);
+            let areas = std::panic::AssertUnwindSafe(|| generator.spawn_areas(dim, pos));
+            c.spawn_areas = std::panic::catch_unwind(areas).unwrap_or_default();
             let _ = tx.send(c);
         });
     }

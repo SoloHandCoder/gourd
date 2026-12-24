@@ -119,7 +119,7 @@ impl Decorations {
     pub fn run(&self, t: &Terrain, bases: &[Arc<Base>; 9]) -> [Diff; 9] {
         let center = bases[4].pos;
         let origin = (center.0 * 16, t.heights.min, center.1 * 16);
-        let random = t.graph.random.id("worldgen_region_random").positional().at(origin.0, 0, origin.2);
+        let random = t.region_random(center);
         let mut w = Region::new(center, t.heights, t.dim.min_y(), bases, random);
         let mut r = Rng::decoration();
         let seed = r.set_decoration_seed(t.seed, origin.0, origin.2);

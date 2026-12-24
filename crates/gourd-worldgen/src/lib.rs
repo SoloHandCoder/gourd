@@ -6,6 +6,7 @@ mod biome;
 mod blocks;
 mod carver;
 mod caves;
+mod city;
 mod connect;
 mod data;
 mod decorate;
@@ -14,8 +15,10 @@ mod features;
 mod fortress;
 mod jigsaw;
 mod kit;
+mod mansion;
 mod material;
 mod mineshaft;
+mod monument;
 mod noise;
 mod placement;
 mod portal;
@@ -29,13 +32,14 @@ mod sketch;
 mod stronghold;
 mod structure;
 mod template;
+mod temples;
 mod terrain;
 mod tree;
 
 use data::WG;
 use decorate::{AROUND, Decorations};
 use density::Scratch;
-use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator};
+use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator, SpawnArea};
 use region::Diff;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -189,6 +193,10 @@ impl Generator for NormalGenerator {
         };
         w.structures().locate(&w.terrain, &wanted, from, radius)
     }
+    fn spawn_areas(&self, dim: Dim, pos: ChunkPos) -> Vec<SpawnArea> {
+        let w = &self.dims[dim as usize];
+        w.structures().spawn_areas(&w.terrain, pos)
+    }
     fn spawn(&self) -> BlockPos {
         // inland and away from rivers, as near to the middle of the world as possible
         let t = &self.dims[0].terrain;
@@ -282,7 +290,7 @@ mod tests {
             let pos = ((i % 60 - 30) * 50, (i / 60 - 30) * 50);
             *s = Scratch::default();
             if t.climate(pos.0 * 16, pos.1 * 16, s)[0] > 0.5 && t.biomes(pos, s)[8..14].iter().any(has) {
-                (-1..=1).for_each(|d| drop(t.base((pos.0 + d, pos.1))));
+                (-1..=1).for_each(|d| drop(t.base((pos.0 + d, pos.1), None)));
                 found += 1;
             }
         }

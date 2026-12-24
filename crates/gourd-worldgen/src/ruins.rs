@@ -251,9 +251,7 @@ impl OceanRuin {
                     w.set_entity(p, container(block_entity::CHEST, table, r));
                 }
                 "drowned" => {
-                    let mut mob = resident("drowned", p);
-                    mob.set("Pos", [p.0, p.1, p.2].map(|v| gourd_protocol::Nbt::Double(v as f64)).to_vec());
-                    w.add_mob(p, mob);
+                    w.add_mob(p, resident("drowned", p));
                     w.set(p, if p.1 > w.t.heights.sea { state::AIR } else { state::WATER });
                 }
                 _ => {}

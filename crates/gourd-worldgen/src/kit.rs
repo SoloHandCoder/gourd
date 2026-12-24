@@ -147,6 +147,17 @@ impl<'p, 's> Pen<'p, 's> {
             }
         }
     }
+    /// Every block of a box that lies in this chunk.
+    pub fn each_here(&mut self, b: [i32; 6], mut f: impl FnMut(&mut Site, BlockPos)) {
+        let c = self.cut(b);
+        for y in c.min[1]..=c.max[1] {
+            for x in c.min[0]..=c.max[0] {
+                for z in c.min[2]..=c.max[2] {
+                    f(self.w, (x, y, z));
+                }
+            }
+        }
+    }
     pub fn air(&mut self, b: [i32; 6]) {
         self.fill(b, state::CAVE_AIR);
     }

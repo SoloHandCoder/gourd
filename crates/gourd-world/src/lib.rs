@@ -4,7 +4,7 @@ pub mod chunk;
 pub mod light;
 mod region;
 pub use anvil::Anvil;
-pub use chunk::{BlockEntity, Chunk, Light, Section};
+pub use chunk::{BlockEntity, Chunk, Light, Section, Spawn, SpawnArea};
 
 /// Chunk coordinates.
 pub type ChunkPos = (i32, i32);
@@ -52,6 +52,10 @@ pub trait Generator: Send + Sync {
     fn locate(&self, dim: Dim, what: &str, from: BlockPos, radius: i32) -> Option<BlockPos> {
         let _ = (dim, what, from, radius);
         None
+    }
+    /// Structures in a chunk that have mobs of their own.
+    fn spawn_areas(&self, _dim: Dim, _pos: ChunkPos) -> Vec<SpawnArea> {
+        vec![]
     }
 }
 

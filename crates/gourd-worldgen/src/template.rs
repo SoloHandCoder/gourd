@@ -91,7 +91,7 @@ pub fn turn(p: BlockPos, t: Turn) -> BlockPos {
         _ => (p.2, p.1, -p.0),
     }
 }
-fn turn_dir(d: Dir, t: Turn) -> Dir {
+pub fn turn_dir(d: Dir, t: Turn) -> Dir {
     (0..t & 3).fold(d, |d, _| clockwise(d))
 }
 
