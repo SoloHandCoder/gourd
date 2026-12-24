@@ -17,7 +17,7 @@ use rand::seq::SliceRandom;
 
 const CALIBRATED: &str = "CalibratedSculkSensorBlock";
 
-fn is_sensor(st: State) -> bool {
+pub(super) fn is_sensor(st: State) -> bool {
     matches!(block_of(st).class, "SculkSensorBlock" | CALIBRATED)
 }
 /// Reacts to being stepped on.

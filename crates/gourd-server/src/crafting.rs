@@ -78,6 +78,11 @@ pub enum Kind {
         target: Ingredient,
         banner: Ingredient,
     },
+    /// Paper around a map zooms it out.
+    Map {
+        map: Ingredient,
+        material: Ingredient,
+    },
     Pot(Ingredient),
     Imbue {
         source: Ingredient,
@@ -102,7 +107,13 @@ pub struct Cooking {
     category: String,
     group: String,
 }
+pub struct Cutting {
+    pub name: &'static str,
+    pub ingredient: Ingredient,
+    pub result: ItemStack,
+}
 pub struct Smithing {
+    pub name: &'static str,
     pub template: Ingredient,
     pub base: Ingredient,
     pub addition: Ingredient,
@@ -122,7 +133,7 @@ pub struct Recipes {
     by_item: HashMap<u16, Vec<usize>>,
     pub cooking: Vec<Cooking>,
     cooking_by_item: HashMap<(usize, u16), usize>,
-    pub stonecutting: Vec<(Ingredient, ItemStack)>,
+    pub stonecutting: Vec<Cutting>,
     pub smithing: Vec<Smithing>,
     /// (bottle, potion, reagent) -> (bottle, potion)
     brewing: HashMap<(u16, u16, u16), (u16, u16)>,
@@ -171,15 +182,16 @@ fn load() -> Recipes {
             }
             "crafting_special_firework_star_fade" => Kind::Fade { target: ing("target"), dye: ing("dye") },
             "crafting_special_shielddecoration" => Kind::Shield { target: ing("target"), banner: ing("banner") },
+            "crafting_special_mapextending" => Kind::Map { map: ing("map"), material: ing("material") },
             "crafting_decorated_pot" => Kind::Pot(ing("back")),
             "crafting_imbue" => Kind::Imbue { source: ing("source"), material: ing("material") },
             "stonecutting" => {
-                r.stonecutting.push((ing("ingredient"), result(&v["result"])));
+                r.stonecutting.push(Cutting { name, ingredient: ing("ingredient"), result: result(&v["result"]) });
                 continue;
             }
             t @ ("smithing_transform" | "smithing_trim") => {
                 let result = if t == "smithing_trim" { Upgrade::Trim(text("pattern")) } else { Upgrade::Item(result(&v["result"])) };
-                r.smithing.push(Smithing { template: ing("template"), base: ing("base"), addition: ing("addition"), result });
+                r.smithing.push(Smithing { name, template: ing("template"), base: ing("base"), addition: ing("addition"), result });
                 continue;
             }
             "brewing" => {
@@ -191,7 +203,7 @@ fn load() -> Recipes {
                 continue;
             }
             t => {
-                // repairing is built in, map extending waits for maps
+                // repairing is built in
                 if let Some(station) = COOKING.iter().position(|c| *c == t) {
                     let c = Cooking {
                         name,
@@ -243,6 +255,7 @@ impl Kind {
             | Kind::Book { source: a, material: b }
             | Kind::Fade { target: a, dye: b }
             | Kind::Shield { target: a, banner: b }
+            | Kind::Map { map: a, material: b }
             | Kind::Imbue { source: a, material: b } => vec![a, b],
             Kind::Banner(a) | Kind::Pot(a) => vec![a],
             Kind::Rocket { shell, fuel, star } => vec![shell, fuel, star],
@@ -444,6 +457,10 @@ impl Recipe {
                 out.set_data(component::BASE_COLOR, banner_color(banners[0])?.into());
                 Some(out)
             }
+            Kind::Map { map, material } => {
+                let around = g.w == 3 && count == 9 && g.cells.iter().enumerate().all(|(i, c)| i == 4 || material.test(c));
+                (around && map.test(g.cells[4])).then(|| crate::maps::zoomed_out(g.cells[4]))?
+            }
             Kind::Pot(part) => {
                 let sides = [1, 3, 5, 7];
                 if g.w != 3 || g.cells.len() != 9 || count != 4 || !sides.iter().all(|i| part.test(g.cells[*i])) {
@@ -499,12 +516,19 @@ pub fn merge_enchants(into: &mut Vec<(u16, i32)>, from: &[(u16, i32)]) {
     }
 }
 
+fn find(g: &Grid) -> Option<(&'static Recipe, ItemStack)> {
+    // only recipes that know the rarest of the items can match
+    let candidates = g.used().map(|i| ALL.by_item.get(&i.id).map_or(&[][..], |v| v)).min_by_key(|v| v.len()).unwrap_or(&[]);
+    candidates.iter().map(|r| &ALL.crafting[*r]).find_map(|r| Some((r, r.craft(g)?)))
+}
 /// The result of a crafting grid that is `width` slots wide, empty if nothing matches.
 pub fn craft(items: &[ItemStack], width: usize) -> ItemStack {
     let Some(g) = Grid::new(items, width) else { return ItemStack::EMPTY };
-    // only recipes that know the rarest of the items can match
-    let candidates = g.used().map(|i| ALL.by_item.get(&i.id).map_or(&[][..], |v| v)).min_by_key(|v| v.len()).unwrap_or(&[]);
-    candidates.iter().find_map(|r| ALL.crafting[*r].craft(&g)).or_else(|| repair(&g)).unwrap_or(ItemStack::EMPTY)
+    find(&g).map(|f| f.1).or_else(|| repair(&g)).unwrap_or(ItemStack::EMPTY)
+}
+/// Name of the recipe that a crafting grid makes.
+pub fn recipe_for(items: &[ItemStack], width: usize) -> Option<&'static str> {
+    Some(find(&Grid::new(items, width)?)?.0.name)
 }
 
 /// What stays in the grid when one of these is used up.
@@ -570,15 +594,17 @@ pub fn burn_time(s: &ItemStack) -> i32 {
 }
 
 /// Results a stonecutter offers, in the order the client shows them.
-pub fn stonecutting(s: &ItemStack) -> Vec<&'static ItemStack> {
-    ALL.stonecutting.iter().filter(|r| r.0.test(s)).map(|r| &r.1).collect()
+pub fn stonecutting(s: &ItemStack) -> Vec<&'static Cutting> {
+    ALL.stonecutting.iter().filter(|r| r.ingredient.test(s)).collect()
 }
 
+/// The recipe a smithing table would use.
+pub fn smithing(template: &ItemStack, base: &ItemStack, addition: &ItemStack) -> Option<&'static Smithing> {
+    ALL.smithing.iter().find(|r| r.template.test(template) && r.base.test(base) && r.addition.test(addition))
+}
 /// Result of a smithing table.
 pub fn smith(template: &ItemStack, base: &ItemStack, addition: &ItemStack) -> ItemStack {
-    let Some(r) = ALL.smithing.iter().find(|r| r.template.test(template) && r.base.test(base) && r.addition.test(addition)) else {
-        return ItemStack::EMPTY;
-    };
+    let Some(r) = smithing(template, base, addition) else { return ItemStack::EMPTY };
     match &r.result {
         Upgrade::Item(i) => keep_components(i, base),
         Upgrade::Trim(pattern) => {
@@ -632,12 +658,24 @@ fn display_kind(p: Packet, name: &str) -> Packet {
 pub enum Shown {
     Crafting(&'static Recipe),
     Cooking(&'static Cooking),
+    Cutting(&'static Cutting),
+    Smithing(&'static Smithing),
 }
 impl Shown {
+    pub fn name(self) -> &'static str {
+        match self {
+            Shown::Crafting(r) => r.name,
+            Shown::Cooking(c) => c.name,
+            Shown::Cutting(c) => c.name,
+            Shown::Smithing(r) => r.name,
+        }
+    }
     /// Ingredients to lay out: one entry per grid cell for shaped recipes.
     pub fn layout(self) -> (Option<usize>, Vec<Option<&'static Ingredient>>) {
         match self {
             Shown::Cooking(c) => (None, vec![Some(&c.ingredient)]),
+            Shown::Cutting(c) => (None, vec![Some(&c.ingredient)]),
+            Shown::Smithing(r) => (None, vec![Some(&r.template), Some(&r.base), Some(&r.addition)]),
             Shown::Crafting(r) => match &r.kind {
                 Kind::Shaped { w, cells } => (Some(*w), cells.iter().map(Option::as_ref).collect()),
                 Kind::Transmute { input, material, min, .. } => {
@@ -653,6 +691,18 @@ impl Shown {
                 let p = c.ingredient.display(display_kind(p, "furnace")).varint(slot("any_fuel"));
                 let block = [item::FURNACE, item::BLAST_FURNACE, item::SMOKER, item::CAMPFIRE][c.station];
                 station(result_display(p, &c.result), block).varint(c.time).f32(c.xp)
+            }
+            Shown::Cutting(c) => station(result_display(c.ingredient.display(display_kind(p, "stonecutter")), &c.result), item::STONECUTTER),
+            Shown::Smithing(r) => {
+                let p = [&r.template, &r.base, &r.addition].iter().fold(display_kind(p, "smithing"), |p, i| i.display(p));
+                let p = match &r.result {
+                    Upgrade::Item(i) => result_display(p, i),
+                    Upgrade::Trim(pattern) => {
+                        let p = r.addition.display(r.base.display(p.varint(slot("smithing_trim"))));
+                        p.varint(id_of("trim_pattern", pattern).unwrap_or(0) as i32 + 1)
+                    }
+                };
+                station(p, item::SMITHING_TABLE)
             }
             Shown::Crafting(r) => {
                 let (w, cells) = self.layout();
@@ -672,6 +722,7 @@ impl Shown {
         match self {
             Shown::Cooking(c) => &c.group,
             Shown::Crafting(r) => &r.group,
+            _ => "",
         }
     }
     fn category(self) -> String {
@@ -685,6 +736,7 @@ impl Shown {
                     (0, k) => format!("furnace_{k}"),
                     (1, "blocks") => "blast_furnace_blocks".into(),
                     (1, _) => "blast_furnace_misc".into(),
+                    (3, _) => "campfire".into(),
                     _ => "smoker_food".into(),
                 }
             }
@@ -693,6 +745,8 @@ impl Shown {
                 k @ ("redstone" | "equipment") => format!("crafting_{k}"),
                 _ => "crafting_misc".into(),
             },
+            Shown::Cutting(_) => "stonecutter".into(),
+            Shown::Smithing(_) => "smithing".into(),
         }
     }
 }
@@ -701,16 +755,46 @@ impl Shown {
 pub static SHOWN: LazyLock<Vec<Shown>> = LazyLock::new(|| {
     let shown = |r: &&Recipe| matches!(r.kind, Kind::Shaped { .. } | Kind::Shapeless(_) | Kind::Transmute { .. }) && r.result.id != 0;
     let crafting = ALL.crafting.iter().filter(shown).map(Shown::Crafting);
-    crafting.chain(ALL.cooking.iter().filter(|c| c.station < 3).map(Shown::Cooking)).collect()
+    let cooking = ALL.cooking.iter().map(Shown::Cooking);
+    crafting.chain(cooking).chain(ALL.stonecutting.iter().map(Shown::Cutting)).chain(ALL.smithing.iter().map(Shown::Smithing)).collect()
 });
+/// Display id by recipe name.
+pub static SHOWN_AS: LazyLock<HashMap<&'static str, usize>> = LazyLock::new(|| SHOWN.iter().enumerate().map(|(i, r)| (r.name(), i)).collect());
+
+/// Recipes of a kind that the recipe book ignores, because their ingredients vary.
+pub fn is_special(name: &str) -> bool {
+    let kind = gourd_data::strip_ns(RECIPES[name]["type"].as_str().unwrap_or("brewing"));
+    kind.starts_with("crafting_special") || kind == "crafting_decorated_pot" || kind == "brewing"
+}
+/// `recipe_book_add` for recipes given by display id and whether to highlight them. `news` shows toasts,
+/// `all` replaces the whole book.
+pub fn book_packet(list: &[(usize, bool)], news: bool, all: bool) -> Packet {
+    static GROUPS: LazyLock<HashMap<&str, i32>> = LazyLock::new(|| {
+        let mut groups = HashMap::new();
+        for r in SHOWN.iter().filter(|r| !r.group().is_empty()) {
+            let next = groups.len() as i32 + 1;
+            groups.entry(r.group()).or_insert(next);
+        }
+        groups
+    });
+    let entry = |p: Packet, (id, new): &(usize, bool)| {
+        let r = SHOWN[*id];
+        let category = id_of("recipe_book_category", &r.category()).unwrap_or(0);
+        let needs: Vec<_> = r.layout().1.into_iter().flatten().collect();
+        let toast = news && RECIPES[r.name()]["show_notification"] != false;
+        let p = r.write(p.varint(*id as i32)).varint(GROUPS.get(r.group()).copied().unwrap_or(0)).varint(category as i32);
+        p.bool(true).list(needs.iter(), |p, i| i.write(p)).u8(toast as u8 | (*new as u8) << 1)
+    };
+    Packet::new(s2c::RECIPE_BOOK_ADD).list(list.iter(), entry).bool(all)
+}
 
 /// `place_ghost_recipe` for a display.
 pub fn ghost_packet(container: i32, shown: Shown) -> Packet {
     shown.write(Packet::new(s2c::PLACE_GHOST_RECIPE).varint(container))
 }
 
-/// Everything a joining client needs: which items fit where, stonecutter recipes, and an unlocked recipe book.
-pub static JOIN_PACKETS: LazyLock<Vec<Bytes>> = LazyLock::new(|| {
+/// What a joining client needs: which items fit where, and stonecutter recipes.
+pub static JOIN_PACKET: LazyLock<Bytes> = LazyLock::new(|| {
     let cooking = |s: usize| ALL.cooking.iter().filter(move |c| c.station == s).flat_map(|c| c.ingredient.items.clone()).collect::<Vec<_>>();
     let smithing = |f: fn(&Smithing) -> &Ingredient| ALL.smithing.iter().flat_map(|r| f(r).items.clone()).collect::<Vec<_>>();
     let brewing = |f: fn(&(u16, u16, u16)) -> u16| ALL.brewing.keys().map(f).collect::<Vec<_>>();
@@ -731,17 +815,8 @@ pub static JOIN_PACKETS: LazyLock<Vec<Bytes>> = LazyLock::new(|| {
             items.dedup();
             p.string(&format!("minecraft:{name}")).list(items.iter(), |p, i| p.varint(*i as i32))
         })
-        .list(ALL.stonecutting.iter(), |p, (i, out)| result_display(i.write(p), out));
-
-    let mut groups: HashMap<&str, i32> = HashMap::new();
-    let book = Packet::new(s2c::RECIPE_BOOK_ADD).list(SHOWN.iter().enumerate(), |p, (id, r)| {
-        let next = groups.len() as i32 + 1;
-        let group = if r.group().is_empty() { 0 } else { *groups.entry(r.group()).or_insert(next) };
-        let category = id_of("recipe_book_category", &r.category()).unwrap_or(0);
-        let needs: Vec<_> = r.layout().1.into_iter().flatten().collect();
-        r.write(p.varint(id as i32)).varint(group).varint(category as i32).bool(true).list(needs.iter(), |p, i| i.write(p)).u8(0)
-    });
-    vec![update.build(), book.bool(true).build()]
+        .list(ALL.stonecutting.iter(), |p, c| result_display(c.ingredient.write(p), &c.result));
+    update.build()
 });
 
 /// Name of an item as plain text component, for messages.
@@ -843,7 +918,7 @@ mod tests {
                 assert!(burn_time(&one(id_of("item", name).unwrap())) > 0, "{name}");
             }
         }
-        assert!(stonecutting(&one(STONE)).iter().any(|r| r.id == STONE_STAIRS));
+        assert!(stonecutting(&one(STONE)).iter().any(|r| r.result.id == STONE_STAIRS));
         let mut axe = one(DIAMOND_AXE);
         axe.set_damage(3);
         let r = smith(&one(NETHERITE_UPGRADE_SMITHING_TEMPLATE), &axe, &one(NETHERITE_INGOT));
@@ -858,7 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn join_packets_build() {
-        assert!(JOIN_PACKETS.iter().all(|p| p.len() > 1000));
+    fn join_packet_builds() {
+        assert!(JOIN_PACKET.len() > 1000);
     }
 }

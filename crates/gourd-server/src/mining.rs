@@ -90,9 +90,13 @@ fn destroy(s: &mut Server, id: EntityId, pos: BlockPos) {
     let p = &s.players[&id];
     let state = s.block(p.body.dim, pos);
     let tool = component(p.inventory.held(), "tool");
+    let works = tool.is_object();
     let wear = if tool.is_object() && block_of(state).hardness != 0.0 { tool["damage_per_block"].as_i64().unwrap_or(1) } else { 0 };
     let before = p.inventory.held().id;
     if s.break_block(id, pos) {
+        if works {
+            crate::progress::used(s, id, before);
+        }
         // a plugin may have changed the held item
         if wear > 0 && s.players.get(&id).is_some_and(|p| p.inventory.held().id == before) {
             s.wear_equipment(id, 0, wear as i32);

@@ -34,6 +34,12 @@ pub fn tick(s: &mut Server, dim: Dim, p: BlockPos) {
         if (levels > 0) != (before > 0) {
             let sound = if levels > 0 { sound::BLOCK_BEACON_ACTIVATE } else { sound::BLOCK_BEACON_DEACTIVATE };
             s.block_sound(dim, p, sound, 1.0, 1.0, None);
+            if levels > 0 {
+                let [x, y, z] = center(p);
+                let (min, max) = ([x - 11.0, y - 10.5, z - 11.0], [x + 11.0, y + 5.0, z + 11.0]);
+                let f = crate::progress::Facts { number: levels as i64, ..Default::default() };
+                super::trigger_near(s, dim, min, max, "construct_beacon", f);
+            }
         }
     }
     if levels == 0 {

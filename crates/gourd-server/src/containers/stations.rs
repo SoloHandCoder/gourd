@@ -76,10 +76,20 @@ impl Default for Station {
 }
 
 /// What a click does outside the window.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Fx {
     /// A furnace result was taken: pay out its experience.
-    Smelted,
+    Smelted(ItemStack),
+    /// Something was crafted, cut or smithed.
+    Made {
+        recipe: Option<&'static str>,
+        item: ItemStack,
+        from: Vec<ItemStack>,
+    },
+    /// Enchanted for this many levels.
+    Enchanted(ItemStack, i32),
+    /// A potion (`potion` id) was taken from a brewing stand.
+    Brewed(u16),
     Xp(i32),
     Sound(u16),
     /// World event at the block.
@@ -150,14 +160,19 @@ impl View {
     pub fn refresh(&mut self) {
         match self.kind {
             Kind::Inventory => self.inv[0] = crafting::craft(&self.inv[1..5], 2),
-            Kind::Crafting => self.own[0] = crafting::craft(&self.own[1..10], 3),
+            Kind::Crafting => {
+                self.own[0] = crafting::craft(&self.own[1..10], 3);
+                if self.own[0].has(component::MAP_POST_PROCESSING) && !crate::maps::can_zoom_out(&self.own[0], &self.maps) {
+                    self.own[0] = ItemStack::EMPTY;
+                }
+            }
             Kind::Crafter => self.own[9] = crafting::craft(&self.own[..9], 3),
             Kind::Anvil => self.own[2] = self.anvil(),
             Kind::Grindstone => self.own[2] = grind(&self.own[0], &self.own[1]),
             Kind::Stonecutter => {
                 let options = crafting::stonecutting(&self.own[0]);
                 let chosen = usize::try_from(self.station.selected).ok().and_then(|i| options.get(i));
-                self.own[1] = chosen.map_or(ItemStack::EMPTY, |i| (*i).clone());
+                self.own[1] = chosen.map_or(ItemStack::EMPTY, |c| c.result.clone());
                 if chosen.is_none() {
                     self.station.selected = -1;
                 }
@@ -166,9 +181,7 @@ impl View {
             Kind::Enchanting => self.station.offers = enchanting::offers(&self.own[0], self.station.shelves, self.station.seed),
             Kind::Loom => self.own[3] = self.weave(),
             Kind::Cartography => {
-                // zooming out and locking need map data
-                let copy = !self.own[0].is_empty() && self.own[1].id == item::MAP;
-                self.own[2] = if copy { ItemStack { count: 2, ..self.own[0].clone() } } else { ItemStack::EMPTY };
+                self.own[2] = crate::maps::work(&self.own[0], &self.own[1], &self.maps);
             }
             _ => {}
         }
@@ -178,7 +191,8 @@ impl View {
     pub(super) fn made(&mut self, out: &ItemStack) {
         match self.kind {
             Kind::Inventory | Kind::Crafting => {
-                let grid = if self.kind == Kind::Inventory { &mut self.inv[1..5] } else { &mut self.own[1..10] };
+                let (grid, width) = if self.kind == Kind::Inventory { (&mut self.inv[1..5], 2) } else { (&mut self.own[1..10], 3) };
+                self.fx.push(made(crafting::recipe_for(grid, width), out, grid));
                 let left = crafting::consume(grid, out);
                 left.into_iter().for_each(|i| self.give(i));
             }
@@ -206,10 +220,15 @@ impl View {
                 self.fx.push(Fx::Event(1042));
             }
             Kind::Stonecutter => {
+                let options = crafting::stonecutting(&self.own[0]);
+                let recipe = usize::try_from(self.station.selected).ok().and_then(|i| options.get(i)).map(|c| c.name);
+                self.fx.push(made(recipe, out, &self.own[..1]));
                 self.own[0].take(1);
                 self.fx.push(Fx::Sound(sound::UI_STONECUTTER_TAKE_RESULT));
             }
             Kind::Smithing => {
+                let recipe = crafting::smithing(&self.own[0], &self.own[1], &self.own[2]).map(|r| r.name);
+                self.fx.push(made(recipe, out, &self.own[..3]));
                 self.own[..3].iter_mut().for_each(|s| drop(s.take(1)));
                 self.fx.push(Fx::Event(1044));
             }
@@ -249,7 +268,9 @@ impl View {
         if list.is_empty() {
             return false;
         }
-        self.own[0] = enchanting::apply(target, &list);
+        let new = enchanting::apply(target, &list);
+        self.fx.push(Fx::Enchanted(new.clone(), pay));
+        self.own[0] = new;
         if !self.creative {
             self.levels -= pay;
             self.own[1].take(pay);
@@ -347,6 +368,11 @@ impl View {
         }
         if st.cost >= 40 && !self.creative { ItemStack::EMPTY } else { out }
     }
+}
+
+fn made(recipe: Option<&'static str>, item: &ItemStack, from: &[ItemStack]) -> Fx {
+    let from = from.iter().filter(|i| !i.is_empty()).cloned().collect();
+    Fx::Made { recipe, item: item.clone(), from }
 }
 
 /// Adds enchantments the way an anvil does and returns the price, `None` if none of them fit.

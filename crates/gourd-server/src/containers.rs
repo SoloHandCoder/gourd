@@ -205,17 +205,18 @@ pub fn signal(s: &mut Server, dim: Dim, pos: BlockPos) -> Option<u8> {
     (!slots.is_empty()).then(|| if sum > 0.0 { 1 + (sum / slots.len() as f32 * 14.0) as u8 } else { 0 })
 }
 
-/// Rolls the loot of a chest nobody opened yet.
-pub fn fill_loot(s: &mut Server, dim: Dim, pos: BlockPos) {
-    let Some(c) = s.world_mut(dim).chunk_at_mut(pos) else { return };
-    let Some(be) = c.block_entities.get_mut(&pos) else { return };
-    let Some(table) = be.nbt.str("LootTable").map(|t| gourd_data::strip_ns(t).to_owned()) else { return };
+/// Rolls the loot of a chest nobody opened yet, and tells the name of its loot table.
+pub fn fill_loot(s: &mut Server, dim: Dim, pos: BlockPos) -> Option<String> {
+    let c = s.world_mut(dim).chunk_at_mut(pos)?;
+    let be = c.block_entities.get_mut(&pos)?;
+    let table = gourd_data::strip_ns(be.nbt.str("LootTable")?).to_owned();
     if let Nbt::Compound(n) = &mut be.nbt {
         n.retain(|(k, _)| k != "LootTable" && k != "LootTableSeed");
     }
     c.dirty = true;
     let mut loot = crate::loot::roll(&table, Default::default());
-    let Some(be) = block_entity(s, dim, pos) else { return };
+    crate::maps::explore(s, dim, pos, &mut loot);
+    let be = block_entity(s, dim, pos)?;
     let mut free: Vec<usize> = (0..be.items.len()).filter(|i| be.items[*i].is_empty()).collect();
     use rand::seq::SliceRandom;
     free.shuffle(&mut rand::rng());
@@ -230,13 +231,16 @@ pub fn fill_loot(s: &mut Server, dim: Dim, pos: BlockPos) {
     for (i, item) in free.into_iter().zip(loot) {
         be.items[i] = item;
     }
+    Some(table)
 }
 
 /// Before a block with a block entity is replaced: its items fall out.
 pub fn block_removed(s: &mut Server, dim: Dim, pos: BlockPos, be: &BlockEntity) {
     let mut items = be.items.clone();
     if let Some(table) = be.nbt.str("LootTable") {
-        items.extend(crate::loot::roll(gourd_data::strip_ns(table), Default::default()));
+        let mut loot = crate::loot::roll(gourd_data::strip_ns(table), Default::default());
+        crate::maps::explore(s, dim, pos, &mut loot);
+        items.extend(loot);
     }
     match gourd_data::name_of("block_entity_type", be.kind) {
         // these keep theirs, see `keep_contents`
@@ -308,8 +312,9 @@ pub fn open_block(s: &mut Server, id: EntityId, dim: Dim, pos: BlockPos) -> bool
                 title = Nbt::from_json(&Text::translate("container.chestDouble", []).0);
             }
             for p in &halves {
-                if !spectator {
-                    fill_loot(s, dim, *p);
+                if let Some(table) = (!spectator).then(|| fill_loot(s, dim, *p)).flatten() {
+                    let f = crate::progress::Facts { name: &table, ..Default::default() };
+                    crate::progress::trigger(s, id, "player_generates_container_loot", f);
                 }
                 let Some(be) = block_entity(s, dim, *p) else { return true };
                 if let Some(name) = be.nbt.get("CustomName") {
@@ -406,7 +411,9 @@ fn finish(s: &mut Server, id: EntityId) {
     {
         if m.kind == Kind::Beacon {
             // payments are thrown out
-            m.items.into_iter().for_each(|i| s.drop_from_player(id, i));
+            for i in m.items {
+                s.drop_from_player(id, i);
+            }
             return hand_back(s, id, loose);
         }
         let result = m.kind.result();
@@ -480,6 +487,10 @@ fn lids(s: &mut Server, id: EntityId, opened: bool) {
 }
 
 impl Menu {
+    /// Items that lie in the window itself.
+    pub fn loose(&self) -> &[ItemStack] {
+        &self.items
+    }
     fn lids(&self) -> Vec<BlockPos> {
         match &self.source {
             Source::Blocks(b) => b.clone(),
@@ -557,6 +568,7 @@ fn valid(s: &Server, p: &Player) -> bool {
 
 fn view(s: &mut Server, id: EntityId) -> Option<View> {
     let shelves = s.players.get(&id)?.menu.as_ref().filter(|m| m.kind == Kind::Enchanting).map(|m| (m.dim, m.pos)).map(|(d, p)| shelves(s, d, p));
+    let maps = crate::maps::known(s, id);
     let p = s.players.get(&id)?;
     let mut v = match &p.menu {
         Some(m) => {
@@ -571,6 +583,7 @@ fn view(s: &mut Server, id: EntityId) -> Option<View> {
     v.bundle = p.sync.bundle;
     v.creative = p.creative();
     v.levels = p.vitals.xp_level;
+    v.maps = maps;
     Some(v)
 }
 
@@ -608,14 +621,27 @@ fn store(s: &mut Server, id: EntityId, v: View) {
         }
     }
     for item in v.drops {
-        s.drop_from_player(id, item);
+        let item = crate::maps::finished(s, item);
+        s.throw_item(id, item);
     }
     let (dim, pos) = at;
     for fx in v.fx {
         match fx {
-            Fx::Smelted => {
-                let xp = machines::take_xp(s, dim, pos);
+            Fx::Smelted(item) => {
+                let (xp, recipes) = machines::take_xp(s, dim, pos);
                 crate::survival::add_xp(s, id, xp);
+                crate::progress::made(s, id, None, &item, &[]);
+                recipes.into_iter().for_each(|r| crate::progress::used_recipe(s, id, r, &[]));
+            }
+            Fx::Made { recipe, item, from } => crate::progress::made(s, id, recipe, &item, &from),
+            Fx::Enchanted(item, levels) => {
+                crate::progress::count(s, id, "enchant_item", 1);
+                let f = crate::progress::Facts { item: Some(&item), number: levels as i64, ..Default::default() };
+                crate::progress::trigger(s, id, "enchanted_item", f);
+            }
+            Fx::Brewed(potion) => {
+                let name = gourd_data::name_of("potion", potion);
+                crate::progress::trigger(s, id, "brewed_potion", crate::progress::Facts { name, ..Default::default() });
             }
             Fx::Xp(n) => crate::survival::add_xp(s, id, n),
             Fx::Sound(n) => s.sound(dim, center(pos), n, 4, 1.0, 1.0, None),
@@ -637,6 +663,7 @@ fn store(s: &mut Server, id: EntityId, v: View) {
             }
         }
     }
+    crate::maps::finish(s, id);
     s.held_item_changed(id);
 }
 

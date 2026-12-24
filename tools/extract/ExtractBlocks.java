@@ -32,7 +32,12 @@ public class ExtractBlocks {
     SharedConstants.tryDetectVersion();
     Bootstrap.bootStrap();
     JsonObject out = new JsonObject();
+    // colour ids on maps, one per state or a single one for all of them
+    JsonArray map = new JsonArray();
     for (Block b : BuiltInRegistries.BLOCK) {
+      JsonArray colors = new JsonArray();
+      for (var s : b.getStateDefinition().getPossibleStates()) colors.add(s.getMapColor(null, null).id);
+      if (colors.asList().stream().distinct().count() == 1) map.add(colors.get(0)); else map.add(colors);
       JsonObject o = new JsonObject();
       b.defaultBlockState().getSounds().ifPresent(k -> o.addProperty("sounds", k.identifier().getPath()));
       int ignite = odds("igniteOdds", b), burn = odds("burnOdds", b);
@@ -51,6 +56,7 @@ public class ExtractBlocks {
       out.add(BuiltInRegistries.BLOCK.getKey(b).getPath(), o);
     }
     Files.writeString(Path.of(args[0]).resolve("block_extra.json"), out.toString());
+    Files.writeString(Path.of(args[0]).resolve("map_colors.json"), map.toString());
     System.exit(0);
   }
 }

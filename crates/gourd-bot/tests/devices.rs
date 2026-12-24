@@ -109,6 +109,9 @@ impl Rig {
         let all = self.s.world(W).entities.values().filter(|e| !e.removed);
         all.filter_map(|e| if let Kind::Item(i) = &e.kind { Some(i.item.clone()) } else { None }).collect()
     }
+    fn done(&self, advancement: &str) -> bool {
+        self.s.players[&self.id()].progress.is_done(gourd_server::progress::TREE.find(advancement).unwrap())
+    }
     /// Did it drop? The player may have picked it up already.
     fn got(&self, item: u16) -> bool {
         self.drops().iter().chain(&self.s.players[&self.id()].inventory.slots).any(|i| i.id == item)
@@ -139,6 +142,7 @@ fn beacon() {
     r.set(p, "beacon", &[]);
     r.ticks(81);
     assert_eq!(r.nbt(p, "Levels"), Some(Nbt::Int(1)));
+    assert!(r.done("nether/create_beacon") && !r.done("nether/create_full_beacon"));
     r.hold(ItemStack::new(IRON_INGOT, 1));
     r.log.clear();
     r.click(p, 1);
@@ -756,6 +760,7 @@ fn golems_and_statues() {
     }
     r.set((2, -58, 2), "carved_pumpkin", &[]);
     assert_eq!((r.all(entity::IRON_GOLEM).len(), r.at((2, -60, 2)), r.at((3, -59, 2))), (1, 0, 0));
+    assert!(r.done("adventure/summon_iron_golem"));
     r.set((5, -60, 2), "exposed_copper", &[]);
     r.set((5, -59, 2), "carved_pumpkin", &[("facing", "east")]);
     assert_eq!(r.all(entity::COPPER_GOLEM).len(), 1);
@@ -795,4 +800,54 @@ fn creaking_heart() {
     assert!(clumps.filter(|p| gourd_data::block_of(r.at(*p)).name == "resin_clump").count() > 0);
     r.set(heart, "air", &[]);
     assert!(r.all(entity::CREAKING).is_empty());
+}
+
+#[test]
+fn advancements_and_maps() {
+    let mut r = Rig::new("survival");
+    let me = r.id();
+    r.set(AT, "crafter", &[("orientation", "east_up")]);
+    containers::slots(&mut r.s, W, AT);
+    let grid = [IRON_INGOT, IRON_INGOT, IRON_INGOT, IRON_INGOT, CRAFTING_TABLE, IRON_INGOT, REDSTONE, DROPPER, REDSTONE];
+    for (i, item) in grid.into_iter().enumerate() {
+        containers::set_item(&mut r.s, W, (AT, i), ItemStack::new(item, 1));
+    }
+    r.set((1, -60, 2), "redstone_block", &[]);
+    r.ticks(5);
+    assert!(r.done("adventure/crafters_crafting_crafters"));
+
+    // sneaking past a sensor, once the crafter has landed
+    r.ticks(40);
+    let sensor = (6, -60, 2);
+    r.set(sensor, "sculk_sensor", &[]);
+    r.ticks(2);
+    r.s.players.get_mut(&me).unwrap().sneaking = true;
+    devices::vibration::emit(&mut r.s, W, gourd_data::game_event::STEP, [5.5, -60.0, 0.5], Some(me));
+    assert!(r.done("adventure/avoid_vibration"));
+    r.ticks(5);
+    assert_eq!(prop(r.at(sensor), "sculk_sensor_phase"), Some("inactive"));
+    r.s.players.get_mut(&me).unwrap().sneaking = false;
+
+    // a map in a frame reaches players who don't hold it
+    r.set((2, -60, 6), "stone", &[]);
+    r.hold(ItemStack::new(ITEM_FRAME, 1));
+    r.click((2, -60, 6), 2);
+    let frame = r.all(entity::ITEM_FRAME)[0];
+    r.hold(ItemStack::new(MAP, 1));
+    assert!(gourd_server::maps::use_empty(&mut r.s, me, 0));
+    assert_eq!(r.held().id, FILLED_MAP);
+    r.ticks(40);
+    r.settle();
+    r.log.clear();
+    r.use_on(frame, 0.3);
+    assert!(r.held().is_empty());
+    r.ticks(40);
+    r.settle();
+    let marks = r.log.iter().filter(|p| p.0 == s2c::MAP_ITEM_DATA).filter_map(|p| {
+        let mut k = Reader::new(&p.1);
+        let _ = (k.varint(), k.u8(), k.bool());
+        k.bool().unwrap().then(|| (k.varint().unwrap(), k.varint().unwrap()))
+    });
+    let green = gourd_data::id_of("map_decoration_type", "frame").unwrap() as i32;
+    assert_eq!(marks.last(), Some((1, green)), "only the frame is marked");
 }

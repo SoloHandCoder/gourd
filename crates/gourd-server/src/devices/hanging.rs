@@ -14,6 +14,10 @@ use std::collections::HashMap;
 
 /// Ticks between looks at whether the wall is still there.
 const CHECK: u64 = 100;
+/// Ticks between updates of maps in frames.
+const MAPS: u64 = 10;
+/// How far away players still get the map of a frame.
+const VIEW: f64 = 160.0;
 /// Distance between the middle of the block and that of a frame.
 const DEPTH: f64 = 0.46875;
 const THICKNESS: f64 = 0.0625;
@@ -297,9 +301,11 @@ pub fn hurt(s: &mut Server, id: EntityId, cause: Cause) -> bool {
 fn drop_item(s: &mut Server, dim: Dim, id: EntityId, creative: bool) {
     let Some((b, h)) = get(s.world(dim), id) else { return };
     let (item, chance) = (h.item.clone(), b.nbt.f64("ItemDropChance").unwrap_or(1.0));
+    let (shown, at) = (item.clone(), h.at);
     if s.rules.entity_drops && !creative && rand::random::<f64>() < chance {
         drop_here(s, dim, id, item);
     }
+    crate::maps::out_of_frame(s, id, at, &shown);
     change(s, dim, id, |h| h.item = ItemStack::EMPTY);
 }
 fn drop_here(s: &mut Server, dim: Dim, id: EntityId, item: ItemStack) {
@@ -341,12 +347,20 @@ pub fn tick(s: &mut Server, dim: Dim) {
     let now = s.tick;
     let w = s.world_mut(dim);
     let entities = &w.entities;
-    let mut due = vec![];
+    let (mut due, mut maps) = (vec![], vec![]);
     w.devices.hanging.retain(|_, list| {
         list.retain(|id| entities.get(id).is_some_and(|e| !e.removed));
         due.extend(list.iter().copied().filter(|id| (now + *id as u64).is_multiple_of(CHECK)));
+        maps.extend(list.iter().copied().filter(|id| (now + *id as u64).is_multiple_of(MAPS)));
         !list.is_empty()
     });
+    for id in maps {
+        let Some((b, h)) = get(s.world(dim), id).filter(|(_, h)| h.item.component(component::MAP_ID).is_some()) else { continue };
+        let near = |p: &&crate::player::Player| p.body.dim == dim && crate::entity::distance(p.body.pos, b.pos) < VIEW;
+        let viewers: Vec<EntityId> = s.players.values().filter(near).map(|p| p.body.id).collect();
+        let (at, facing, item) = (h.at, if h.face > 1 { turns(h.face) } else { -1 }, h.item.clone());
+        crate::maps::in_frame(s, id, at, facing, &item, &viewers);
+    }
     for id in due {
         let Some((b, h)) = get(s.world(dim), id) else { continue };
         if !fixed(b) && !h.holds(s.world(dim), b.kind, id) {

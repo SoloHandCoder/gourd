@@ -128,6 +128,7 @@ pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
     }
     let wear = component(&weapon, "weapon");
     if wear.is_object() {
+        crate::progress::used(s, attacker, weapon.id);
         s.wear_equipment(attacker, 0, wear["item_damage_per_attack"].as_i64().unwrap_or(1) as i32);
     }
     exhaust(s, attacker, 0.1);
@@ -139,6 +140,7 @@ pub fn stab(s: &mut Server, attacker: EntityId) {
     let wall = raycast_solid(s.world(dim), eye, look).map_or(f64::INFINITY, |(_, _, at)| distance(at, eye) / 4.5);
     if let Some((_, target)) = crate::projectile::first_hit(s, dim, eye, look, |e| e == attacker).filter(|h| h.0 < wall) {
         player_attack(s, attacker, target);
+        crate::progress::trigger(s, attacker, "spear_mobs", crate::progress::Facts { number: 1, ..Default::default() });
     }
 }
 /// Bonus of a falling mace.
@@ -320,8 +322,8 @@ fn show_explosion(s: &Server, dim: Dim, pos: Vec3, power: f32, blocks: i32, boom
     s.broadcast_near(dim, pos, 64.0, k.varint(particle::SMOKE as i32).f32(1.0).f32(1.0).varint(1), None);
 }
 /// A wind charge: pushes, hurts nobody and leaves blocks alone.
-pub fn gust(s: &mut Server, dim: Dim, pos: Vec3, power: f32, _owner: Option<EntityId>) {
-    push_entities(s, dim, pos, power as f64, None, None, 1.22);
+pub fn gust(s: &mut Server, dim: Dim, pos: Vec3, power: f32, source: Option<EntityId>) {
+    push_entities(s, dim, pos, power as f64, source, None, 1.22);
     show_explosion(s, dim, pos, power, 0, particle::GUST_EMITTER_SMALL, sound::ENTITY_WIND_CHARGE_WIND_BURST);
 }
 
@@ -405,6 +407,9 @@ fn push_entities(s: &mut Server, dim: Dim, pos: Vec3, power: f64, source: Option
         if let Some(b) = s.body_mut(id).filter(|b| b.block.is_none()) {
             (0..3).for_each(|i| b.vel[i] += push[i]);
             b.push = true;
+        }
+        if s.players.contains_key(&id) {
+            crate::progress::blasted(s, id, source);
         }
     }
 }

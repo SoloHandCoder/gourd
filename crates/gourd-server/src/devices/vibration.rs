@@ -158,6 +158,16 @@ pub fn emit(s: &mut Server, dim: Dim, event: u16, pos: Vec3, source: Option<Enti
 pub fn emit_on(s: &mut Server, dim: Dim, event: u16, pos: Vec3, source: Option<EntityId>, state: State) {
     let w = s.world(dim);
     let source = source.or(s.actor);
+    if let Some(p) = source.filter(|i| {
+        s.players.get(i).is_some_and(|p| p.sneaking && p.gamemode != GameMode::Spectator) && in_tag("game_event", "ignore_vibrations_sneaking", event)
+    }) {
+        let sensor = |q: &BlockPos| sculk::is_sensor(w.get(*q)) && distance(center(*q), pos) <= sculk::range(w.get(*q));
+        let warden = |i: &EntityId| w.entities.get(i).is_some_and(|e| distance(e.body.eye(), pos) <= 16.0);
+        if w.devices.ears.blocks.keys().any(sensor) || w.devices.wardens.keys().any(warden) {
+            crate::progress::trigger(s, p, "avoid_vibration", Default::default());
+        }
+        return;
+    }
     if w.devices.ears.is_empty() || state != 0 && block_in_tag(state, "dampens_vibrations") || source.is_some_and(|i| silent(s, i, event)) {
         return;
     }

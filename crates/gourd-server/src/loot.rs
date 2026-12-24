@@ -14,10 +14,14 @@ use serde_json::Value;
 pub fn block_broken(s: &mut Server, player: EntityId, dim: Dim, pos: BlockPos, state: State) {
     let Some(p) = s.players.get(&player) else { return };
     let tool = p.inventory.held().clone();
-    if p.creative() || !s.rules.block_drops || !can_harvest(&tool, state) {
+    if p.creative() || !can_harvest(&tool, state) {
         return;
     }
     let luck = crate::effects::luck(&p.body);
+    crate::progress::harvested(s, player, pos, state, &tool);
+    if !s.rules.block_drops {
+        return;
+    }
     drop_with(s, dim, pos, state, Context { tool: Some(&tool), block: state, luck, ..Default::default() });
     if enchant(&tool, enchantment::SILK_TOUCH) == 0 {
         let points = ore_xp(state);
@@ -411,8 +415,8 @@ fn change(m: &Value, ctx: &Context, i: &mut ItemStack) {
             let kept = names.filter_map(|n| Some((n.to_owned(), prop(ctx.block, n)?.into()))).collect();
             i.set_data(component::BLOCK_STATE, gourd_protocol::Nbt::Compound(kept));
         }
-        // maps to structures are not drawn yet, a blank map would be misleading
-        "exploration_map" => i.count = 0,
+        // needs the world: `maps::explore` does the rest
+        "exploration_map" => crate::maps::mark_explorer(i, m),
         "discard" => i.count = 0,
         _ => {}
     }

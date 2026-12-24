@@ -69,6 +69,16 @@ impl Data {
     }
 }
 
+/// Tells the advancements of all players in a box that something happened.
+fn trigger_near(s: &mut Server, dim: Dim, min: Vec3, max: Vec3, kind: &str, f: crate::progress::Facts) {
+    let area = gourd_data::Aabb { min, max };
+    let near = s.players.values().filter(|p| p.body.dim == dim && crate::physics::overlaps(&area, &crate::physics::body_box(&p.body)));
+    let near: Vec<EntityId> = near.map(|p| p.body.id).collect();
+    for id in near {
+        crate::progress::trigger(s, id, kind, f.clone());
+    }
+}
+
 fn ticks(kind: u16) -> bool {
     use be::*;
     matches!(kind, BEACON | JUKEBOX | CRAFTER | CAMPFIRE | CONDUIT | TRIAL_SPAWNER | VAULT | BEEHIVE | CREAKING_HEART)

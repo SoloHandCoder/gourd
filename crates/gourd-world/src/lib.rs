@@ -46,6 +46,19 @@ pub trait Generator: Send + Sync {
     fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk;
     /// Where new players appear in the overworld.
     fn spawn(&self) -> BlockPos;
+    /// The nearest structure with this name, or of this `#tag`, that generation puts within `radius` chunks of `from`
+    /// (spacings of the structure's grid rather than chunks for those placed on one, like the original game: 100 is
+    /// usual). The height of the result means nothing. May take a while: call it from a worker thread where possible.
+    fn locate(&self, dim: Dim, what: &str, from: BlockPos, radius: i32) -> Option<BlockPos> {
+        let _ = (dim, what, from, radius);
+        None
+    }
+    /// The biomes generation puts at `size` x `size` places from `corner` on, `step` blocks apart, by z, then x.
+    /// `None` if it can't tell without making the chunks.
+    fn biome_map(&self, dim: Dim, corner: BlockPos, step: i32, size: usize) -> Option<Vec<u16>> {
+        let _ = (dim, corner, step, size);
+        None
+    }
 }
 
 /// Loads and saves chunks. Called from worker threads.
@@ -59,6 +72,14 @@ pub trait Storage: Send + Sync {
     }
     /// Replaces a compressed NBT file.
     fn write_file(&self, _path: &str, _data: gourd_protocol::Nbt) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// Reads a plain text file, by path inside the world folder.
+    fn read_text(&self, _path: &str) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
+    /// Replaces a plain text file.
+    fn write_text(&self, _path: &str, _text: String) -> anyhow::Result<()> {
         Ok(())
     }
     /// Waits until everything is safely on disk.

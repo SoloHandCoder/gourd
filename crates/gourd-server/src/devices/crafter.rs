@@ -31,6 +31,7 @@ pub fn craft(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if made.is_empty() {
         return s.level_event(dim, p, 1050, 0, None);
     }
+    let (recipe, before) = (crafting::recipe_for(&grid, 3), grid.clone());
     let mut out = vec![made.clone()];
     // on single items `consume` leaves nothing but the remainders
     let mut used: Vec<ItemStack> = grid.iter_mut().map(|i| i.take(1)).collect();
@@ -42,11 +43,21 @@ pub fn craft(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     }
     s.set_block(dim, p, with(st, "crafting", "true"));
     crate::redstone::container_changed(s, dim, p);
-    out.into_iter().for_each(|i| hand_out(s, dim, p, st, i));
+    // nobody sees what goes straight into a chest
+    let mut seen = false;
+    for i in out {
+        seen |= hand_out(s, dim, p, st, i);
+    }
+    if let Some(name) = recipe.filter(|_| seen) {
+        let c = center(p);
+        let f = crate::progress::Facts { name, items: Some(&before), ..Default::default() };
+        super::trigger_near(s, dim, c.map(|v| v - 8.5), c.map(|v| v + 8.5), "crafter_recipe_crafted", f);
+    }
 }
-fn hand_out(s: &mut Server, dim: Dim, p: BlockPos, st: State, mut item: ItemStack) {
+/// Gives one stack to the container in front, or throws it out and returns true.
+fn hand_out(s: &mut Server, dim: Dim, p: BlockPos, st: State, mut item: ItemStack) -> bool {
     let front = prop(st, "orientation").and_then(|o| o.split('_').next()).and_then(|f| crate::blocks::FACE_NAMES.iter().position(|n| *n == f));
-    let Some(front) = front else { return };
+    let Some(front) = front else { return false };
     let to = offset(p, front);
     if is_storage(s, dim, to) {
         if info(s.block(dim, to)).block == block::CRAFTER {
@@ -63,7 +74,7 @@ fn hand_out(s: &mut Server, dim: Dim, p: BlockPos, st: State, mut item: ItemStac
         }
     }
     if item.is_empty() {
-        return;
+        return false;
     }
     let (c, f) = (center(p), FACES[front]);
     let f = [f.0 as f64, f.1 as f64, f.2 as f64];
@@ -73,4 +84,5 @@ fn hand_out(s: &mut Server, dim: Dim, p: BlockPos, st: State, mut item: ItemStac
     s.drop_item(dim, at, [around(f[0] * speed), around(0.2), around(f[2] * speed)], item, 10);
     s.level_event(dim, p, 1049, 0, None);
     s.level_event(dim, p, 2010, front as i32, None);
+    true
 }

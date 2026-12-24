@@ -68,7 +68,11 @@ fn rise(s: &mut Server, dim: Dim, parts: &[BlockPos], feet: BlockPos, kind: u16)
         s.level_event(dim, *p, 2001, old as i32, None);
         s.set_block(dim, *p, 0);
     }
-    crate::mobs::spawn_mob(s, dim, [feet.0 as f64 + 0.5, feet.1 as f64 + 0.05, feet.2 as f64 + 0.5], kind)
+    let at = [feet.0 as f64 + 0.5, feet.1 as f64 + 0.05, feet.2 as f64 + 0.5];
+    let id = crate::mobs::spawn_mob(s, dim, at, kind)?;
+    let f = crate::progress::Facts { entity: Some(id), ..Default::default() };
+    super::trigger_near(s, dim, at.map(|c| c - 5.5), [at[0] + 5.5, at[1] + 7.5, at[2] + 5.5], "summoned_entity", f);
+    Some(id)
 }
 
 fn age(b: &Body) -> usize {
