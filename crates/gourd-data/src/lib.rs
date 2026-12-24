@@ -11,7 +11,7 @@ mod store;
 mod zip;
 pub use extra::*;
 pub use generated::*;
-pub use store::{EULA, FOLDER_VARIABLE, Step, cache_folder, prepared, ready, setup, tidy};
+pub use store::{EULA, FOLDER_VARIABLE, Step, cache_folder, prepared, ready, setup, shared_folder, tidy};
 pub use zip::unzip;
 
 /// Hash tables for keys that nobody can choose to make them slow: positions, ids, names from the data. Several times

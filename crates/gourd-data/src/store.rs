@@ -31,28 +31,33 @@ static LOADED: OnceLock<Result<Store, String>> = OnceLock::new();
 
 /// Loads the data for a server that keeps it in its own folder, and makes it first if necessary.
 pub fn setup(tell: &dyn Fn(Step)) -> Result<()> {
-    let shared = std::env::var_os(FOLDER_VARIABLE).filter(|d| !d.is_empty()).map(PathBuf::from);
-    let folder = shared.unwrap_or_else(|| FOLDER.into());
+    let folder = named_folder().unwrap_or_else(|| FOLDER.into());
     let store = Store::open(&folder, &SERVER, tell)?;
     let _ = LOADED.set(Ok(store));
     Ok(())
 }
 /// Deletes what other versions left in the folder of this server.
 pub fn tidy() {
-    if std::env::var_os(FOLDER_VARIABLE).is_none_or(|d| d.is_empty()) {
+    if named_folder().is_none() {
         let old = |p: &Path| p.extension().is_some_and(|e| e == "bin" || e == "part") && !p.ends_with(file_name());
         let files = fs::read_dir(FOLDER).into_iter().flatten().flatten().map(|f| f.path());
         files.filter(|p| old(p)).for_each(|p| drop(fs::remove_file(p)));
     }
 }
 
+fn named_folder() -> Option<PathBuf> {
+    std::env::var_os(FOLDER_VARIABLE).filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+/// Where [`ready`] keeps the data. Tools that start the server as a program can hand it on in [`FOLDER_VARIABLE`].
+pub fn shared_folder() -> Option<PathBuf> {
+    named_folder().or_else(|| Some(cache_folder()?.join("minecraft")))
+}
+
 /// Makes sure that the data is there. Without [`setup`] it is kept in the cache folder of the user, where all tests and
 /// tools find it.
 pub fn ready() -> Result<()> {
     let open = || {
-        let folder = std::env::var_os(FOLDER_VARIABLE).filter(|d| !d.is_empty()).map(PathBuf::from);
-        let folder = folder.or_else(|| Some(cache_folder()?.join("minecraft")));
-        let folder = folder.with_context(|| format!("There is no folder for Minecraft's own files. Set {FOLDER_VARIABLE}."))?;
+        let folder = shared_folder().with_context(|| format!("There is no folder for Minecraft's own files. Set {FOLDER_VARIABLE}."))?;
         let tell = |s| {
             if s == Step::Downloading(0) {
                 say(&format!("Downloading Minecraft's own files from Mojang into {}, this happens once. EULA: {EULA}", folder.display()));

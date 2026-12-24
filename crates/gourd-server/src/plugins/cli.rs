@@ -1,5 +1,6 @@
 //! Everything the program does besides running the server: `gourd setup`, `gourd new-plugin <name>`...
 use anyhow::{Context, Result, bail, ensure};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -34,7 +35,9 @@ pub fn run(args: &[String]) -> Option<Result<()>> {
         }
         "init" => crate::Config::load("gourd.toml").map(|_| println!("gourd.toml is ready")),
         "setup" => {
-            gourd_data::setup(&|step| explain(step).into_iter().for_each(|t| println!("{t}"))).map(|_| println!("Minecraft's own files are ready"))
+            // whoever listened may be gone, that is no reason to stop
+            let say = |text: String| drop(writeln!(std::io::stdout(), "{text}"));
+            gourd_data::setup(&|step| explain(step).into_iter().for_each(say)).map(|_| say("Minecraft's own files are ready".into()))
         }
         "--version" | "-V" => {
             println!("gourd {} for Minecraft {}", env!("CARGO_PKG_VERSION"), gourd_data::VERSION);
