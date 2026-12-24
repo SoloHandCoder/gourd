@@ -209,14 +209,13 @@ pub fn finish(t: &Terrain, base: &Base, own: &Diff, others: [&Diff; 8]) -> Chunk
 }
 
 fn block_entity_fits(s: State, kind: u16) -> bool {
-    use gourd_data::block_entity as be;
-    match block_of(s).name {
-        "chest" => kind == be::CHEST,
-        "spawner" => kind == be::MOB_SPAWNER,
-        "bee_nest" => kind == be::BEEHIVE,
-        "end_gateway" => kind == be::END_GATEWAY,
-        _ => false,
-    }
+    let name = match block_of(s).name {
+        "spawner" => "mob_spawner",
+        "bee_nest" => "beehive",
+        "suspicious_sand" | "suspicious_gravel" => "brushable_block",
+        n => n,
+    };
+    gourd_data::name_of("block_entity_type", kind) == name
 }
 
 /// Removes plants that lost their ground or their other half where the work of two chunks met.
