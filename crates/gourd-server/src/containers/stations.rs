@@ -30,6 +30,8 @@ pub enum Kind {
     Lectern,
     Beacon,
     Merchant,
+    /// An animal: saddle, armour, and what is in its chest.
+    Mount,
     // these have no window
     Jukebox,
     Bookshelf,
@@ -42,6 +44,8 @@ pub enum Kind {
 /// Choices made in a window besides its items.
 #[derive(Clone, Debug)]
 pub struct Station {
+    /// Kind of the entity a window belongs to.
+    pub mount: u16,
     /// Chosen stonecutter recipe or loom pattern, -1 for none.
     pub selected: i32,
     /// Name typed into an anvil.
@@ -65,6 +69,7 @@ pub struct Station {
 impl Default for Station {
     fn default() -> Self {
         Self {
+            mount: 0,
             selected: -1,
             name: None,
             cost: 0,
@@ -133,6 +138,7 @@ impl Kind {
         match (self, i) {
             (Kind::Lectern | Kind::Custom, _) => false,
             (Kind::Shulker, _) => fits_in_items(s),
+            (Kind::Mount, 0 | 1) => crate::mobs::gear_slot(st.mount, id) == Some(1 - i),
             (Kind::Furnace(_), 1) => crafting::burn_time(s) > 0 || id == item::BUCKET,
             (Kind::Furnace(_), 2) => false,
             (Kind::Brewing, 0..=2) => crafting::is_brewing_input(s),
@@ -156,6 +162,7 @@ impl Kind {
     pub fn limit(self, i: usize, s: &ItemStack) -> i32 {
         match (self, i) {
             (Kind::Brewing, 0..=2) | (Kind::Enchanting, 0) | (Kind::Beacon | Kind::Jukebox | Kind::Bookshelf, _) => 1,
+            (Kind::Mount, 0 | 1) => 1,
             (Kind::Furnace(_), 1) if s.id == item::BUCKET => 1,
             _ => 99,
         }

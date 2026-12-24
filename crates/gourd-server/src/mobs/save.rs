@@ -81,6 +81,7 @@ pub fn describe(e: &Entity) -> Nbt {
     n.set("fall_distance", b.fall_distance);
     n.set("UUID", from_uuid(b.uuid));
     n.set("PortalCooldown", b.portal.cooldown);
+    crate::cargo::save(b, &mut n);
     match &e.kind {
         Kind::Item(i) => {
             n.set("Item", i.item.to_nbt());
@@ -287,6 +288,7 @@ pub fn change(s: &mut Server, id: EntityId, new: &Nbt) -> bool {
     {
         (b.yaw, b.head_yaw, b.pitch) = (yaw as f32, yaw as f32, pitch as f32);
     }
+    crate::cargo::load(b);
     b.on_ground = flag(new, "OnGround");
     b.fall_distance = new.f64("fall_distance").unwrap_or(b.fall_distance);
     match &mut entity.kind {

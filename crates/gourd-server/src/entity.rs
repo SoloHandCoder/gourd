@@ -98,6 +98,8 @@ pub struct Body {
     pub equipment: [ItemStack; 6],
     /// Animal armour and saddle, equipment slots 6 and 7.
     pub gear: [ItemStack; 2],
+    /// Items in its chest, one entry for each slot, see `cargo.rs`.
+    pub cargo: Vec<ItemStack>,
     /// Size compared to the entity type: babies, slimes.
     pub scale: f64,
     /// Base attributes that differ from the entity type's, such as the health of a horse.
@@ -194,6 +196,7 @@ impl Body {
             data: 0,
             equipment: Default::default(),
             gear: Default::default(),
+            cargo: vec![],
             scale: 1.0,
             attributes: BTreeMap::new(),
             nbt: gourd_protocol::Nbt::Compound(vec![]),
@@ -529,8 +532,11 @@ pub enum Kind {
 
 impl Server {
     /// Adds an entity to its dimension and returns its id.
-    pub fn spawn(&mut self, body: Body, kind: Kind) -> EntityId {
+    pub fn spawn(&mut self, mut body: Body, kind: Kind) -> EntityId {
         let (id, dim, mob) = (body.id, body.dim, matches!(kind, Kind::Mob(_)));
+        if body.cargo.is_empty() {
+            crate::cargo::load(&mut body);
+        }
         crate::devices::spawned(self, &body);
         self.world_mut(dim).entities.insert(id, Entity { body, kind, removed: false });
         if mob

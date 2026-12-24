@@ -1139,6 +1139,7 @@ pub fn release_item(s: &mut Server, id: EntityId) {
 pub fn player_command(s: &mut Server, id: EntityId, action: i32) {
     match action {
         0 => crate::sleep::wake(s, id),
+        5 => crate::cargo::open_ridden(s, id),
         6 => crate::using::start_gliding(s, id),
         _ => {}
     }

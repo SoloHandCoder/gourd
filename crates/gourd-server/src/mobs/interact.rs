@@ -79,6 +79,9 @@ impl Click {
 
 /// Right click of a player on an entity. True if something came of it.
 pub fn interact(s: &mut Server, player: EntityId, target: EntityId, hand: i32) -> bool {
+    if let Some(done) = crate::cargo::interact(s, player, target, hand) {
+        return done;
+    }
     let Some(c) = Click::new(s, player, hand) else { return false };
     let p = &s.players[&player];
     let (sneaking, dim) = (p.sneaking, p.body.dim);
@@ -326,21 +329,25 @@ pub fn equip(s: &mut Server, target: EntityId, one: &ItemStack) -> bool {
     }
     true
 }
-fn saddle_up(s: &mut Server, target: EntityId, item: &ItemStack) -> bool {
-    let wearable = &gourd_data::item_components(item.id)["equippable"];
+/// Which of `Body::gear` an item can be for a kind of animal.
+pub fn gear_slot(kind: u16, item: u16) -> Option<usize> {
+    let wearable = &gourd_data::item_components(item)["equippable"];
     let slot = match wearable["slot"].as_str() {
         Some("saddle") => 1,
         Some("body") => 0,
-        _ => return false,
+        _ => return None,
     };
-    let Some(entity) = s.entity_mut(target) else { return false };
-    let kind = entity.body.kind;
     let fits = |v: &str| v.strip_prefix('#').map_or(strip_ns(v) == name_of("entity_type", kind), |t| in_tag("entity_type", strip_ns(t), kind));
     let allowed = &wearable["allowed_entities"];
-    let fits = allowed.as_str().into_iter().chain(allowed.as_array().into_iter().flatten().filter_map(|v| v.as_str())).any(fits);
+    allowed.as_str().into_iter().chain(allowed.as_array().into_iter().flatten().filter_map(|v| v.as_str())).any(fits).then_some(slot)
+}
+fn saddle_up(s: &mut Server, target: EntityId, item: &ItemStack) -> bool {
+    let Some(entity) = s.entity_mut(target) else { return false };
+    let kind = entity.body.kind;
+    let Some(slot) = gear_slot(kind, item.id) else { return false };
     let Some(m) = entity.mob_mut() else { return false };
     let willing = !m.baby() && (m.tame || matches!(kind, e::PIG | e::STRIDER | e::HAPPY_GHAST | e::CAMEL));
-    if !fits || !willing || !entity.body.gear[slot].is_empty() {
+    if !willing || !entity.body.gear[slot].is_empty() {
         return false;
     }
     entity.body.gear[slot] = ItemStack { count: 1, ..item.clone() };

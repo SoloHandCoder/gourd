@@ -112,7 +112,9 @@ fn broken_carts_drop_their_cargo() {
     let cart = |s: &mut Server| {
         let id = vehicle::place(s, D, [8.0, -60.0, 8.0], 0.0, e::CHEST_MINECART);
         let goods = compound! { "id" => "minecraft:diamond", "count" => 5, "Slot" => 0i8 };
-        s.body_mut(id).unwrap().nbt.set("Items", vec![goods]);
+        let b = s.body_mut(id).unwrap();
+        b.nbt.set("Items", vec![goods]);
+        crate::cargo::load(b);
         id
     };
     let id = cart(&mut s);

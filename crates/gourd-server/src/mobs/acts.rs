@@ -460,7 +460,7 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
     let by_player = by_player || m.hit_by_player.is_some_and(|a| b.age - a < 100);
     let on_fire = b.meta.get(gourd_data::metadata::ENTITY_DATA_SHARED_FLAGS_ID).and_then(|mut r| r.u8().ok()).unwrap_or(0) & 1 != 0;
     // saddles, armour and what it picked up
-    let gear: Vec<ItemStack> = b.gear.to_vec();
+    let gear = std::mem::take(&mut b.gear);
     let chances = b.nbt.get("drop_chances");
     let mut worn = vec![];
     for (slot, item) in b.equipment.iter().enumerate().filter(|i| !i.1.is_empty()) {
@@ -535,6 +535,9 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
     }
     if kind == e::WITHER && s.rules.mob_drops {
         loot.push(ItemStack::new(item::NETHER_STAR, 1));
+    }
+    if drops {
+        crate::cargo::spill(s, id);
     }
     if s.rules.mob_drops {
         loot.extend(gear);

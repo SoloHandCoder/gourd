@@ -3,12 +3,12 @@ use super::click::View;
 use super::stations::{Kind, Station};
 use super::{block_entity, disabled_slots, fill_loot, item_at, set_item, slots, window};
 use crate::blocks::offset;
+use crate::cargo::{self, Nearby};
 use crate::components::ItemExt;
 use crate::contain::Culprit;
 use crate::crafting;
 use crate::entity::{EntityId, Kind as EntityKind};
 use crate::server::Server;
-use gourd_data::fast::HashMap;
 use gourd_data::{State, block_in_tag, component, flag, in_tag, info, item, metadata, prop, prop_on, with};
 use gourd_protocol::{ItemStack, Nbt};
 use gourd_world::{BlockEntity, BlockPos, ChunkPos, Dim};
@@ -244,24 +244,35 @@ pub fn insert(s: &mut Server, dim: Dim, pos: BlockPos, face: usize, mut item: It
     item
 }
 
-type ItemMap = HashMap<BlockPos, Vec<EntityId>>;
-
-fn hopper(s: &mut Server, dim: Dim, pos: BlockPos, state: State, items: &mut Option<ItemMap>) {
+fn hopper(s: &mut Server, dim: Dim, pos: BlockPos, state: State, items: &mut Option<Nearby>) {
     let Some(old) = numbers(s, dim, pos, ["TransferCooldown"]) else { return };
     let wait = (old[0] - 1).max(0);
     let moved = wait == 0 && prop_on(state, "enabled") && {
         fill_loot(s, dim, pos);
-        let pushed = push(s, dim, pos, state);
+        let pushed = push(s, dim, pos, state, items);
         pull(s, dim, pos, items) || pushed
     };
     save(s, dim, pos, ["TransferCooldown"], old, [if moved { HOPPER_DELAY } else { wait }]);
 }
 /// Moves one item from a hopper to where it points.
-fn push(s: &mut Server, dim: Dim, pos: BlockPos, state: State) -> bool {
+fn push(s: &mut Server, dim: Dim, pos: BlockPos, state: State, near: &mut Option<Nearby>) -> bool {
     let Some(face) = prop(state, "facing").and_then(|f| crate::blocks::FACE_NAMES.iter().position(|n| *n == f)) else { return false };
     let to = offset(pos, face);
     let full = (0..5).map(|i| (pos, i)).filter(|i| !item_at(s, dim, *i).is_empty()).collect::<Vec<_>>();
-    if full.is_empty() || window(s.block(dim, to)).is_none_or(|w| w.3 == 0) {
+    if full.is_empty() {
+        return false;
+    }
+    if window(s.block(dim, to)).is_none_or(|w| w.3 == 0) {
+        let w = s.world(dim);
+        let Some(cart) = near.get_or_insert_with(|| Nearby::new(w)).cart(w, crate::blocks::center(to)) else { return false };
+        for from in full {
+            let mut item = item_at(s, dim, from).clone();
+            let one = item.take(1);
+            if cargo::insert(s, cart, one).is_empty() {
+                set_item(s, dim, from, item);
+                return true;
+            }
+        }
         return false;
     }
     let next_hopper = window(s.block(dim, to)).is_some_and(|w| w.0 == Kind::Hopper);
@@ -279,53 +290,54 @@ fn push(s: &mut Server, dim: Dim, pos: BlockPos, state: State) -> bool {
     }
     false
 }
-/// Takes one item from the container above, or a dropped stack.
-fn pull(s: &mut Server, dim: Dim, pos: BlockPos, items: &mut Option<ItemMap>) -> bool {
-    let above = offset(pos, 1);
-    let full = |c: &ItemStack| !c.is_empty() && c.count >= c.max_stack();
-    if (0..5).all(|i| full(item_at(s, dim, (pos, i)))) {
-        return false;
+/// Where a hopper puts what it finds.
+#[derive(Clone, Copy)]
+enum Into {
+    Block(BlockPos),
+    Cart(EntityId),
+}
+fn put(s: &mut Server, dim: Dim, into: Into, item: ItemStack) -> ItemStack {
+    match into {
+        Into::Block(p) => insert(s, dim, p, 1, item),
+        Into::Cart(id) => cargo::insert(s, id, item),
     }
-    if let Some((kind, .., size)) = window(s.block(dim, above))
-        && size > 0
-    {
-        let room = (0..5).any(|i| item_at(s, dim, (pos, i)).is_empty());
-        if !crate::devices::may_take(kind, room) {
-            return false;
-        }
-        for from in side(s, dim, above, 0, false) {
-            let mut item = item_at(s, dim, from).clone();
-            let allowed = match (kind, from.1) {
-                (Kind::Furnace(_), 1) => in_tag("item", "furnace_fuel_bottom_takeable", item.id),
-                (Kind::Brewing, 3) => item.id == item::GLASS_BOTTLE,
-                _ => true,
-            };
-            if item.is_empty() || !allowed {
-                continue;
-            }
-            let one = item.take(1);
-            if insert(s, dim, pos, 1, one).is_empty() {
-                set_item(s, dim, from, item);
-                return true;
-            }
-        }
-        return false;
+}
+/// Takes one item from the container at `above`; `None` if there is no container.
+fn take(s: &mut Server, dim: Dim, above: BlockPos, into: Into, room: bool, near: &mut Option<Nearby>) -> Option<bool> {
+    let Some((kind, ..)) = window(s.block(dim, above)).filter(|w| w.3 > 0) else {
+        let w = s.world(dim);
+        let cart = near.get_or_insert_with(|| Nearby::new(w)).cart(w, crate::blocks::center(above));
+        let cart = cart.filter(|c| !matches!(into, Into::Cart(id) if id == *c))?;
+        return Some(cargo::hand_over(s, cart, |s, one| put(s, dim, into, one).is_empty()));
+    };
+    if !crate::devices::may_take(kind, room) {
+        return Some(false);
     }
-    let lid = s.block(dim, above);
-    let covered = info(lid).is(flag::FULL_COLLISION) && !block_in_tag(lid, "does_not_block_hoppers");
-    let map = items.get_or_insert_with(|| {
-        let mut m = ItemMap::default();
-        for (id, e) in s.world(dim).entities.iter().filter(|(_, e)| matches!(e.kind, EntityKind::Item(_)) && !e.removed) {
-            m.entry(e.body.block_pos()).or_default().push(*id);
+    for from in side(s, dim, above, 0, false) {
+        let mut item = item_at(s, dim, from).clone();
+        let allowed = match (kind, from.1) {
+            (Kind::Furnace(_), 1) => in_tag("item", "furnace_fuel_bottom_takeable", item.id),
+            (Kind::Brewing, 3) => item.id == item::GLASS_BOTTLE,
+            _ => true,
+        };
+        if item.is_empty() || !allowed {
+            continue;
         }
-        m
-    });
-    let ids: Vec<EntityId> = [Some(pos), (!covered).then_some(above)].into_iter().flatten().filter_map(|p| map.get(&p)).flatten().copied().collect();
+        let one = item.take(1);
+        if put(s, dim, into, one).is_empty() {
+            set_item(s, dim, from, item);
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+/// Picks up the first of these dropped stacks that there is room for.
+fn pick(s: &mut Server, dim: Dim, into: Into, ids: Vec<EntityId>) -> bool {
     for id in ids {
         let Some(e) = s.world(dim).entities.get(&id).filter(|e| !e.removed) else { continue };
         let EntityKind::Item(it) = &e.kind else { continue };
         let before = it.item.count;
-        let rest = insert(s, dim, pos, 1, it.item.clone());
+        let rest = put(s, dim, into, it.item.clone());
         if rest.count == before {
             continue;
         }
@@ -339,4 +351,42 @@ fn pull(s: &mut Server, dim: Dim, pos: BlockPos, items: &mut Option<ItemMap>) ->
         return true;
     }
     false
+}
+/// Takes one item from the container above, or a dropped stack.
+fn pull(s: &mut Server, dim: Dim, pos: BlockPos, near: &mut Option<Nearby>) -> bool {
+    let above = offset(pos, 1);
+    let full = |c: &ItemStack| !c.is_empty() && c.count >= c.max_stack();
+    if (0..5).all(|i| full(item_at(s, dim, (pos, i)))) {
+        return false;
+    }
+    let room = (0..5).any(|i| item_at(s, dim, (pos, i)).is_empty());
+    if let Some(moved) = take(s, dim, above, Into::Block(pos), room, near) {
+        return moved;
+    }
+    let lid = s.block(dim, above);
+    let covered = info(lid).is(flag::FULL_COLLISION) && !block_in_tag(lid, "does_not_block_hoppers");
+    let map = &near.get_or_insert_with(|| Nearby::new(s.world(dim))).items;
+    let ids = [Some(pos), (!covered).then_some(above)].into_iter().flatten().filter_map(|p| map.get(&p)).flatten().copied().collect();
+    pick(s, dim, Into::Block(pos), ids)
+}
+/// A hopper minecart takes something from above it, or what it touches.
+pub fn fill_cart(s: &mut Server, dim: Dim, id: EntityId, at: crate::entity::Vec3, near: &mut Option<Nearby>) {
+    let above = crate::entity::block_pos([at[0], at[1] + 1.5, at[2]]);
+    let room = s.body(id).is_some_and(|b| b.cargo.iter().any(ItemStack::is_empty));
+    let taken = take(s, dim, above, Into::Cart(id), room, near);
+    if taken == Some(true) {
+        return;
+    }
+    let (x, y, z) = crate::entity::block_pos(at);
+    let cells = (-1..=1).flat_map(|dx| (-1..=2).flat_map(move |dy| (-1..=1).map(move |dz| (x + dx, y + dy, z + dz))));
+    // the space above it, unless that is a container, and everything it runs into
+    let reaches = |p: crate::entity::Vec3| {
+        let side = (p[0] - at[0]).abs().max((p[2] - at[2]).abs());
+        let up = p[1] - at[1];
+        side < 0.865 && (-0.25..0.7).contains(&up) || taken.is_none() && side < 0.625 && (0.45..2.0).contains(&up)
+    };
+    let w = s.world(dim);
+    let items = &near.get_or_insert_with(|| Nearby::new(w)).items;
+    let ids = cells.filter_map(|c| items.get(&c)).flatten().filter(|i| w.entities.get(i).is_some_and(|e| reaches(e.body.pos))).copied().collect();
+    pick(s, dim, Into::Cart(id), ids);
 }

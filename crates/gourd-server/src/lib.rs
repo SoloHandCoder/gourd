@@ -5,6 +5,7 @@ pub mod blocks;
 pub mod border;
 pub mod bossbar;
 pub mod bosses;
+pub mod cargo;
 pub mod chat;
 pub mod chunks;
 pub mod combat;

@@ -21,7 +21,7 @@ mod vehicle;
 
 pub use crate::xp::spawn as drop_xp;
 pub use acts::{Act, died, on_hurt};
-pub use interact::{equip, interact, shear, use_item, use_item_on_block, use_spawn_egg};
+pub use interact::{equip, gear_slot, interact, shear, use_item, use_item_on_block, use_spawn_egg};
 pub use looks::Look;
 pub use save::{change, describe, spawn_nbt};
 pub use spawning::Habitat;

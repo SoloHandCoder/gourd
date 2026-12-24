@@ -27,6 +27,12 @@ pub fn in_reach(p: &crate::player::Player, area: &Aabb) -> bool {
     distance(eye, closest(area, eye)) <= attribute(&p.body, attr::ENTITY_INTERACTION_RANGE) + if p.creative() { 5.0 } else { 3.0 }
 }
 
+/// Is it close enough to keep using what it opened?
+pub fn within(p: &crate::player::Player, area: &Aabb, extra: f64) -> bool {
+    let eye = p.body.eye();
+    distance(eye, closest(area, eye)) <= attribute(&p.body, attr::ENTITY_INTERACTION_RANGE) + extra
+}
+
 /// Left click on an entity.
 pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
     let Some(p) = s.players.get(&attacker) else { return };

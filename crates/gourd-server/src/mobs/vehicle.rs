@@ -212,21 +212,15 @@ pub fn hurt(s: &mut Server, id: EntityId, damage: f32, creative: bool) {
     }
     entity.removed = true;
     let (dim, pos, kind) = (entity.body.dim, entity.body.pos, entity.body.kind);
-    let nbt = std::mem::replace(&mut entity.body.nbt, Nbt::Compound(vec![]));
     for p in entity.body.passengers.clone() {
         dismount(s, p);
     }
     if !s.rules.entity_drops {
         return;
     }
-    let mut cargo: Vec<ItemStack> = nbt.get("Items").map_or(vec![], |l| l.as_list().iter().map(ItemStack::from_nbt).collect());
-    if let Some(table) = nbt.str("LootTable") {
-        cargo.extend(crate::loot::roll(gourd_data::strip_ns(table), Default::default()));
-        crate::maps::explore(s, dim, crate::entity::block_pos(pos), &mut cargo);
-    }
-    cargo.extend(id_of("item", gourd_data::entity_type(kind).name).filter(|_| !creative).map(|i| ItemStack::new(i, 1)));
-    for i in cargo.into_iter().filter(|i| !i.is_empty()) {
-        s.drop_item(dim, pos, [0.0, 0.1, 0.0], i, 10);
+    crate::cargo::spill(s, id);
+    if let Some(i) = id_of("item", gourd_data::entity_type(kind).name).filter(|_| !creative) {
+        s.drop_item(dim, pos, [0.0, 0.1, 0.0], ItemStack::new(i, 1), 10);
     }
 }
 
@@ -245,12 +239,16 @@ pub fn tick(s: &mut Server) {
     }
     let mut boarding = vec![];
     for i in 0..s.worlds.len() {
+        let mut carts = vec![];
         let w = &mut s.worlds[i];
         let ids: Vec<EntityId> = w.entities.values().filter(|e| matches!(e.kind, Kind::Vehicle(_)) && !e.removed).map(|e| e.body.id).collect();
         for id in ids {
             let ok = survives(|| {
                 w.with_entity(id, |w, entity| {
                     let b = &mut entity.body;
+                    if matches!(b.kind, e::MINECART | e::HOPPER_MINECART) {
+                        carts.push(id);
+                    }
                     if let Kind::Vehicle(v) = &mut entity.kind {
                         v.rocking = (v.rocking - 1).max(0);
                         v.damage = (v.damage - 1.0).max(0.0);
@@ -283,6 +281,8 @@ pub fn tick(s: &mut Server) {
             }
         }
         seat_passengers(s, i);
+        let dim = s.worlds[i].dim;
+        crate::cargo::tick_carts(s, dim, &carts);
     }
     for (rider, vehicle) in boarding {
         mount(s, rider, vehicle);
@@ -428,7 +428,12 @@ fn roll(w: &World, b: &mut Body, push: Option<Vec3>) {
     if (now.0, now.2) != (at.0, at.2) {
         b.vel = [speed * (now.0 - at.0) as f64, 0.0, speed * (now.2 - at.2) as f64];
     }
-    let drag = if b.passengers.is_empty() { 0.96 } else { 0.997 };
+    let drag = match () {
+        // the fuller, the sooner it stops
+        _ if !b.cargo.is_empty() => 0.98 + (15 - crate::redstone::fullness(b.cargo.iter()) as i32) as f64 * 0.001,
+        _ if b.passengers.is_empty() => 0.96,
+        _ => 0.997,
+    };
     b.vel = b.vel.map(|v| v * drag);
     if booster && powered {
         if speed > 0.01 {

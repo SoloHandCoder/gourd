@@ -10,6 +10,7 @@ mod dispense;
 mod piston;
 mod sensors;
 pub(crate) mod signal;
+pub use signal::fullness;
 #[cfg(test)]
 mod tests;
 mod tnt;

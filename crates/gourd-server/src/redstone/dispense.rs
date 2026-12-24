@@ -161,6 +161,12 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             Done(stack)
         }
         "insert_into_container" => {
+            if !crate::containers::is_storage(s, dim, target)
+                && let Some(cart) = crate::cargo::cart_at(s, dim, target)
+            {
+                let one = stack.take(1);
+                return if crate::cargo::insert(s, cart, one).is_empty() { Done(stack) } else { Stop };
+            }
             if !crate::containers::is_storage(s, dim, target) || block_of(st).class == "LecternBlock" {
                 return Pass;
             }

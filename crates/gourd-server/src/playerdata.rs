@@ -59,7 +59,7 @@ impl Server {
 }
 
 /// Stacks with their slot number, the way vanilla lists containers.
-fn write_slots(items: &[ItemStack]) -> Vec<Nbt> {
+pub(crate) fn write_slots(items: &[ItemStack]) -> Vec<Nbt> {
     let used = items.iter().enumerate().filter(|(_, i)| !i.is_empty());
     used.map(|(s, i)| {
         let mut i = i.to_nbt();

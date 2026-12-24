@@ -456,13 +456,19 @@ impl View {
         let (main, hotbar) = (own, own + 27);
         let other = if i < hotbar { (hotbar, end, false) } else { (main, hotbar, false) };
         if i < own {
-            let backward =
-                matches!(self.kind, Kind::Chest | Kind::Shulker | Kind::Hopper | Kind::Dispenser | Kind::Enchanting | Kind::Crafter | Kind::Beacon)
-                    || self.is_result(i);
+            let backward = matches!(
+                self.kind,
+                Kind::Chest | Kind::Mount | Kind::Shulker | Kind::Hopper | Kind::Dispenser | Kind::Enchanting | Kind::Crafter | Kind::Beacon
+            ) || self.is_result(i);
             return vec![(own, end, backward)];
         }
         match self.kind {
             Kind::Merchant => vec![other],
+            Kind::Mount => match crate::mobs::gear_slot(self.station.mount, item.id).map(|g| 1 - g) {
+                Some(i) if self.own[i].is_empty() => single(i),
+                _ if own > 2 => vec![(2, own, false), other],
+                _ => vec![other],
+            },
             Kind::Crafting => vec![(1, 10, false), other],
             Kind::Furnace(kind) => {
                 if crafting::cooking(kind, item).is_some() {
