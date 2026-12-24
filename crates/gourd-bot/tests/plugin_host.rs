@@ -67,7 +67,7 @@ fn files_commands_events() {
         std::os::unix::fs::symlink(secret.join("secret.txt"), f.0.join("host/link.txt")).unwrap();
     }
     let mut a = Bot::join(s.addr, "Alice").unwrap();
-    for what in ["files", "crypto", "registry", "refused", "clock"] {
+    for what in ["files", "crypto", "registry", "refused", "clock", "offline"] {
         ask(&mut a, &format!("h {what}"), &format!("{what} ok"));
     }
     #[cfg(unix)]
@@ -386,7 +386,7 @@ fn translated_accounts() {
     let announce = |id: &str| sessions.send(id.into()).unwrap();
     for protocol in [700, 900] {
         let mut a = Bot::join_with(s.addr, "Tester", Client { announce: &announce, ..other(protocol) }).unwrap();
-        ask(&mut a, "h clock", "clock ok");
+        ask(&mut a, "h online", "online ok");
     }
     let e = Bot::join_with(s.addr, "Tester", Client { announce: &|_| sessions.send("another".into()).unwrap(), ..other(700) }).err().unwrap();
     assert!(e.to_string().contains("unverified_username"), "{e}");

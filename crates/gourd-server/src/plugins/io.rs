@@ -93,6 +93,7 @@ fn slow(c: &mut Ctx, shared: &Arc<Shared>, io: Io) -> Answer {
         }
         Io::TcpSend { socket, data } => done(shared.tcp_send(socket, data)),
         Io::LocalAddr(socket) => data(shared.local_address(socket)?),
+        Io::TcpHere(socket) => data(shared.tcp_here(socket)?),
         Io::CloseSocket(socket) => {
             shared.close_socket(socket);
             Ok(None)
@@ -119,6 +120,10 @@ fn slow(c: &mut Ctx, shared: &Arc<Shared>, io: Io) -> Answer {
         Io::BlockStates => {
             let names = (0..gourd_data::state_count()).map(|s| gourd_data::strip_ns(&gourd_data::state_string(s as u16)).to_owned());
             data(names.collect::<Vec<_>>())
+        }
+        Io::Texts => {
+            let all = gourd_data::LANG.as_object().into_iter().flatten();
+            data(all.filter_map(|(k, v)| Some((k.as_str(), v.as_str()?))).collect::<Vec<_>>())
         }
         _ => Err("the server doesn't understand this".into()),
     }

@@ -695,6 +695,8 @@ pub enum Request {
         entry: u32,
         f: u32,
     },
+    /// `bool`: `online_mode` in `gourd.toml`.
+    OnlineMode,
 }
 
 /// What can be done with someone who is joining, before they are a player.

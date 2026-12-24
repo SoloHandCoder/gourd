@@ -844,7 +844,7 @@ start_worker(talk, 24454)?;
 ```
 
 The port opens on the same address as the server (`address` in `gourd.toml`). Port 0 takes any free one, `udp.address()?` tells
-which; the owner then has to allow `"udp:0"`.
+which; the owner then has to allow `"udp:0"`. A connection knows both ends: `c.address()` and `c.local_address()`.
 
 A UDP socket can only send to addresses that sent it something in the last minutes. If packets come faster than the worker
 reads them, some are lost, like on the internet, but the game doesn't get slower. TCP gives you pieces of any size, not the
@@ -918,6 +918,8 @@ start_worker(play, ())?;
 - You must answer `keep_alive`, `player_position` (with `accept_teleportation`) and `chunk_batch_finished` (with
   `chunk_batch_received`), or no more chunks come and the player is thrown out.
 - Bans, the whitelist and the player limit count for them too; they get a `disconnect` packet then.
+- `online_mode()` tells whether the server checks accounts. If it does, your plugin must check its players just as strictly.
+- Texts in packets often are only a key like `multiplayer.player.joined`, which clients translate. `english_texts()` has them all.
 - `packet_id` looks up a number by name, so that your plugin survives a new version. Do it once, not for every packet.
 
 ### Clients of other versions

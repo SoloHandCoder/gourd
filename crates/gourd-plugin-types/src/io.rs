@@ -126,6 +126,11 @@ pub enum Io<'a> {
     Registry(&'a str),
     /// `Vec<String>`: `oak_log[axis=y]` for every block state.
     BlockStates,
+
+    /// `SocketAddr`: this computer's end of a TCP connection.
+    TcpHere(u32),
+    /// `Vec<(String, String)>`: the English texts of the game, by key.
+    Texts,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

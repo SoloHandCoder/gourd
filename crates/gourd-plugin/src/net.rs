@@ -165,6 +165,10 @@ impl TcpConnection {
     pub fn address(&self) -> Result<SocketAddr> {
         address(self.0)
     }
+    /// The address of this computer that the other side connected to. Differs from the listener's if that takes all addresses.
+    pub fn local_address(&self) -> Result<SocketAddr> {
+        Ok(io_as(&Io::TcpHere(self.0))?)
+    }
     /// Hangs up after everything was sent.
     pub fn close(&self) {
         let _ = io(&Io::CloseSocket(self.0));

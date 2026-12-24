@@ -60,3 +60,9 @@ pub fn registry(name: &str) -> Vec<String> {
 pub fn block_states() -> Vec<String> {
     crate::rt::io_as(&gourd_plugin_types::Io::BlockStates).unwrap_or_default()
 }
+/// The English texts of the game by their key, for texts that a client would translate itself: `multiplayer.player.joined` is
+/// `%s joined the game`.
+pub fn english_texts() -> std::collections::HashMap<String, String> {
+    let all: Vec<(String, String)> = crate::rt::io_as(&gourd_plugin_types::Io::Texts).unwrap_or_default();
+    all.into_iter().collect()
+}
