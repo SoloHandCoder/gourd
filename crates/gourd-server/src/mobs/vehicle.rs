@@ -2,6 +2,7 @@
 use super::Mob;
 use super::ai::{forward, yaw_to};
 use super::senses::Snap;
+use crate::contain::survives;
 use crate::entity::{Body, EntityId, Kind, Vec3, distance};
 use crate::physics::{self, Travel, body_box};
 use crate::server::Server;
@@ -247,34 +248,39 @@ pub fn tick(s: &mut Server) {
         let w = &mut s.worlds[i];
         let ids: Vec<EntityId> = w.entities.values().filter(|e| matches!(e.kind, Kind::Vehicle(_)) && !e.removed).map(|e| e.body.id).collect();
         for id in ids {
-            let Some(mut entity) = w.entities.remove(&id) else { continue };
-            let b = &mut entity.body;
-            if let Kind::Vehicle(v) = &mut entity.kind {
-                v.rocking = (v.rocking - 1).max(0);
-                v.damage = (v.damage - 1.0).max(0.0);
-                b.meta.set(md::VEHICLE_ENTITY_DATA_ID_HURT, |p| p.varint(v.rocking));
-                b.meta.set(md::VEHICLE_ENTITY_DATA_ID_DAMAGE, |p| p.f32(v.damage));
+            let ok = survives(|| {
+                w.with_entity(id, |w, entity| {
+                    let b = &mut entity.body;
+                    if let Kind::Vehicle(v) = &mut entity.kind {
+                        v.rocking = (v.rocking - 1).max(0);
+                        v.damage = (v.damage - 1.0).max(0.0);
+                        b.meta.set(md::VEHICLE_ENTITY_DATA_ID_HURT, |p| p.varint(v.rocking));
+                        b.meta.set(md::VEHICLE_ENTITY_DATA_ID_DAMAGE, |p| p.f32(v.damage));
+                    }
+                    let driver = b.passengers.first().and_then(|p| s.players.get(p));
+                    if w.chunks.contains_key(&b.chunk()) {
+                        match is_boat(b.kind) {
+                            true if driver.is_some() => {} // moved by the client
+                            true => drift(w, b),
+                            false => roll(w, b, driver.filter(|p| p.input & 1 != 0).map(|p| forward(p.body.yaw))),
+                        }
+                    }
+                    // animals and monsters that touch it get in
+                    let moving = is_boat(b.kind) || b.kind == e::MINECART && b.vel[0].hypot(b.vel[2]) > 0.1;
+                    if moving && b.passengers.is_empty() && (b.age + id as u32).is_multiple_of(5) {
+                        let fits = |o: &&crate::entity::Entity| {
+                            let t = o.body.ty();
+                            let near = distance(o.body.pos, b.pos) < 0.9 && o.body.vehicle.is_none();
+                            near && o.mob().is_some_and(Mob::alive) && t.width < 1.3 && !t.category.contains("water") && t.name != "iron_golem"
+                        };
+                        boarding.extend(w.entities.values().find(fits).map(|o| (o.body.id, id)));
+                    }
+                    entity.removed |= b.pos[1] < (w.dim.min_y() - 64) as f64;
+                });
+            });
+            if !ok {
+                w.faulty.push(id);
             }
-            let driver = b.passengers.first().and_then(|p| s.players.get(p));
-            if w.chunks.contains_key(&b.chunk()) {
-                match is_boat(b.kind) {
-                    true if driver.is_some() => {} // moved by the client
-                    true => drift(w, b),
-                    false => roll(w, b, driver.filter(|p| p.input & 1 != 0).map(|p| forward(p.body.yaw))),
-                }
-            }
-            // animals and monsters that touch it get in
-            let moving = is_boat(b.kind) || b.kind == e::MINECART && b.vel[0].hypot(b.vel[2]) > 0.1;
-            if moving && b.passengers.is_empty() && (b.age + id as u32).is_multiple_of(5) {
-                let fits = |o: &&crate::entity::Entity| {
-                    let t = o.body.ty();
-                    let near = distance(o.body.pos, b.pos) < 0.9 && o.body.vehicle.is_none();
-                    near && o.mob().is_some_and(Mob::alive) && t.width < 1.3 && !t.category.contains("water") && t.name != "iron_golem"
-                };
-                boarding.extend(w.entities.values().find(fits).map(|o| (o.body.id, id)));
-            }
-            entity.removed |= b.pos[1] < (w.dim.min_y() - 64) as f64;
-            w.entities.insert(id, entity);
         }
         seat_passengers(s, i);
     }

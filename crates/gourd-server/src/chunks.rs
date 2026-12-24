@@ -375,7 +375,8 @@ impl Server {
                 w.stored_entities.insert(pos);
             }
             c.ticks = ticks.remove(&pos).unwrap_or_default();
-            match storage.save(dim, c) {
+            let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| storage.save(dim, c)));
+            match saved.unwrap_or_else(|_| Err(anyhow::anyhow!("a mistake in the server, please report this"))) {
                 Ok(()) => c.dirty = false,
                 Err(e) => tracing::error!("could not save chunk {pos:?}: {e:#}"),
             }
@@ -398,8 +399,8 @@ impl Server {
     }
     fn save_players(&mut self) {
         let ids: Vec<_> = self.players.keys().copied().collect();
-        ids.into_iter().for_each(|id| self.save_player(id));
-        crate::maps::save(self);
+        ids.into_iter().for_each(|id| self.attempt("saving a player", |s| s.save_player(id)));
+        self.attempt("saving the maps", crate::maps::save);
     }
     /// Writes everything to disk while the game goes on.
     pub fn save_soon(&mut self) {
@@ -416,13 +417,13 @@ impl Server {
     }
     /// Writes everything to disk and waits for it, `false` if some of it failed. Entities stay in the world.
     pub fn save_all(&mut self) -> bool {
-        crate::light::tick(self, Duration::MAX);
+        self.attempt("light", |s| crate::light::tick(s, Duration::MAX));
         for dim in Dim::ALL {
             self.mark_entity_chunks(dim);
             self.save_chunks(dim, self.world(dim).chunks.keys().copied().collect(), true);
         }
         self.save_players();
-        self.save_level();
+        self.attempt("saving the level", Self::save_level);
         let flushed = self.storage.flush();
         if let Err(e) = &flushed {
             tracing::error!("the world is not saved completely: {e:#}");
@@ -434,9 +435,9 @@ impl Server {
         for dim in Dim::ALL {
             let w = self.world(dim);
             let lost: HashSet<ChunkPos> = w.entities.values().filter(|e| !e.removed).map(|e| e.body.chunk()).collect();
-            lost.into_iter().for_each(|c| self.load_chunk_now(dim, c));
+            lost.into_iter().for_each(|c| self.attempt("loading a chunk", |s| s.load_chunk_now(dim, c)));
             let all: Vec<ChunkPos> = self.world(dim).chunks.keys().copied().collect();
-            all.into_iter().for_each(|pos| self.store_entities(dim, pos));
+            all.into_iter().for_each(|pos| self.attempt("putting away a chunk", |s| s.store_entities(dim, pos)));
         }
         self.save_all();
     }

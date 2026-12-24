@@ -42,7 +42,7 @@ impl Server {
         let dead = self.players.get(&id).is_some_and(|p| p.dead);
         let back = dead.then(|| crate::survival::respawn_point(self, id));
         let Some(p) = self.players.get_mut(&id) else { return };
-        let mut n = std::mem::replace(&mut p.saved, Nbt::Compound(vec![]));
+        let mut n = p.saved.clone();
         write(p, &mut n);
         if let Some((dim, pos, _)) = back {
             // comes back as if the respawn button had been pressed

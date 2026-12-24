@@ -308,7 +308,7 @@ pub fn tick(s: &mut Server) {
         let list = s.world(d).entities.iter().filter(|(_, e)| matches!(e.kind, Kind::Projectile(_)) && !e.removed);
         let ids: Vec<EntityId> = list.map(|(i, _)| *i).collect();
         for id in ids {
-            tick_one(s, d, id);
+            s.contained(crate::contain::Culprit::Entity(id), |s| tick_one(s, d, id));
         }
     }
 }

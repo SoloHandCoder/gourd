@@ -590,13 +590,19 @@ impl Server {
         }
         for w in &mut self.worlds {
             let around = &viewers[w.dim as usize];
+            let failed = std::sync::Mutex::new(vec![]);
             let run = |all: &mut [&mut Entity]| {
                 let mut boarded = vec![];
                 for e in all {
                     e.body.age += 1;
-                    // mobs move every tick but clients only need a position every few
-                    let quiet = matches!(e.kind, Kind::Mob(_)) && (e.body.age as i32 + e.body.id) % e.body.ty().interval.max(1) != 0;
-                    e.body.show(around.at(e.body.pos), &conns, quiet, &mut boarded);
+                    let shown = crate::contain::survives(|| {
+                        // mobs move every tick but clients only need a position every few
+                        let quiet = matches!(e.kind, Kind::Mob(_)) && (e.body.age as i32 + e.body.id) % e.body.ty().interval.max(1) != 0;
+                        e.body.show(around.at(e.body.pos), &conns, quiet, &mut boarded);
+                    });
+                    if !shown {
+                        failed.lock().unwrap().push(e.body.id);
+                    }
                 }
                 boarded
             };
@@ -606,6 +612,7 @@ impl Server {
             } else {
                 boarded.extend(all.par_chunks_mut(256).flat_map_iter(run).collect::<Vec<_>>());
             }
+            w.faulty.extend(failed.into_inner().unwrap());
         }
         for (vehicle, conn) in boarded {
             if let Some(b) = self.body(vehicle) {

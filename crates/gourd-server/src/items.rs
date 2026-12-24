@@ -1,9 +1,11 @@
 //! Dropped items.
-use crate::entity::{Body, EntityId, Kind, Vec3};
+use crate::contain::Culprit;
+use crate::entity::{Body, Entity, EntityId, Kind, Vec3};
 use crate::events::Event;
 use crate::progress::{Facts, Stat};
 use crate::server::Server;
 use crate::stats::component;
+use crate::world::World;
 use gourd_data::fast::HashMap;
 use gourd_data::{block_of, entity, in_tag, info, metadata, packet::play_s2c as s2c};
 use gourd_protocol::{ItemStack, Packet};
@@ -74,12 +76,12 @@ pub fn tick(s: &mut Server) {
             continue;
         }
         for id in &ids {
-            move_item(s, d, *id);
+            s.contained(Culprit::Entity(*id), |s| move_item(s, d, *id));
         }
         // by block, so that merging and picking up only look at what is close
         let mut cells: HashMap<(i32, i32, i32), Vec<EntityId>> = HashMap::default();
         for id in &ids {
-            let e = &s.world(d).entities[id];
+            let Some(e) = s.world(d).entities.get(id) else { continue };
             if !e.removed {
                 cells.entry(e.body.block_pos()).or_default().push(*id);
             }
@@ -93,9 +95,15 @@ pub fn tick(s: &mut Server) {
 }
 
 fn move_item(s: &mut Server, dim: Dim, id: EntityId) {
-    let w = &mut s.worlds[dim as usize];
-    let mut e = w.entities.remove(&id).expect("listed just now");
-    let Kind::Item(it) = &mut e.kind else { unreachable!() };
+    let burnt = s.world_mut(dim).with_entity(id, |w, e| step(w, e)).flatten();
+    if let Some(pos) = burnt {
+        s.sound(dim, pos, gourd_data::sound::ENTITY_GENERIC_BURN, 4, 0.4, 2.0 + rand::random::<f32>() * 0.4, None);
+    }
+}
+/// Moves an item; where it was if it burnt.
+fn step(w: &World, e: &mut Entity) -> Option<Vec3> {
+    let id = e.body.id;
+    let Kind::Item(it) = &mut e.kind else { return None };
     if it.delay < ItemEntity::NEVER {
         it.delay = it.delay.saturating_sub(1);
     }
@@ -119,12 +127,8 @@ fn move_item(s: &mut Server, dim: Dim, id: EntityId) {
     }
     let safe = component(&it.item, "damage_resistant")["types"].as_str().is_some_and(|t| in_tag("damage_type", t, gourd_data::damage_type::LAVA));
     let burns = i.fluid_kind() == 2 || matches!(i.block, gourd_data::block::FIRE | gourd_data::block::SOUL_FIRE);
-    e.removed |= burns && !safe || it.age(b) > 6000 || b.pos[1] < (dim.min_y() - 64) as f64;
-    let (pos, burnt) = (b.pos, burns && !safe);
-    w.entities.insert(id, e);
-    if burnt {
-        s.sound(dim, pos, gourd_data::sound::ENTITY_GENERIC_BURN, 4, 0.4, 2.0 + rand::random::<f32>() * 0.4, None);
-    }
+    e.removed |= burns && !safe || it.age(b) > 6000 || b.pos[1] < (w.dim.min_y() - 64) as f64;
+    (burns && !safe).then_some(b.pos)
 }
 fn swim(b: &mut Body, drag: f64) {
     b.vel = [b.vel[0] * drag, b.vel[1] + if b.vel[1] < 0.06 { 5e-4 } else { 0.0 }, b.vel[2] * drag];

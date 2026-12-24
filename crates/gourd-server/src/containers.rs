@@ -1101,9 +1101,11 @@ pub fn tick(s: &mut Server) {
     tick_machines(s);
     let ids: Vec<EntityId> = s.players.keys().copied().collect();
     for id in ids {
-        if s.players.get(&id).is_some_and(|p| !valid(s, p)) {
-            close(s, id);
-        }
-        sync(s, id);
+        s.contained(crate::contain::Culprit::Player(id), |s| {
+            if s.players.get(&id).is_some_and(|p| !valid(s, p)) {
+                close(s, id);
+            }
+            sync(s, id);
+        });
     }
 }

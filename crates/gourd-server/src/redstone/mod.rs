@@ -55,6 +55,14 @@ pub struct Data {
     /// How many players look into a trapped chest.
     viewers: HashMap<BlockPos, usize>,
 }
+impl Data {
+    /// Whatever was going on was interrupted.
+    pub fn reset(&mut self) {
+        self.stack.clear();
+        self.added.clear();
+        (self.running, self.silent, self.handling, self.pushing) = (false, false, false, None);
+    }
+}
 /// One block telling a neighbour that it changed. `from` is the block id that changed.
 #[derive(Clone, Copy, Debug)]
 struct Update {

@@ -348,11 +348,13 @@ pub fn tick(s: &mut Server) {
     for dim in Dim::ALL {
         let now = s.game_time;
         for (p, kind) in s.world_mut(dim).fluid_ticks.take(now) {
-            // at the edge of the loaded world fluids wait instead of flowing into nothing
-            if [(-1, 0), (1, 0), (0, -1), (0, 1)].iter().all(|(x, z)| s.world(dim).loaded((p.0 + x, p.1, p.2 + z))) {
-                let renews = if kind == 1 { s.rules.water_source_conversion } else { s.rules.lava_source_conversion };
-                Fluid { renews, ..fluid(kind, dim) }.tick(s, dim, p);
-            }
+            s.contained(crate::contain::Culprit::Block(dim, p), |s| {
+                // at the edge of the loaded world fluids wait instead of flowing into nothing
+                if [(-1, 0), (1, 0), (0, -1), (0, 1)].iter().all(|(x, z)| s.world(dim).loaded((p.0 + x, p.1, p.2 + z))) {
+                    let renews = if kind == 1 { s.rules.water_source_conversion } else { s.rules.lava_source_conversion };
+                    Fluid { renews, ..fluid(kind, dim) }.tick(s, dim, p);
+                }
+            });
         }
     }
 }

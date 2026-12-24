@@ -12,6 +12,7 @@ pub mod command_block;
 pub mod commands;
 pub mod components;
 pub mod config;
+pub mod contain;
 pub mod containers;
 pub mod crafting;
 pub mod crypto;

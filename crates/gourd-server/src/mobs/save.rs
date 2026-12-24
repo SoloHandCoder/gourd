@@ -636,7 +636,16 @@ impl Server {
     pub fn chunk_entities(&self, dim: Dim, pos: ChunkPos) -> Vec<Nbt> {
         let w = self.world(dim);
         let here = w.entities.values().filter(|e| e.body.chunk() == pos && std::ptr::eq(root(w, e), *e));
-        here.filter_map(|e| save_with_riders(w, e)).chain(w.unknown_entities.get(&pos).into_iter().flatten().cloned()).collect()
+        here.filter_map(|e| {
+            // whatever is wrong with one, the others are saved
+            let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save_with_riders(w, e)));
+            saved.unwrap_or_else(|_| {
+                tracing::error!("{} at {:.1?} can't be saved, please report this", e.body.ty().name, e.body.pos);
+                None
+            })
+        })
+        .chain(w.unknown_entities.get(&pos).into_iter().flatten().cloned())
+        .collect()
     }
     /// Removes the entities of a chunk that is about to be unloaded and returns them for saving.
     pub fn unload_entities(&mut self, dim: Dim, pos: ChunkPos) -> Vec<Nbt> {

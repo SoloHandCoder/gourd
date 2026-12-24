@@ -30,6 +30,7 @@ pub use vehicle::{
     Vehicle, attack as attack_vehicle, dismount, hurt as hurt_vehicle, is_one as is_vehicle, mount, move_vehicle, paddle, restore as restore_vehicle,
 };
 
+use crate::contain::survives;
 use crate::entity::{Body, Entity, EntityId, Kind, Vec3};
 use crate::server::Server;
 use gourd_data::{entity_type, metadata as md};
@@ -203,12 +204,16 @@ pub fn tick(s: &mut Server) {
         // taken out so they can change while looking at the world around them, but not at each other
         let mut entities = std::mem::take(&mut w.entities);
         let mut mobs: Vec<&mut Entity> = entities.values_mut().filter(|e| senses.active.contains(&e.body.id)).collect();
+        let failed = std::sync::Mutex::new(vec![]);
         let batches = mobs.len().div_ceil(BATCH);
         let run = |mobs: &mut [&mut Entity]| {
             // enough for a few dozen searches; whoever finds it empty tries again next tick
             let (mut acts, mut budget) = (vec![], (6000 / batches).max(1500));
             for e in mobs.iter_mut().filter(|e| !crate::bosses::is_boss(e.body.kind)) {
-                ai::tick(w, &senses, e, &mut acts, &mut budget, (difficulty, darkness));
+                let id = e.body.id;
+                if !survives(|| ai::tick(w, &senses, e, &mut acts, &mut budget, (difficulty, darkness))) {
+                    failed.lock().unwrap().push(id);
+                }
             }
             acts
         };
@@ -218,6 +223,7 @@ pub fn tick(s: &mut Server) {
             mobs.par_chunks_mut(BATCH).map(run).collect::<Vec<_>>().into_iter().for_each(|a| acts.extend(a));
         }
         w.entities = entities;
+        w.faulty.extend(failed.into_inner().unwrap());
     }
     s.profile.mark("mobs");
     acts::run(s, acts);

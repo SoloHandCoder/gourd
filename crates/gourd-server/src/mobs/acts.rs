@@ -1,6 +1,7 @@
 //! What mobs do to others, carried out after all of them decided.
 use super::table::{Shot, Target, def};
 use super::{Look, drop_xp, fangs, looks, spawn_mob, spawn_with};
+use crate::contain::Culprit;
 use crate::entity::{EntityId, Kind, Vec3, distance};
 use crate::physics;
 use crate::progress::Facts;
@@ -50,7 +51,8 @@ pub fn run(s: &mut Server, acts: Vec<(EntityId, Act)>) {
         // earlier acts of the same tick may have killed or removed it
         let still_there = s.entity(id).is_none_or(|e| !e.removed && e.mob().is_none_or(super::Mob::alive));
         if still_there || matches!(a, Act::Vanish | Act::Event(_) | Act::Sound(..)) {
-            act(s, id, a);
+            let who = if s.players.contains_key(&id) { Culprit::Player(id) } else { Culprit::Entity(id) };
+            s.contained(who, |s| act(s, id, a));
         }
     }
 }

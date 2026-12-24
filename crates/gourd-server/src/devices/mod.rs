@@ -146,20 +146,22 @@ pub fn tick(s: &mut Server) {
         });
         let all: Vec<BlockPos> = w.devices.ticking.values().flatten().copied().collect();
         for p in all {
-            let Some(kind) = entity(s, dim, p).map(|b| b.kind) else { continue };
-            let st = s.block(dim, p);
-            match kind {
-                be::BEACON => beacon::tick(s, dim, p),
-                be::JUKEBOX => jukebox::tick(s, dim, p, st),
-                be::CRAFTER => crafter::tick(s, dim, p, st),
-                be::CAMPFIRE => campfire::tick(s, dim, p, st),
-                be::CONDUIT => conduit::tick(s, dim, p),
-                be::TRIAL_SPAWNER => trial::tick(s, dim, p, st),
-                be::VAULT => trial::vault(s, dim, p, st),
-                be::BEEHIVE => hive::tick(s, dim, p, st),
-                be::CREAKING_HEART => heart::tick(s, dim, p, st),
-                _ => {}
-            }
+            s.contained(crate::contain::Culprit::Block(dim, p), |s| {
+                let Some(kind) = entity(s, dim, p).map(|b| b.kind) else { return };
+                let st = s.block(dim, p);
+                match kind {
+                    be::BEACON => beacon::tick(s, dim, p),
+                    be::JUKEBOX => jukebox::tick(s, dim, p, st),
+                    be::CRAFTER => crafter::tick(s, dim, p, st),
+                    be::CAMPFIRE => campfire::tick(s, dim, p, st),
+                    be::CONDUIT => conduit::tick(s, dim, p),
+                    be::TRIAL_SPAWNER => trial::tick(s, dim, p, st),
+                    be::VAULT => trial::vault(s, dim, p, st),
+                    be::BEEHIVE => hive::tick(s, dim, p, st),
+                    be::CREAKING_HEART => heart::tick(s, dim, p, st),
+                    _ => {}
+                }
+            });
         }
     }
 }

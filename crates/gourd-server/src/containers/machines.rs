@@ -4,6 +4,7 @@ use super::stations::{Kind, Station};
 use super::{block_entity, disabled_slots, fill_loot, item_at, set_item, slots, window};
 use crate::blocks::offset;
 use crate::components::ItemExt;
+use crate::contain::Culprit;
 use crate::crafting;
 use crate::entity::{EntityId, Kind as EntityKind};
 use crate::server::Server;
@@ -49,13 +50,15 @@ pub fn tick_machines(s: &mut Server) {
         let all: Vec<BlockPos> = w.machines.values().flatten().copied().collect();
         let mut items = None;
         for pos in all {
-            let state = s.block(dim, pos);
-            match window(state).map(|w| w.0) {
-                Some(Kind::Furnace(kind)) => furnace(s, dim, pos, state, kind),
-                Some(Kind::Brewing) => brew(s, dim, pos, state),
-                Some(Kind::Hopper) => hopper(s, dim, pos, state, &mut items),
-                _ => {}
-            }
+            s.contained(Culprit::Block(dim, pos), |s| {
+                let state = s.block(dim, pos);
+                match window(state).map(|w| w.0) {
+                    Some(Kind::Furnace(kind)) => furnace(s, dim, pos, state, kind),
+                    Some(Kind::Brewing) => brew(s, dim, pos, state),
+                    Some(Kind::Hopper) => hopper(s, dim, pos, state, &mut items),
+                    _ => {}
+                }
+            });
         }
     }
 }

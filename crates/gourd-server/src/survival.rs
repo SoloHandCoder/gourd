@@ -1,5 +1,6 @@
 //! Being alive: health, damage, hunger, breath, fire, experience, death and respawning.
 use crate::blocks::family::tagged;
+use crate::contain::Culprit;
 use crate::effects::{self, Effect};
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos};
 use crate::events::{Event, Harm};
@@ -804,14 +805,17 @@ pub fn tick(s: &mut Server) {
         }));
     }
     for id in ids {
-        if health(s, id).is_some_and(|h| h > 0.0) {
-            effects::tick(s, id);
-            tick_surroundings(s, id);
-        }
+        let who = if s.players.contains_key(&id) { Culprit::Player(id) } else { Culprit::Entity(id) };
+        s.contained(who, |s| {
+            if health(s, id).is_some_and(|h| h > 0.0) {
+                effects::tick(s, id);
+                tick_surroundings(s, id);
+            }
+        });
     }
     let ids: Vec<EntityId> = s.players.keys().copied().collect();
     for id in ids {
-        tick_player(s, id);
+        s.contained(Culprit::Player(id), |s| tick_player(s, id));
     }
     crate::sleep::tick(s);
 }

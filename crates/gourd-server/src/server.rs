@@ -69,6 +69,7 @@ pub struct Server {
     pub sequences: crate::sequences::Sequences,
     pub portals: crate::portals::Portals,
     pub net: Arc<NetShared>,
+    pub faults: crate::contain::Faults,
     /// Set to stop after the current tick. Shared with signal handlers and tests.
     pub stop: Arc<AtomicBool>,
     /// Chunks that are still waiting to be loaded are no longer needed.
@@ -233,6 +234,7 @@ impl Server {
             bosses: Default::default(),
             portals: Default::default(),
             net: net.clone(),
+            faults: Default::default(),
             stop,
             closing: Default::default(),
             addr,
@@ -270,7 +272,11 @@ impl Server {
         let mut next = Instant::now();
         while !self.stop.load(Ordering::Relaxed) {
             let start = Instant::now();
-            self.tick();
+            if !crate::contain::survives(|| self.tick()) {
+                tracing::error!("the game can't go on because of a mistake in the server, please report this");
+                self.tidy();
+                break;
+            }
             self.count_sprint();
             if self.ticking.sprinting() {
                 self.timing.record(start, start.elapsed());
@@ -296,74 +302,47 @@ impl Server {
         self.profile.begin();
         while let Ok(e) = self.net_rx.try_recv() {
             let conn = e.conn();
-            if self.guarded(|s| s.net_event(e)).is_none() {
-                self.actor = None;
+            if !crate::contain::survives(|| self.net_event(e)) {
+                self.tidy();
                 self.drop_client(conn);
             }
         }
-        while let Ok(line) = self.console.try_recv() {
-            crate::commands::run(self, crate::commands::Source::Console, line.trim().trim_start_matches('/'));
-        }
-        self.profile.mark("packets");
+        self.system("packets", |s| {
+            while let Ok(line) = s.console.try_recv() {
+                crate::commands::run(s, crate::commands::Source::Console, line.trim().trim_start_matches('/'));
+            }
+        });
         self.tick += 1;
-        crate::commands::functions::tick(self);
-        self.profile.mark("functions");
+        self.system("functions", crate::commands::functions::tick);
         if self.ticking.begin() {
             self.game_time += 1;
-            self.tick_time();
-            crate::weather::tick(self);
-            self.profile.mark("weather");
-            crate::blocks::tick(self);
-            self.profile.mark("blocks");
-            crate::fluids::tick(self);
-            self.profile.mark("fluids");
-            crate::redstone::tick(self);
-            self.profile.mark("redstone");
-            crate::command_block::tick(self);
-            self.profile.mark("command_block");
-            crate::items::tick(self);
-            self.profile.mark("items");
-            crate::mobs::tick(self);
-            self.profile.mark("mobs");
-            crate::bosses::tick(self);
-            self.profile.mark("bosses");
-            crate::combat::tick(self);
-            self.profile.mark("combat");
-            crate::border::tick(self);
-            self.profile.mark("border");
+            self.system("time", Self::tick_time);
+            self.system("weather", crate::weather::tick);
+            self.system("blocks", crate::blocks::tick);
+            self.system("fluids", crate::fluids::tick);
+            self.system("redstone", crate::redstone::tick);
+            self.system("command_block", crate::command_block::tick);
+            self.system("items", crate::items::tick);
+            self.system("mobs", crate::mobs::tick);
+            self.system("bosses", crate::bosses::tick);
+            self.system("combat", crate::combat::tick);
+            self.system("border", crate::border::tick);
         }
-        crate::viewer::tick(self);
-        self.profile.mark("viewer");
-        crate::survival::tick(self);
-        self.profile.mark("survival");
-        crate::devices::tick(self);
-        self.profile.mark("devices");
-        crate::containers::tick(self);
-        self.profile.mark("containers");
-        crate::portals::tick(self);
-        self.profile.mark("portals");
-        crate::plugins::tick(self);
-        self.profile.mark("plugins");
-        crate::bossbar::tick(self);
-        self.profile.mark("bossbar");
-        crate::scoreboard::tick(self);
-        self.profile.mark("scoreboard");
-        crate::progress::tick(self);
-        self.profile.mark("progress");
-        crate::maps::tick(self);
-        self.profile.mark("maps");
-        crate::guard::tick(self);
-        self.tick_players();
-        self.profile.mark("tick_players");
-        self.tick_chunks();
-        self.profile.mark("tick_chunks");
-        self.track_entities();
-        self.profile.mark("track_entities");
+        self.system("viewer", crate::viewer::tick);
+        self.system("survival", crate::survival::tick);
+        self.system("devices", crate::devices::tick);
+        self.system("containers", crate::containers::tick);
+        self.system("portals", crate::portals::tick);
+        self.system("plugins", crate::plugins::tick);
+        self.system("bossbar", crate::bossbar::tick);
+        self.system("scoreboard", crate::scoreboard::tick);
+        self.system("progress", crate::progress::tick);
+        self.system("maps", crate::maps::tick);
+        self.system("guard", crate::guard::tick);
+        self.system("tick_players", Self::tick_players);
+        self.system("tick_chunks", Self::tick_chunks);
+        self.system("track_entities", Self::track_entities);
         self.profile.end(self.tick, &self.worlds);
-    }
-    /// Runs something a client caused. A mistake in the server's code must cost that client the connection, not everybody.
-    fn guarded<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> Option<T> {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))).ok()
     }
     /// Ends the connection of somebody whose packet made the server panic.
     fn drop_client(&mut self, conn: Option<ConnId>) {
@@ -372,18 +351,7 @@ impl Server {
         };
         let name = self.players.get(&id).map_or_else(String::new, |p| p.profile.name.clone());
         tracing::error!("something {name} did caused a panic, please report this");
-        self.guarded(|s| s.kick(id, Text::plain("Internal server error")));
-        if !self.players.contains_key(&id) {
-            return;
-        }
-        // leaving failed as well: the rest of the server must not trip over what is left
-        self.guarded(|s| crate::mobs::dismount(s, id));
-        self.guarded(|s| s.save_player(id));
-        self.conns.retain(|_, p| *p != id);
-        if let Some(p) = self.players.remove(&id) {
-            p.conn.close();
-            self.broadcast(Packet::new(gourd_data::packet::play_s2c::PLAYER_INFO_REMOVE).varint(1).uuid(p.profile.uuid));
-        }
+        self.expel(id);
     }
     fn net_event(&mut self, e: NetEvent) {
         match e {
@@ -402,7 +370,7 @@ impl Server {
             },
             NetEvent::Answer { src, text } => self.reply(src, text),
             NetEvent::Remote { line, reply } => {
-                tracing::info!("Remote console ran /{line}");
+                tracing::info!("Remote console ran /{}", self.commands.loggable(line.trim().trim_start_matches('/')));
                 let _ = reply.send(self.run_captured(line.trim().trim_start_matches('/')));
             }
             NetEvent::Connecting { id, profile, addr, steps } => crate::plugins::connections::connecting(self, id, profile, addr, steps),
@@ -421,9 +389,9 @@ impl Server {
 
     fn shutdown(&mut self) {
         tracing::info!("Stopping");
-        crate::plugins::unload_all(self);
+        self.attempt("ending the plugins", crate::plugins::unload_all);
         let ids: Vec<_> = self.players.keys().copied().collect();
-        ids.into_iter().for_each(|id| crate::containers::close(self, id));
+        ids.into_iter().for_each(|id| self.attempt("closing a window", |s| crate::containers::close(s, id)));
         self.save_and_close();
         for p in self.players.values() {
             p.conn.send(crate::player::disconnect_packet(&Text::translate("multiplayer.disconnect.server_shutdown", [])));

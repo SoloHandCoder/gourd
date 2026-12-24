@@ -116,6 +116,8 @@ pub struct Command {
     root: Node,
     /// Shares everything with this command.
     alias_of: Option<String>,
+    /// Registered at runtime, by a plugin.
+    dynamic: bool,
 }
 impl Command {
     /// Every form of the command, e.g. ` <targets> <item> [<count>]`.
@@ -174,7 +176,7 @@ pub struct Commands {
 impl Commands {
     /// Starts a command; describe its forms with [`Builder::on`].
     pub(super) fn add(&mut self, name: &str, level: i32, description: &str) -> Builder<'_> {
-        self.insert(name.into(), Command { level, description: description.into(), root: Node::literal(name, None), alias_of: None });
+        self.insert(name.into(), Command { level, description: description.into(), root: Node::literal(name, None), alias_of: None, dynamic: false });
         Builder { commands: self, name: name.into() }
     }
     fn insert(&mut self, name: String, c: Command) {
@@ -233,12 +235,12 @@ impl Commands {
         });
         let mut root = Node::literal(name.as_str(), None);
         root.add(&steps, &End { run: Some(run), next: None });
-        self.insert_dynamic(name, Command { level, description, root, alias_of: None });
+        self.insert_dynamic(name, Command { level, description, root, alias_of: None, dynamic: true });
     }
     /// Another name for a command from [`Self::register_dynamic`].
     pub fn alias_dynamic(&mut self, name: &str, alias: String) {
         let Some(level) = self.all.get(name).map(|c| c.level) else { return };
-        let c = Command { level, description: String::new(), root: Node::literal(alias.as_str(), None), alias_of: Some(name.into()) };
+        let c = Command { level, description: String::new(), root: Node::literal(alias.as_str(), None), alias_of: Some(name.into()), dynamic: true };
         self.insert_dynamic(alias, c);
     }
     fn insert_dynamic(&mut self, name: String, c: Command) {
@@ -267,6 +269,27 @@ impl Commands {
     /// Name, command, for everything a level may use.
     pub fn list(&self, level: i32) -> impl Iterator<Item = (&str, &Command)> {
         self.all.iter().filter(move |(_, c)| c.level <= level && c.alias_of.is_none()).map(|(n, c)| (n.as_str(), c))
+    }
+
+    /// A line as it may appear in the log. What follows a plugin's command can be a password, and so can what follows an
+    /// unknown one, which may be mistyped.
+    pub fn loggable(&self, line: &str) -> String {
+        let (mut shown, mut before) = (vec![], None);
+        for word in line.split(' ') {
+            shown.push(word);
+            let command = before.is_none_or(|b| b == "run") && !word.is_empty();
+            let own = |c: &Command| !c.dynamic || matches!(word, "plugin" | "plugins");
+            if command && !self.all.get(word).is_some_and(own) {
+                if shown.join(" ").len() < line.trim_end().len() {
+                    shown.push("...");
+                }
+                break;
+            }
+            if !word.is_empty() {
+                before = Some(word);
+            }
+        }
+        shown.join(" ")
     }
 
     /// Understands a whole line without slash.
@@ -399,7 +422,7 @@ impl Builder<'_> {
     }
     pub fn alias(self, name: &str) -> Self {
         let level = self.commands.all[&self.name].level;
-        let c = Command { level, description: String::new(), root: Node::literal(name, None), alias_of: Some(self.name.clone()) };
+        let c = Command { level, description: String::new(), root: Node::literal(name, None), alias_of: Some(self.name.clone()), dynamic: false };
         self.commands.insert(name.into(), c);
         self
     }

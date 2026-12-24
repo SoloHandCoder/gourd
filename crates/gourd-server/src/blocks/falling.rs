@@ -2,6 +2,7 @@
 use super::family::{Family, family, tagged};
 use super::shape::*;
 use super::{offset, random};
+use crate::contain::Culprit;
 use crate::entity::{Body, Entity, EntityId, Kind, block_pos};
 use crate::physics::move_body;
 use crate::server::Server;
@@ -68,27 +69,30 @@ pub fn tick(s: &mut Server) {
         let mut ids: Vec<EntityId> = s.world(dim).entities.values().filter(|e| matches!(e.kind, Kind::Falling(_))).map(|e| e.body.id).collect();
         ids.sort_unstable();
         for id in ids {
-            let w = s.world_mut(dim);
-            let Some(mut e) = w.entities.remove(&id) else { continue };
-            let Kind::Falling(f) = &mut e.kind else { continue };
-            f.age += 1;
-            let (state, age) = (f.state, f.age);
-            let b = &mut e.body;
-            b.vel[1] -= 0.04;
-            move_body(w, b, 0.0);
-            b.vel = b.vel.map(|v| v * 0.98);
-            let (p, fell) = (block_pos(b.pos), b.fall_distance);
-            let landed = b.on_ground || family(state) == Family::ConcretePowder && info(w.get(p)).fluid_kind() == 1;
-            let lost = age > 600 || age > 100 && !w.in_height(p.1);
-            e.removed |= landed || lost;
-            let f = f.clone();
-            w.entities.insert(id, e);
-            if landed {
-                land(s, dim, p, f, fell);
-            } else if lost {
-                drop(s, dim, p, state);
-            }
+            s.contained(Culprit::Entity(id), |s| step(s, dim, id));
         }
+    }
+}
+fn step(s: &mut Server, dim: Dim, id: EntityId) {
+    let end = s.world_mut(dim).with_entity(id, |w, e| {
+        let Kind::Falling(f) = &mut e.kind else { return None };
+        f.age += 1;
+        let (state, age) = (f.state, f.age);
+        let b = &mut e.body;
+        b.vel[1] -= 0.04;
+        move_body(w, b, 0.0);
+        b.vel = b.vel.map(|v| v * 0.98);
+        let (p, fell) = (block_pos(b.pos), b.fall_distance);
+        let landed = b.on_ground || family(state) == Family::ConcretePowder && info(w.get(p)).fluid_kind() == 1;
+        let lost = age > 600 || age > 100 && !w.in_height(p.1);
+        e.removed |= landed || lost;
+        Some((f.clone(), p, fell, landed, lost))
+    });
+    let Some(Some((f, p, fell, landed, lost))) = end else { return };
+    if landed {
+        land(s, dim, p, f, fell);
+    } else if lost {
+        drop(s, dim, p, f.state);
     }
 }
 /// It couldn't become a block again. It drops itself, never flint and the like.
