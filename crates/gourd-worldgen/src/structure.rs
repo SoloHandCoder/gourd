@@ -175,12 +175,22 @@ struct Rings {
     count: i32,
     spread: i32,
     biomes: Vec<u16>,
-    found: OnceLock<Vec<ChunkPos>>,
+    spots: OnceLock<Vec<Spot>>,
+}
+struct Spot {
+    /// Where it would be without regard to biomes.
+    ideal: ChunkPos,
+    seed: i64,
+    /// Looking for a biome takes a while, so that waits until somebody is near.
+    settled: OnceLock<ChunkPos>,
 }
 
 impl Rings {
-    fn chunks(&self, t: &Terrain) -> &[ChunkPos] {
-        self.found.get_or_init(|| {
+    /// How far from its ideal place a structure can end up, in chunks.
+    const LEEWAY: i32 = 8;
+
+    fn spots(&self, t: &Terrain) -> &[Spot] {
+        self.spots.get_or_init(|| {
             let mut r = Rng::legacy(t.seed);
             let (mut angle, mut spread) = (r.double() * std::f64::consts::PI * 2.0, self.spread);
             let (mut circle, mut n) = (0, 0);
@@ -188,7 +198,7 @@ impl Rings {
             for i in 0..self.count {
                 let d = (4 * self.distance + self.distance * circle * 6) as f64 + (r.double() - 0.5) * (self.distance as f64 * 2.5);
                 let round = |v: f64| (v + 0.5).floor() as i32;
-                spots.push(((round(angle.cos() * d), round(angle.sin() * d)), r.long()));
+                spots.push(Spot { ideal: (round(angle.cos() * d), round(angle.sin() * d)), seed: r.long(), settled: OnceLock::new() });
                 angle += std::f64::consts::PI * 2.0 / spread as f64;
                 n += 1;
                 if n == spread {
@@ -199,15 +209,11 @@ impl Rings {
                     angle += r.double() * std::f64::consts::PI * 2.0;
                 }
             }
-            // looking for biomes takes a while: share the work
-            let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-            let part = spots.len().div_ceil(threads).max(1);
-            std::thread::scope(|s| {
-                let jobs: Vec<_> =
-                    spots.chunks(part).map(|c| s.spawn(move || c.iter().map(|(p, seed)| self.settle(t, *p, *seed)).collect::<Vec<_>>())).collect();
-                jobs.into_iter().flat_map(|j| j.join().unwrap_or_default()).collect()
-            })
+            spots
         })
+    }
+    fn chunk(&self, t: &Terrain, s: &Spot) -> ChunkPos {
+        *s.settled.get_or_init(|| self.settle(t, s.ideal, s.seed))
     }
     /// Moves a structure to a biome it prefers.
     fn settle(&self, t: &Terrain, (x, z): ChunkPos, seed: i64) -> ChunkPos {
@@ -364,7 +370,7 @@ impl Structures {
                         count: int("count"),
                         spread: int("spread"),
                         biomes: biomes_of(&p["preferred_biomes"]),
-                        found: OnceLock::new(),
+                        spots: OnceLock::new(),
                     }),
                     spacing: int("spacing"),
                     separation: int("separation"),
@@ -423,7 +429,9 @@ impl Structures {
     /// Chunks with structures of a set at most `n` chunks away.
     fn near(&self, set: &SetOf, t: &Terrain, (x, z): ChunkPos, n: i32) -> Vec<ChunkPos> {
         if let Some(r) = &set.rings {
-            return r.chunks(t).iter().filter(|p| (p.0 - x).abs() <= n && (p.1 - z).abs() <= n).copied().collect();
+            let close = |p: ChunkPos, n: i32| (p.0 - x).abs() <= n && (p.1 - z).abs() <= n;
+            let spots = r.spots(t).iter().filter(|s| close(s.ideal, n + Rings::LEEWAY));
+            return spots.map(|s| r.chunk(t, s)).filter(|p| close(*p, n)).collect();
         }
         let mut out = vec![];
         for gx in (x - n).div_euclid(set.spacing)..=(x + n).div_euclid(set.spacing) {
@@ -513,9 +521,19 @@ impl Structures {
         let sets = self.sets.iter().enumerate().filter(|(_, s)| s.options.iter().any(|o| o.0.as_ref().is_some_and(|k| wanted(&k.name))));
         let (rings, grids): (Vec<_>, Vec<_>) = sets.partition(|(_, s)| s.rings.is_some());
         for (i, set) in rings {
-            let mut spots = set.rings.as_ref()?.chunks(t).to_vec();
-            spots.sort_by(|a, b| distance(*a).total_cmp(&distance(*b)));
-            best = spots.into_iter().find(|p| is_wanted(i, *p)).filter(|p| closer(*p, &best)).or(best);
+            let rings = set.rings.as_ref()?;
+            let mut spots: Vec<&Spot> = rings.spots(t).iter().collect();
+            spots.sort_by(|a, b| distance(a.ideal).total_cmp(&distance(b.ideal)));
+            for s in spots {
+                let nearest = (distance(s.ideal).sqrt() - (Rings::LEEWAY * 16) as f64 * std::f64::consts::SQRT_2).max(0.0);
+                if best.is_some_and(|b| nearest * nearest > distance(b)) {
+                    break;
+                }
+                let p = rings.chunk(t, s);
+                if closer(p, &best) && is_wanted(i, p) {
+                    best = Some(p);
+                }
+            }
         }
         let (cx, cz) = (from.0 >> 4, from.2 >> 4);
         for ring in 0..=radius {
