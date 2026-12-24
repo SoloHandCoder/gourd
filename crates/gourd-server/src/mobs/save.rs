@@ -9,6 +9,7 @@ use crate::entity::{Body, Entity, EntityId, Kind, mark};
 use crate::items::ItemEntity;
 use crate::server::Server;
 use crate::world::World;
+use gourd_data::fast::HashSet;
 use gourd_data::{entity as e, id_of, metadata as md, name_of, strip_ns};
 use gourd_protocol::{ItemStack, Nbt, compound};
 use gourd_world::{ChunkPos, Dim};
@@ -60,9 +61,9 @@ pub(crate) fn save(e: &Entity) -> Option<Nbt> {
     let b = &e.body;
     let lasting = match &e.kind {
         Kind::Mob(m) => m.dying == 0,
-        Kind::Item(_) | Kind::Xp { .. } | Kind::Vehicle(_) | Kind::Crystal(_) => true,
+        Kind::Item(_) | Kind::Xp { .. } | Kind::Vehicle(_) | Kind::Crystal(_) | Kind::Falling(_) | Kind::Tnt { .. } => true,
+        Kind::Projectile(_) => b.kind != e::FISHING_BOBBER,
         Kind::Hanging(_) => b.kind != e::LEASH_KNOT,
-        Kind::Projectile(p) if p.collectable(b.kind) => true,
         _ => b.nbt.get("id").is_some(),
     };
     (!e.removed && lasting).then(|| describe(e))
@@ -83,7 +84,7 @@ pub fn describe(e: &Entity) -> Nbt {
     match &e.kind {
         Kind::Item(i) => {
             n.set("Item", i.item.to_nbt());
-            n.set("Age", b.age.min(6000) as i16);
+            n.set("Age", i.age(b).min(6000) as i16);
             n.set("PickupDelay", i.delay.min(i16::MAX as u32) as i16);
         }
         Kind::Xp { value, count } => {
@@ -93,9 +94,10 @@ pub fn describe(e: &Entity) -> Nbt {
         }
         Kind::Mob(m) => save_mob(b, m, &mut n),
         Kind::Tnt { fuse, .. } => n.set("fuse", *fuse as i16),
+        Kind::Falling(f) => f.save(&mut n),
+        Kind::Projectile(p) => crate::projectile::save(b, p, &mut n),
         Kind::Hanging(h) => h.save(b.kind, &mut n),
         Kind::Crystal(c) => c.save(&mut n),
-        Kind::Projectile(p) => p.save(b.kind, &mut n),
         _ => {}
     }
     n
@@ -292,6 +294,7 @@ pub fn change(s: &mut Server, id: EntityId, new: &Nbt) -> bool {
             i.item = new.get("Item").map_or(ItemStack::EMPTY, ItemStack::from_nbt);
             i.delay = new.i64("PickupDelay").unwrap_or(0).max(0) as u32;
             b.age = new.i64("Age").unwrap_or(0).clamp(0, 6000) as u32;
+            i.credit = new.i64("Age").unwrap_or(0).min(0) as i32;
             b.meta.set(md::ITEM_ENTITY_DATA_ITEM, |p| p.item(&i.item));
             entity.removed |= i.item.is_empty();
         }
@@ -474,7 +477,8 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
 /// random looks and equipment first. Kinds we can't run still appear and keep their data. `None` if it is no entity.
 pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
     let kind = id_of("entity_type", strip_ns(n.str("id")?)).filter(|k| *k != e::PLAYER)?;
-    let mut b = Body::new(kind, dim, position(n)?);
+    let pos = position(n)?;
+    let mut b = Body::new(kind, dim, pos);
     b.nbt = n.clone();
     b.vel = motion(n);
     if let [yaw, pitch] = numbers(n, "Rotation")[..] {
@@ -496,7 +500,8 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
             }
             b.age = n.i64("Age").unwrap_or(0).clamp(0, 6000) as u32;
             b.meta.set(md::ITEM_ENTITY_DATA_ITEM, |p| p.item(&item));
-            Kind::Item(ItemEntity { item, delay: n.i64("PickupDelay").unwrap_or(0).max(0) as u32, thrower: None })
+            let credit = n.i64("Age").unwrap_or(0).min(0) as i32;
+            Kind::Item(ItemEntity { item, delay: n.i64("PickupDelay").unwrap_or(0).max(0) as u32, credit, thrower: None })
         }
         e::EXPERIENCE_ORB => {
             let value = n.i64("Value").unwrap_or(1) as i32;
@@ -515,15 +520,13 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
                 if n.get("Health").is_some() {
                     // everything random is in the data
                     (b.equipment, m.small, m.age) = (Default::default(), false, 0);
+                    b.attributes.clear();
                 }
                 load_mob(&mut b, &mut m, n);
                 looks::sync(&mut b, &mut m);
                 Kind::Mob(Box::new(m))
             }
-            None if matches!(k, e::ARROW | e::SPECTRAL_ARROW | e::TRIDENT) => {
-                crate::projectile::from_nbt(&mut b).map_or(Kind::Other, |p| Kind::Projectile(Box::new(p)))
-            }
-            None => Kind::Other,
+            None => bring_to_life(&mut b, |id| s.players.values().find(|p| p.profile.uuid == id).map(|p| p.body.id)),
         },
     };
     show(&mut b);
@@ -532,7 +535,12 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
     // passengers are entities of their own from now on, except those we can't make
     let (mut riders, mut unknown) = (vec![], vec![]);
     for p in n.get("Passengers").map_or(&[][..], Nbt::as_list) {
-        match spawn_nbt(s, dim, p) {
+        let mut there = p.clone();
+        if there.get("Pos").is_none() {
+            // commands leave it out
+            there.set("Pos", pos.map(Nbt::Double).to_vec());
+        }
+        match spawn_nbt(s, dim, &there) {
             Some(p) => riders.push(p),
             None => unknown.push(p.clone()),
         }
@@ -549,10 +557,9 @@ pub fn spawn_nbt(s: &mut Server, dim: Dim, n: &Nbt) -> Option<EntityId> {
     Some(id)
 }
 
-/// Entities of `/summon` that are more than data to us but aren't loaded with chunks: lit TNT, falling blocks, projectiles.
-pub fn bring_to_life(e: &mut Entity) {
-    let b = &mut e.body;
-    e.kind = match b.kind {
+/// Lit TNT, falling blocks and projectiles. Everything else is only data to us.
+fn bring_to_life(b: &mut Body, player: impl Fn(Uuid) -> Option<EntityId>) -> Kind {
+    match b.kind {
         e::TNT => {
             let fuse = b.nbt.i64("fuse").unwrap_or(80) as i32;
             let state = b.nbt.get("block_state").and_then(crate::commands::args::state).unwrap_or(gourd_data::state::TNT);
@@ -561,7 +568,13 @@ pub fn bring_to_life(e: &mut Entity) {
             Kind::Tnt { fuse, owner: None }
         }
         e::FALLING_BLOCK => {
-            let state = b.nbt.get("BlockState").and_then(crate::commands::args::state).unwrap_or(gourd_data::state::SAND);
+            let state = match b.nbt.get("BlockState") {
+                None => gourd_data::state::SAND,
+                Some(n) => match crate::commands::args::state(n) {
+                    Some(s) => s,
+                    None => return Kind::Other,
+                },
+            };
             let p = b.block_pos();
             b.data = state as i32;
             b.meta.set(md::FALLING_BLOCK_ENTITY_DATA_START_POS, |m| m.pos(p));
@@ -570,10 +583,14 @@ pub fn bring_to_life(e: &mut Entity) {
             Kind::Falling(crate::blocks::falling::FallingBlock { state, age: b.nbt.i64("Time").unwrap_or(0).max(0) as u32, damage: (hurts, most) })
         }
         _ => match crate::projectile::from_nbt(b) {
-            Some(p) => Kind::Projectile(Box::new(p)),
+            Some(mut p) => {
+                p.owner = b.nbt.get("Owner").and_then(uuid).and_then(player);
+                b.data = p.owner.unwrap_or(0);
+                Kind::Projectile(Box::new(p))
+            }
             None => Kind::Other,
         },
-    };
+    }
 }
 
 /// The entity at the bottom of a stack of riders, if it is something that gets saved with a chunk.
@@ -596,7 +613,20 @@ fn save_with_riders(w: &World, e: &Entity) -> Option<Nbt> {
 impl Server {
     /// Creates the entities saved with a chunk.
     pub fn load_entities(&mut self, dim: Dim, pos: ChunkPos, list: Vec<Nbt>) {
+        let there: HashSet<Uuid> = match list.is_empty() {
+            true => return,
+            false => self.worlds.iter().flat_map(|w| w.entities.values()).filter(|e| !e.removed).map(|e| e.body.uuid).collect(),
+        };
+        fn twice(n: &Nbt, there: &HashSet<Uuid>) -> bool {
+            n.get("UUID").and_then(uuid).is_some_and(|id| there.contains(&id))
+                || n.get("Passengers").is_some_and(|p| p.as_list().iter().any(|p| twice(p, there)))
+        }
         for n in list {
+            // after a crash it can be in the chunk it left and in the one it went to
+            if twice(&n, &there) {
+                tracing::warn!("not loading {} in chunk {pos:?} again, it is somewhere else", n.str("id").unwrap_or("an entity"));
+                continue;
+            }
             if spawn_nbt(self, dim, &n).is_none() && n.str("id").is_some() {
                 self.world_mut(dim).unknown_entities.entry(pos).or_default().push(n);
             }

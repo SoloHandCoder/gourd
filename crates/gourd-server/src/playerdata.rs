@@ -126,11 +126,13 @@ fn write(p: &Player, n: &mut Nbt) {
     n.set("UUID", [96, 64, 32, 0].map(|s| (u >> s) as i32).to_vec());
     n.set("playerGameType", p.gamemode as i32);
     let (creative, spectator) = (p.creative(), p.gamemode == GameMode::Spectator);
+    let speed = |key: &str, usual: f32| n.get("abilities").and_then(|a| a.f64(key)).map_or(usual, |v| v as f32);
+    let (fly, walk) = (speed("flySpeed", 0.05), speed("walkSpeed", 0.1));
     n.set(
         "abilities",
         compound! {
             "invulnerable" => creative || spectator, "flying" => p.flying, "mayfly" => creative || spectator, "instabuild" => creative,
-            "mayBuild" => !spectator && p.gamemode != GameMode::Adventure, "flySpeed" => 0.05f32, "walkSpeed" => 0.1f32
+            "mayBuild" => !spectator && p.gamemode != GameMode::Adventure, "flySpeed" => fly, "walkSpeed" => walk
         },
     );
     n.set("seenCredits", p.seen_credits);
@@ -154,26 +156,39 @@ pub fn describe(p: &Player) -> Nbt {
     }
     n
 }
+/// What a full breath is for most.
+const AIR: i32 = 300;
 pub(crate) fn read_living(l: &mut Living, n: &Nbt) {
     let i = |k: &str| n.i64(k).map(|v| v as i32);
     l.fire = i("Fire").unwrap_or(0).max(0);
-    l.air = i("Air").unwrap_or(l.air).clamp(-20, 300);
+    l.air = i("Air").unwrap_or(l.air).clamp(-20, AIR);
     l.frozen = i("TicksFrozen").unwrap_or(0).max(0);
     l.absorption = n.f64("AbsorptionAmount").filter(|a| a.is_finite()).unwrap_or(0.0).max(0.0) as f32;
     let read = |e: &Nbt| {
         let id = gourd_data::id_of("mob_effect", strip_ns(e.str("id")?))?;
-        Some(Effect::new(id, e.i64("amplifier").unwrap_or(0).clamp(-128, 255) as u8 as i32, e.i64("duration").unwrap_or(0) as i32))
+        let on = |key: &str| e.i64(key).map(|v| v as u8 & 1);
+        let particles = on("show_particles").unwrap_or(1);
+        let flags = on("ambient").unwrap_or(0) | particles << 1 | on("show_icon").unwrap_or(particles) << 2;
+        let level = e.i64("amplifier").unwrap_or(0).clamp(-128, 255) as u8 as i32;
+        Some(Effect { flags, ..Effect::new(id, level, e.i64("duration").unwrap_or(0) as i32) })
     };
     l.effects = n.get("active_effects").map_or(&[][..], Nbt::as_list).iter().filter_map(read).collect();
 }
 pub(crate) fn write_living(l: &Living, n: &mut Nbt) {
     n.set("Fire", l.fire as i16);
-    n.set("Air", l.air as i16);
+    // some animals hold their breath for longer, which we don't count
+    if l.air < AIR || n.i64("Air").is_none_or(|a| a < AIR as i64) {
+        n.set("Air", l.air as i16);
+    }
     n.set("TicksFrozen", l.frozen);
     n.set("AbsorptionAmount", l.absorption);
     let effect = |e: &Effect| {
         let id = format!("minecraft:{}", gourd_data::name_of("mob_effect", e.id));
-        compound! { "id" => id, "amplifier" => e.level as i8, "duration" => e.ticks, "show_icon" => true }
+        let on = |bit: u8| e.flags & bit != 0;
+        compound! {
+            "id" => id, "amplifier" => e.level as i8, "duration" => e.ticks,
+            "ambient" => on(1), "show_particles" => on(2), "show_icon" => on(4)
+        }
     };
     n.set("active_effects", l.effects.iter().map(effect).collect::<Vec<_>>());
 }
@@ -207,7 +222,12 @@ fn write_vitals(v: &Vitals, n: &mut Nbt) {
     if let Some(r) = v.respawn {
         let (x, y, z) = r.pos;
         let dim = format!("minecraft:{}", r.dim.name());
-        n.set("respawn", compound! { "dimension" => dim, "pos" => vec![x, y, z], "yaw" => 0f32, "pitch" => 0f32, "forced" => r.forced });
+        let mut to = compound! { "dimension" => dim, "pos" => vec![x, y, z], "yaw" => 0f32, "pitch" => 0f32, "forced" => r.forced };
+        if let Some(old) = n.get("respawn").filter(|o| ["dimension", "pos"].iter().all(|k| o.get(k) == to.get(k))) {
+            let (yaw, pitch) = (old.get("yaw").cloned(), old.get("pitch").cloned());
+            [("yaw", yaw), ("pitch", pitch)].into_iter().filter_map(|(k, v)| Some((k, v?))).for_each(|(k, v)| to.set(k, v));
+        }
+        n.set("respawn", to);
     } else {
         n.remove("respawn");
     }
@@ -275,5 +295,22 @@ mod tests {
         inv.cursor = ItemStack::new(item::STICK, 2);
         write_inventory(&inv, &mut n);
         assert!(read_inventory(&n).slots.contains(&inv.cursor));
+    }
+
+    #[test]
+    fn effects_keep_their_looks() {
+        let effect = |flags: [bool; 3]| {
+            compound! {
+                "id" => "minecraft:speed", "amplifier" => 1i8, "duration" => -1,
+                "ambient" => flags[0], "show_particles" => flags[1], "show_icon" => flags[2]
+            }
+        };
+        let list = vec![effect([true, false, true]), effect([false, true, false])];
+        let n = compound! { "active_effects" => list.clone(), "Air" => 6000i16 };
+        let (mut l, mut back) = (Living::default(), n.clone());
+        read_living(&mut l, &n);
+        write_living(&l, &mut back);
+        assert_eq!(back.get("active_effects").unwrap().as_list(), list);
+        assert_eq!(back.i64("Air"), Some(6000));
     }
 }

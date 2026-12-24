@@ -2,7 +2,7 @@
 //!
 //! Writing happens on one background thread. What is waiting to be written stays readable, so a chunk that is loaded
 //! again right after it was saved comes back with its latest content.
-use crate::chunk::{Cells, Light, Section, bits_for};
+use crate::chunk::{Cells, Kept, KeptCells, Light, Section, bits_for};
 use crate::region::{Region, replace_file};
 use crate::{BlockEntity, Chunk, ChunkPos, Dim, Storage};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -15,8 +15,10 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// Open region files. Each covers 512x512 blocks.
 const MAX_OPEN: usize = 128;
@@ -24,13 +26,14 @@ const MAX_OPEN: usize = 128;
 const COMMIT_EVERY: usize = 256;
 /// Chunks that may wait to be written before more threads help; each takes some 60 KB until then.
 const BACKLOG: usize = 1000;
+/// Pause before what could not be written is tried again, for instance because the disk was full.
+const RETRY: Duration = Duration::from_secs(30);
 /// Marks light computed by our engine. Vanilla drops the key when it saves, so chunks it touched get new light.
 /// Change the number when the light rules change.
 const LIGHT_KEY: (&str, i32) = ("gourd_light", 1);
-/// First data version with the current chunk layout (1.18).
-const OLDEST_CHUNK: i64 = 2860;
-/// Blocks that got a new name since then.
-const RENAMED: [(&str, &str); 2] = [("grass", "short_grass"), ("chain", "iron_chain")];
+/// The data version of the last change to the format of worlds, look for the last schema in vanilla's `DataFixers`. What
+/// was saved before it has other names and other keys, and only vanilla can convert that.
+const LAST_CHANGE: i64 = 5138;
 
 pub struct Anvil {
     shared: Arc<Shared>,
@@ -45,6 +48,15 @@ struct Shared {
     queue: Mutex<Queue>,
     /// Signalled on new work and when the writer catches up.
     changed: Condvar,
+    /// Chunks that are damaged or can't be understood on disk. They must not be overwritten.
+    guarded: Mutex<HashMap<(PathBuf, ChunkPos), Guard>>,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Guard {
+    /// Until there is a copy of the file.
+    Copy,
+    /// Vanilla has to convert it first.
+    Always,
 }
 struct OpenRegion {
     region: Arc<Mutex<Region>>,
@@ -77,13 +89,29 @@ struct Job {
 struct Queue {
     order: VecDeque<Key>,
     jobs: HashMap<Key, Job>,
-    /// Could not be written; tried again with the next `flush`.
+    /// Could not be written; tried again after [`RETRY`] and with the next `flush`.
     failed: Vec<Key>,
+    /// Written, but not certain to be on disk.
+    uncommitted: bool,
     /// Somebody waits for all of it.
     flushing: bool,
     /// Nothing is being written and everything is committed.
     idle: bool,
     stop: bool,
+}
+
+impl Queue {
+    /// Lines up again what could not be written.
+    fn retry(&mut self) {
+        for key in std::mem::take(&mut self.failed) {
+            if let Some(j) = self.jobs.get_mut(&key).filter(|j| !j.waiting) {
+                j.waiting = true;
+                self.order.push_back(key);
+                self.idle = false;
+            }
+        }
+        self.idle &= !self.uncommitted;
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -101,6 +129,7 @@ impl Anvil {
             regions: Mutex::default(),
             queue: Mutex::new(Queue { idle: true, ..Default::default() }),
             changed: Condvar::new(),
+            guarded: Mutex::default(),
         });
         let s = shared.clone();
         let writer = std::thread::Builder::new().name("storage".into()).spawn(move || s.write_loop())?;
@@ -109,6 +138,10 @@ impl Anvil {
     /// True for a folder that holds a world already.
     pub fn has_chunks(&self) -> bool {
         self.shared.dir.join("dimensions").exists() || self.shared.dir.join("region").exists()
+    }
+    /// Counts the chunks saved by versions with another format, which has to look at the whole world.
+    pub fn outdated(&self) -> Result<usize> {
+        self.shared.outdated()
     }
     fn enqueue(&self, key: Key, data: Data) {
         let mut q = lock(&self.shared.queue);
@@ -166,12 +199,19 @@ impl Shared {
         while open.len() >= MAX_OPEN {
             // Never close one that is in use: opening it twice would corrupt it.
             let unused = open.iter().filter(|(_, r)| Arc::strong_count(&r.region) == 1);
-            let Some(oldest) = unused.min_by_key(|(_, r)| r.last_use).map(|(p, _)| p.clone()) else { break };
-            if let Some(r) = open.remove(&oldest) {
-                lock(&r.region).commit()?;
-            }
+            let Some((oldest, r)) = unused.min_by_key(|(_, r)| r.last_use).map(|(p, r)| (p.clone(), r)) else { break };
+            lock(&r.region).commit()?;
+            open.remove(&oldest);
         }
         let Some(region) = Region::open(path, create)? else { return Ok(None) };
+        if region.damaged {
+            let start = |p: &Path| -> Result<_> {
+                let mut head = vec![];
+                let f = File::open(p)?;
+                Ok((f.metadata()?.len(), f.take(8192).read_to_end(&mut head)?, head))
+            };
+            keep_copy(path, |copy| Ok(start(copy)? == start(path)?))?;
+        }
         let region = Arc::new(Mutex::new(region));
         open.insert(path.to_owned(), OpenRegion { region: region.clone(), last_use: now });
         Ok(Some(region))
@@ -181,36 +221,119 @@ impl Shared {
         let packed = lock(&r).read(pos)?;
         packed.map(|p| Nbt::read_file(&p.unpack()?)).transpose()
     }
-    fn write_chunk(&self, path: &Path, pos: ChunkPos, packed: Vec<u8>) -> Result<()> {
-        let r = self.region(path, true)?.context("no region")?;
-        lock(&r).write(pos, packed)
+    /// `None` removes the chunk.
+    fn write_chunk(&self, path: &Path, pos: ChunkPos, packed: Option<Vec<u8>>) -> Result<()> {
+        let key = (path.to_owned(), pos);
+        let guard = lock(&self.guarded).get(&key).copied();
+        match guard {
+            Some(Guard::Always) => return Ok(()),
+            Some(Guard::Copy) => {
+                self.keep_chunk(path, pos).context("the damaged chunk on disk is not overwritten before there is a copy of it")?;
+                lock(&self.guarded).remove(&key);
+            }
+            None => {}
+        }
+        match packed {
+            Some(p) => {
+                let r = self.region(path, true)?.context("no region")?;
+                lock(&r).write(pos, p)
+            }
+            None => {
+                if let Some(r) = self.region(path, false)? {
+                    lock(&r).remove(pos);
+                }
+                Ok(())
+            }
+        }
+    }
+    /// Makes sure that a chunk we could not read exists in a copy of its file.
+    fn keep_chunk(&self, path: &Path, pos: ChunkPos) -> Result<()> {
+        let region = self.region(path, false)?;
+        // nothing may change while it is copied
+        let mut region = region.as_ref().map(|r| lock(r));
+        let here = region.as_mut().map(|r| r.raw(pos)).transpose()?;
+        if let Some(large) = region.as_ref().map(|r| r.external(pos)).filter(|p| p.exists()) {
+            keep_copy(&large, |copy| Ok(fs::read(copy)? == fs::read(&large)?))?;
+        }
+        keep_copy(path, |copy| Ok(Region::open(copy, false)?.map(|mut c| c.raw(pos)).transpose()? == here))
+    }
+    /// Deals with a chunk that could not be read.
+    fn guard(&self, path: &Path, pos: ChunkPos, e: &anyhow::Error) {
+        let outdated = e.is::<OtherVersion>();
+        if !outdated {
+            match self.keep_chunk(path, pos) {
+                Ok(()) => return,
+                Err(e) => tracing::error!("could not make a copy of {}: {e:#}", path.display()),
+            }
+        }
+        lock(&self.guarded).insert((path.to_owned(), pos), if outdated { Guard::Always } else { Guard::Copy });
     }
 
     fn load(&self, dim: Dim, pos: ChunkPos) -> Result<Option<Chunk>> {
         let path = self.region_path(dim, "region", pos);
-        let mut lossy = false;
-        let chunk = match self.read_chunk(&path, pos) {
-            Ok(Some(n)) => read_chunk(dim, pos, n, &mut lossy),
-            Ok(None) => return Ok(None),
-            Err(e) => Err(e),
+        let read = || self.read_chunk(&path, pos)?.map_or(Ok(None), |n| read_chunk(dim, pos, n));
+        let Some(mut c) = read().inspect_err(|e| {
+            self.guard(&path, pos, e);
+            if e.is::<OtherVersion>() {
+                // its entities are as old
+                self.guard(&self.region_path(dim, "entities", pos), pos, e);
+            }
+        })?
+        else {
+            return Ok(None);
         };
-        if lossy || chunk.is_err() {
-            keep_copy(&path);
-        }
-        let Some(mut c) = chunk? else { return Ok(None) };
         c.entities.extend(self.load_entities(dim, pos));
         Ok(Some(c))
     }
     fn load_entities(&self, dim: Dim, pos: ChunkPos) -> Vec<Nbt> {
         let path = self.region_path(dim, "entities", pos);
-        match self.read_chunk(&path, pos) {
-            Ok(n) => n.iter().filter_map(|n| n.get("Entities")).flat_map(Nbt::as_list).cloned().collect(),
-            Err(e) => {
-                tracing::error!("entities of chunk {pos:?} in {} are lost: {e:#}", dim.name());
-                keep_copy(&path);
-                vec![]
+        let read = || -> Result<Vec<Nbt>> {
+            let Some(n) = self.read_chunk(&path, pos)? else { return Ok(vec![]) };
+            check_version(&n)?;
+            if let Some(Nbt::IntArray(p)) = n.get("Position") {
+                ensure!(p[..] == [pos.0, pos.1], "belong to another chunk");
+            }
+            Ok(n.get("Entities").map_or(vec![], |e| e.as_list().to_vec()))
+        };
+        read().unwrap_or_else(|e| {
+            tracing::error!("the entities of chunk {pos:?} in {} can't be read: {e:#}", dim.name());
+            self.guard(&path, pos, &e);
+            vec![]
+        })
+    }
+    /// Counts the chunks that were saved by versions with another format.
+    fn outdated(&self) -> Result<usize> {
+        let mut files = vec![];
+        for dim in Dim::ALL {
+            for kind in ["region", "entities"] {
+                let some = self.region_path(dim, kind, (0, 0));
+                match some.parent().map(fs::read_dir) {
+                    Some(Ok(dir)) => files.extend(dir.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "mca"))),
+                    _ => continue,
+                }
             }
         }
+        if files.len() > 8 {
+            tracing::info!("Checking {} region files, once", files.len());
+        }
+        let (next, found) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()).min(files.len()) {
+                s.spawn(|| {
+                    while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let mut name =
+                            path.file_name().and_then(|n| n.to_str()).unwrap_or("").split('.').skip(1).map_while(|n| n.parse::<i32>().ok());
+                        let (Some(x), Some(z), Ok(Some(mut r))) = (name.next(), name.next(), Region::open(path, false)) else { continue };
+                        let all: Vec<ChunkPos> = r.chunks().map(|c| (x * 32 + c.0, z * 32 + c.1)).collect();
+                        // damaged ones are dealt with when they are loaded
+                        let version = |p| r.read(p).ok().flatten()?.version();
+                        let old = all.into_iter().filter_map(version).filter(|v| *v < LAST_CHANGE || *v > DATA_VERSION as i64).count();
+                        found.fetch_add(old, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        Ok(found.into_inner())
     }
     fn pack(data: &Data) -> Result<Ready> {
         Ok(match data {
@@ -232,17 +355,12 @@ impl Shared {
     fn write(&self, key: &Key, data: &Data, ready: Ready) -> Result<()> {
         match (key, ready) {
             (Key::Chunk(dim, pos), Ready::Chunk(chunk, entities)) => {
-                self.write_chunk(&self.region_path(*dim, "region", *pos), *pos, chunk)?;
-                let path = self.region_path(*dim, "entities", *pos);
-                match entities {
-                    Some(Some(e)) => self.write_chunk(&path, *pos, e)?,
-                    Some(None) => {
-                        if let Some(r) = self.region(&path, false)? {
-                            lock(&r).remove(*pos);
-                        }
-                    }
-                    None => {}
+                self.write_chunk(&self.region_path(*dim, "region", *pos), *pos, Some(chunk))?;
+                if let Some(e) = entities {
+                    self.write_chunk(&self.region_path(*dim, "entities", *pos), *pos, e)?;
                 }
+                // where beds, bells and the like are, for vanilla, which finds them again if nothing is stored
+                self.write_chunk(&self.region_path(*dim, "poi", *pos), *pos, None)?;
             }
             (Key::File(name), Ready::File(bytes)) => {
                 let path = self.dir.join(name);
@@ -265,19 +383,27 @@ impl Shared {
             if q.order.is_empty() {
                 if !q.idle {
                     drop(q);
-                    if let Err(e) = self.commit() {
+                    let done = self.commit();
+                    if let Err(e) = &done {
                         tracing::error!("could not save the world: {e:#}");
                     }
                     since_commit = 0;
                     q = lock(&self.queue);
+                    q.uncommitted = done.is_err();
                     if q.order.is_empty() {
                         q.idle = true;
                         self.changed.notify_all();
                     }
                 } else if q.stop {
                     return;
-                } else {
+                } else if q.failed.is_empty() && !q.uncommitted {
                     q = self.changed.wait(q).unwrap_or_else(|e| e.into_inner());
+                } else {
+                    let (mut again, pause) = self.changed.wait_timeout(q, RETRY).unwrap_or_else(|e| e.into_inner());
+                    if pause.timed_out() {
+                        again.retry();
+                    }
+                    q = again;
                 }
                 continue;
             }
@@ -332,28 +458,72 @@ fn old_name(path: &str) -> String {
     format!("{}_old", path.rsplit('/').next().unwrap_or(path))
 }
 
-/// Keeps a copy of a region file we could not read completely, before anything in it is overwritten.
-fn keep_copy(path: &Path) {
-    let copy = path.with_extension("mca.damaged");
-    if !copy.exists() {
-        match fs::copy(path, &copy) {
-            Ok(_) => tracing::warn!("kept a copy of the damaged file as {}", copy.display()),
-            Err(e) => tracing::error!("could not back up {}: {e}", path.display()),
-        }
+/// Gives a file that makes no sense another name, so that it isn't overwritten.
+fn set_aside(path: &Path) -> Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let free =
+        (1..).map(|n| path.with_file_name(if n == 1 { format!("{name}_damaged") } else { format!("{name}_damaged{n}") })).find(|p| !p.exists());
+    if let Some(to) = free.filter(|_| path.exists()) {
+        fs::rename(path, &to)?;
+        tracing::warn!("kept the damaged file as {}", to.display());
     }
+    Ok(())
+}
+
+/// Keeps a copy of a region file we could not read completely, before anything in it is overwritten. `enough` tells
+/// whether an earlier copy does.
+fn keep_copy(path: &Path, mut enough: impl FnMut(&Path) -> Result<bool>) -> Result<()> {
+    for n in 1.. {
+        let mut copy = path.to_owned().into_os_string();
+        copy.push(if n == 1 { ".damaged".into() } else { format!(".damaged{n}") });
+        let copy = PathBuf::from(copy);
+        if copy.exists() {
+            if enough(&copy).unwrap_or(false) {
+                break;
+            }
+            continue;
+        }
+        let mut new = copy.clone().into_os_string();
+        new.push(".tmp");
+        if let Err(e) = fs::copy(path, &new).and_then(|_| File::open(&new)?.sync_all()).and_then(|_| fs::rename(&new, &copy)) {
+            let _ = fs::remove_file(&new);
+            return Err(e.into());
+        }
+        tracing::warn!("kept a copy of the damaged file as {}", copy.display());
+        break;
+    }
+    Ok(())
+}
+
+/// The chunk has to be converted by vanilla.
+#[derive(Debug)]
+struct OtherVersion(i64);
+impl std::fmt::Display for OtherVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let age = if self.0 < LAST_CHANGE { "an older" } else { "a newer" };
+        write!(f, "saved by {age} version of Minecraft (data version {}). It stays on disk as it is, and what happens there is not saved", self.0)
+    }
+}
+impl std::error::Error for OtherVersion {}
+fn check_version(n: &Nbt) -> Result<()> {
+    let v = n.i64("DataVersion").unwrap_or(0);
+    if (LAST_CHANGE..=DATA_VERSION as i64).contains(&v) { Ok(()) } else { Err(OtherVersion(v).into()) }
 }
 
 impl Storage for Anvil {
     fn load(&self, dim: Dim, pos: ChunkPos) -> Result<Option<Chunk>> {
         let pending = lock(&self.shared.queue).jobs.get(&Key::Chunk(dim, pos)).map(|j| j.data.clone());
-        if let Some(Data::Chunk(c)) = pending {
-            let mut c = Chunk { dirty: false, entities_live: false, ..(*c).clone() };
-            if c.entities.is_empty() {
+        if let Some(Data::Chunk(saved)) = pending {
+            let mut c = Chunk { dirty: false, entities_live: false, ..(*saved).clone() };
+            if saved.entities_live {
                 c.entities = self.shared.load_entities(dim, pos);
             }
             return Ok(Some(c));
         }
         self.shared.load(dim, pos)
+    }
+    fn entities(&self, dim: Dim, pos: ChunkPos) -> Vec<Nbt> {
+        self.shared.load_entities(dim, pos)
     }
     fn save(&self, dim: Dim, chunk: &Chunk) -> Result<()> {
         self.enqueue(Key::Chunk(dim, chunk.pos), Data::Chunk(Arc::new(chunk.clone())));
@@ -376,11 +546,20 @@ impl Storage for Anvil {
         let old = path.with_file_name(old_name(&path.to_string_lossy()));
         match read(&path) {
             Ok(Some(n)) => Ok(Some(n)),
-            Ok(None) => read(&old),
-            Err(e) => {
-                tracing::error!("{} is damaged ({e:#}), trying the previous version", path.display());
-                fs::rename(&path, path.with_file_name(old_name(&path.to_string_lossy()).replace("_old", "_damaged")))?;
-                read(&old).ok().flatten().map(Some).with_context(|| format!("{} is damaged and there is no backup", path.display()))
+            now => {
+                if let Err(e) = &now {
+                    tracing::error!("{} is damaged ({e:#}), trying the previous version", path.display());
+                    set_aside(&path)?;
+                }
+                match (read(&old), now) {
+                    (Ok(None), Ok(_)) => Ok(None),
+                    (Ok(Some(n)), _) => Ok(Some(n)),
+                    (Ok(None), Err(e)) => Err(e.context(format!("{} is damaged and there is no backup", path.display()))),
+                    (Err(e), _) => {
+                        set_aside(&old)?;
+                        Err(e.context(format!("the backup of {} is damaged, too", path.display())))
+                    }
+                }
             }
         }
     }
@@ -394,8 +573,13 @@ impl Storage for Anvil {
         }
         match fs::read_to_string(self.shared.dir.join(path)) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            // not even text
+            Err(e) if e.kind() == ErrorKind::InvalidData => set_aside(&self.shared.dir.join(path)).and(Err(e.into())),
             t => Ok(Some(t?)),
         }
+    }
+    fn set_aside(&self, path: &str) -> Result<()> {
+        set_aside(&self.shared.dir.join(path))
     }
     fn write_text(&self, path: &str, text: String) -> Result<()> {
         self.enqueue(Key::File(path.to_owned()), Data::Text(text.into()));
@@ -403,13 +587,7 @@ impl Storage for Anvil {
     }
     fn flush(&self) -> Result<()> {
         let mut q = lock(&self.shared.queue);
-        for key in std::mem::take(&mut q.failed) {
-            if let Some(j) = q.jobs.get_mut(&key).filter(|j| !j.waiting) {
-                j.waiting = true;
-                q.order.push_back(key);
-                q.idle = false;
-            }
-        }
+        q.retry();
         q.flushing = true;
         self.shared.changed.notify_all();
         while !q.idle {
@@ -417,6 +595,7 @@ impl Storage for Anvil {
         }
         q.flushing = false;
         ensure!(q.failed.is_empty(), "{} chunks or files could not be saved", q.failed.len());
+        ensure!(!q.uncommitted, "the last changes may not be on disk");
         Ok(())
     }
 }
@@ -440,12 +619,10 @@ const CHUNK_KEYS: [&str; 15] = [
     LIGHT_KEY.0,
 ];
 
-/// Reads a chunk. `None` if vanilla had not finished generating it. Sets `lossy` if something had to be left out.
-fn read_chunk(dim: Dim, pos: ChunkPos, mut n: Nbt, lossy: &mut bool) -> Result<Option<Chunk>> {
-    let version = n.i64("DataVersion").unwrap_or(0);
-    ensure!(version >= OLDEST_CHUNK, "saved by a version before 1.18, open the world in vanilla and optimize it first");
-    ensure!(version <= DATA_VERSION as i64, "saved by a newer version of Minecraft");
-    let status = n.str("status").or(n.str("Status")).unwrap_or("empty");
+/// Reads a chunk. `None` if vanilla had not finished generating it.
+fn read_chunk(dim: Dim, pos: ChunkPos, mut n: Nbt) -> Result<Option<Chunk>> {
+    check_version(&n)?;
+    let status = n.str("status").context("no status")?;
     if gourd_data::strip_ns(status) != "full" {
         return Ok(None);
     }
@@ -455,30 +632,32 @@ fn read_chunk(dim: Dim, pos: ChunkPos, mut n: Nbt, lossy: &mut bool) -> Result<O
     if c.lit {
         c.sky_light.fill(Light::Uniform(0));
     }
-    let mut unknown = |what: &str| {
-        tracing::warn!("chunk {pos:?} in {}: unknown {what}", dim.name());
-        *lossy = true;
-    };
+    let mut kept = Kept::default();
+    let unknown = |what: &str| tracing::warn!("chunk {pos:?} in {}: unknown {what} is kept, but not shown", dim.name());
     for s in n.get("sections").context("no sections")?.as_list() {
         let y = s.i64("Y").context("section without Y")? * 16 - dim.min_y() as i64;
-        let Ok(i) = usize::try_from(y / 16 + 1) else { continue };
+        let i = usize::try_from(y / 16 + 1).ok().filter(|i| *i <= c.sections.len() + 1);
+        let Some(i) = i.filter(|i| (1..=c.sections.len()).contains(i) || s.get("block_states").is_none()) else {
+            kept.sections.extend(s.get("block_states").is_some().then(|| s.clone()));
+            continue;
+        };
         if let Some(section) = i.checked_sub(1).and_then(|i| c.sections.get_mut(i)) {
+            let known = |what: &str, n: &Nbt, id: Option<u16>| {
+                if id.is_none() {
+                    unknown(&format!("{what} {n:?}"));
+                }
+                id
+            };
             if let Some(n) = s.get("block_states") {
-                section.states = read_cells(n, 4, |n| {
-                    read_state(n).unwrap_or_else(|| {
-                        unknown(&format!("block {n:?}"));
-                        0
-                    })
-                })?;
+                let (cells, rest) = read_cells(n, 4, Kept::BLOCK, |n| known("block", n, read_state(n)))?;
+                section.states = cells;
+                kept.blocks.extend(rest.map(|r| (i - 1, r)));
             }
-            // unfinished chunks have a coarser container instead
-            if let Some(n) = s.get("biomes").or(s.get("noise_biomes")) {
-                section.biomes = read_cells(n, 1, |n| {
-                    n.as_str().and_then(|b| gourd_data::id_of("worldgen/biome", b)).unwrap_or_else(|| {
-                        unknown(&format!("biome {n:?}"));
-                        gourd_data::biome::PLAINS
-                    })
-                })?;
+            if let Some(n) = s.get("biomes") {
+                let id = |n: &Nbt| n.as_str().and_then(|b| gourd_data::id_of("worldgen/biome", b));
+                let (cells, rest) = read_cells(n, 1, Kept::BIOME, |n| known("biome", n, id(n)))?;
+                section.biomes = cells;
+                kept.biomes.extend(rest.map(|r| (i - 1, r)));
             }
         }
         if c.lit && i < c.sky_light.len() {
@@ -493,14 +672,26 @@ fn read_chunk(dim: Dim, pos: ChunkPos, mut n: Nbt, lossy: &mut bool) -> Result<O
     for be in n.get("block_entities").map_or(&[][..], Nbt::as_list) {
         match BlockEntity::from_nbt(be.clone()) {
             Some((p, be)) if (p.0 >> 4, p.2 >> 4) == pos => drop(c.block_entities.insert(p, be)),
-            _ => unknown(&format!("block entity {:?}", be.str("id"))),
+            _ => {
+                unknown(&format!("block entity {:?}", be.str("id")));
+                let at = be.i64("x").zip(be.i64("y")).zip(be.i64("z")).map(|((x, y), z)| (x as i32, y as i32, z as i32));
+                let at = at.filter(|p| (p.0 >> 4, p.2 >> 4) == pos);
+                kept.block_entities.push((at.map(|p| (p, c.get(p.0, p.1, p.2))), be.clone()));
+            }
         }
     }
-    for t in ["block_ticks", "fluid_ticks"].iter().flat_map(|k| n.get(k)).flat_map(Nbt::as_list) {
-        // a flowing fluid ticks as its block
-        let block = t.str("i").and_then(|i| gourd_data::block_by_name(i.replace("flowing_", "").as_str()));
-        if let (Some(b), Some(x), Some(y), Some(z)) = (block, t.i64("x"), t.i64("y"), t.i64("z")) {
-            c.ticks.push(((x as i32, y as i32, z as i32), b.id, t.i64("t").unwrap_or(1) as i32));
+    for (key, fluids) in [("block_ticks", false), ("fluid_ticks", true)] {
+        for t in n.get(key).map_or(&[][..], Nbt::as_list) {
+            let name = t.str("i").unwrap_or("");
+            // older versions and earlier Gourds gave flowing fluids a name of their own, vanilla has only the one now
+            let block = gourd_data::block_by_name(&if fluids { name.replace("flowing_", "") } else { name.to_owned() });
+            match (block, t.i64("x"), t.i64("y"), t.i64("z")) {
+                (Some(b), Some(x), Some(y), Some(z)) => {
+                    c.ticks.push(((x as i32, y as i32, z as i32), b.id, t.i64("t").unwrap_or(1) as i32));
+                }
+                _ if fluids => kept.fluid_ticks.push(t.clone()),
+                _ => kept.block_ticks.push(t.clone()),
+            }
         }
     }
     // normally in their own file, but vanilla accepts them here too
@@ -508,18 +699,28 @@ fn read_chunk(dim: Dim, pos: ChunkPos, mut n: Nbt, lossy: &mut bool) -> Result<O
     if let Nbt::Compound(root) = &mut n {
         c.extra = root.extract_if(.., |(k, _)| !CHUNK_KEYS.contains(&&k[..])).collect();
     }
+    let Kept { blocks, biomes, block_entities, block_ticks, fluid_ticks, sections } = &kept;
+    let all = [blocks.len(), biomes.len(), block_entities.len(), block_ticks.len(), fluid_ticks.len(), sections.len()];
+    if all != [0; 6] {
+        c.kept = Some(Box::new(kept));
+    }
     c.dirty = false;
     Ok(Some(c))
 }
 
 fn write_chunk(c: &Chunk) -> Nbt {
     let min = c.dim.min_y() >> 4;
-    let sections: Vec<Nbt> = (0..c.sky_light.len())
+    let nothing = Kept::default();
+    let kept = c.kept.as_deref().unwrap_or(&nothing);
+    let of = |all: &[(usize, KeptCells)], section: usize| all.iter().position(|k| k.0 == section);
+    let mut sections: Vec<Nbt> = (0..c.sky_light.len())
         .map(|i| {
             let mut n = compound! { "Y" => (min + i as i32 - 1) as i8 };
             if let Some(Section { states, biomes }) = i.checked_sub(1).and_then(|i| c.sections.get(i)) {
-                n.set("block_states", write_cells(states, 4, state_nbt));
-                n.set("biomes", write_cells(biomes, 1, |b| format!("minecraft:{}", gourd_data::name_of("worldgen/biome", b)).into()));
+                let rest = of(&kept.blocks, i - 1).map(|k| (&kept.blocks[k].1, Kept::BLOCK));
+                n.set("block_states", write_cells(states, rest, 4, state_nbt));
+                let rest = of(&kept.biomes, i - 1).map(|k| (&kept.biomes[k].1, Kept::BIOME));
+                n.set("biomes", write_cells(biomes, rest, 1, |b| format!("minecraft:{}", gourd_data::name_of("worldgen/biome", b)).into()));
             }
             for (key, l) in [("SkyLight", &c.sky_light[i]), ("BlockLight", &c.block_light[i])] {
                 match l {
@@ -532,13 +733,17 @@ fn write_chunk(c: &Chunk) -> Nbt {
             n
         })
         .collect();
+    sections.extend(kept.sections.iter().cloned());
     let ticks = |fluids: bool| {
         let list = c.ticks.iter().filter(|(_, b, _)| is_fluid(*b) == fluids).map(|&((x, y, z), block, delay)| {
             let id = format!("minecraft:{}", gourd_data::block(block).name);
             compound! { "i" => id, "x" => x, "y" => y, "z" => z, "t" => delay, "p" => 0 }
         });
-        list.collect::<Vec<_>>()
+        list.chain(if fluids { &kept.fluid_ticks } else { &kept.block_ticks }.iter().cloned()).collect::<Vec<_>>()
     };
+    let block_entities = c.block_entities.iter().map(|(p, b)| b.to_nbt(*p));
+    let still =
+        kept.block_entities.iter().filter(|(at, _)| at.is_none_or(|(p, state)| c.get(p.0, p.1, p.2) == state && !c.block_entities.contains_key(&p)));
     let mut n = compound! {
         "DataVersion" => DATA_VERSION,
         "xPos" => c.pos.0,
@@ -547,7 +752,7 @@ fn write_chunk(c: &Chunk) -> Nbt {
         "LastUpdate" => 0i64,
         "status" => "minecraft:full",
         "sections" => sections,
-        "block_entities" => c.block_entities.iter().map(|(p, b)| b.to_nbt(*p)).collect::<Vec<_>>(),
+        "block_entities" => block_entities.chain(still.map(|b| b.1.clone())).collect::<Vec<_>>(),
         "block_ticks" => ticks(false),
         "fluid_ticks" => ticks(true),
         "Heightmaps" => Nbt::Compound(vec![]), // vanilla fills them in
@@ -567,7 +772,7 @@ fn is_fluid(block: u16) -> bool {
 }
 
 /// A block's name if it is in its default state, otherwise `{id, properties}`.
-fn state_nbt(s: State) -> Nbt {
+pub fn state_nbt(s: State) -> Nbt {
     let b = gourd_data::block_of(s);
     let id = format!("minecraft:{}", b.name);
     if s == b.default {
@@ -576,12 +781,10 @@ fn state_nbt(s: State) -> Nbt {
     let props = b.props.iter().map(|p| (p.name.to_owned(), gourd_data::prop(s, p.name).unwrap_or("").into()));
     compound! { "id" => id, "properties" => Nbt::Compound(props.collect()) }
 }
-/// Also understands the capitalised keys of older versions. Unknown properties are ignored.
+/// Unknown properties are ignored.
 fn read_state(n: &Nbt) -> Option<State> {
-    let name = gourd_data::strip_ns(n.as_str().or(n.str("id")).or(n.str("Name"))?);
-    let name = RENAMED.iter().find(|r| r.0 == name).map_or(name, |r| r.1);
-    let mut s = gourd_data::block_by_name(name)?.default;
-    if let Some(Nbt::Compound(props)) = n.get("properties").or(n.get("Properties")) {
+    let mut s = gourd_data::block_by_name(gourd_data::strip_ns(n.as_str().or(n.str("id"))?))?.default;
+    if let Some(Nbt::Compound(props)) = n.get("properties") {
         for (k, v) in props {
             s = gourd_data::with(s, k, v.as_str().unwrap_or(""));
         }
@@ -589,42 +792,63 @@ fn read_state(n: &Nbt) -> Option<State> {
     Some(s)
 }
 
-/// Reads a paletted container of 4096 entries, or of 64 for the biomes of older versions.
-fn read_cells(n: &Nbt, min_bits: u32, mut value: impl FnMut(&Nbt) -> u16) -> Result<Cells> {
-    let palette: Vec<u16> = n.get("palette").context("no palette")?.as_list().iter().map(&mut value).collect();
-    match palette[..] {
+/// Reads a paletted container. Values that `value` doesn't know become `placeholder` and are returned separately.
+fn read_cells(n: &Nbt, min_bits: u32, placeholder: u16, mut value: impl FnMut(&Nbt) -> Option<u16>) -> Result<(Cells, Option<KeptCells>)> {
+    let names = n.get("palette").context("no palette")?.as_list();
+    let mut kept = KeptCells { palette: vec![], ids: Box::new([0; 4096]) };
+    let palette: Vec<(u16, u16)> = names
+        .iter()
+        .map(|n| {
+            value(n).map_or_else(
+                || {
+                    kept.palette.push(n.clone());
+                    (placeholder, kept.palette.len() as u16)
+                },
+                |v| (v, 0),
+            )
+        })
+        .collect();
+    let cells = match palette[..] {
         [] => bail!("empty palette"),
-        [v] => return Ok(Cells::Uniform(v)),
-        _ => {}
-    }
-    let Some(Nbt::LongArray(data)) = n.get("data") else { bail!("no data") };
-    let read = |bits: u32, i: usize| -> Result<u16> {
-        let per = 64 / bits as usize;
-        let v = data[i / per] as u64 >> (i % per * bits as usize) & ((1 << bits) - 1);
-        palette.get(v as usize).copied().context("bad palette index")
+        [(v, id)] => {
+            kept.ids.fill(id);
+            Cells::Uniform(v)
+        }
+        _ => {
+            let Some(Nbt::LongArray(data)) = n.get("data") else { bail!("no data") };
+            let bits = bits_for(palette.len()).max(min_bits) as usize;
+            let per = 64 / bits;
+            ensure!(data.len() == 4096usize.div_ceil(per), "{} longs for a palette of {}", data.len(), palette.len());
+            let mut out = Box::new([0; 4096]);
+            for (i, (o, k)) in out.iter_mut().zip(kept.ids.iter_mut()).enumerate() {
+                let v = data[i / per] as u64 >> (i % per * bits) & ((1 << bits) - 1);
+                (*o, *k) = *palette.get(v as usize).context("bad palette index")?;
+            }
+            Cells::Dense(out)
+        }
     };
-    let bits = bits_for(palette.len());
-    let longs = |bits: u32, count: usize| count.div_ceil(64 / bits as usize);
-    let mut out = Box::new([0; 4096]);
-    if data.len() == longs(bits.max(min_bits), 4096) {
-        for (i, o) in out.iter_mut().enumerate() {
-            *o = read(bits.max(min_bits), i)?;
-        }
-    } else if data.len() == longs(bits, 64) {
-        for (i, o) in out.iter_mut().enumerate() {
-            *o = read(bits, (i >> 10 & 3) << 4 | (i >> 6 & 3) << 2 | (i >> 2 & 3))?;
-        }
-    } else {
-        bail!("{} longs for a palette of {}", data.len(), palette.len());
-    }
-    Ok(Cells::Dense(out))
+    Ok((cells, (!kept.palette.is_empty()).then_some(kept)))
 }
-fn write_cells(c: &Cells, min_bits: u32, value: impl Fn(u16) -> Nbt) -> Nbt {
-    if let Cells::Uniform(v) = c {
-        return compound! { "palette" => vec![value(*v)] };
-    }
+/// `kept` comes with its placeholder: where that still is, the original goes back.
+fn write_cells(c: &Cells, kept: Option<(&KeptCells, u16)>, min_bits: u32, value: impl Fn(u16) -> Nbt) -> Nbt {
     let mut ids = [0; 4096];
-    let palette: Vec<Nbt> = c.indexed(&mut ids).into_iter().map(value).collect();
+    let palette: Vec<Nbt> = match (kept, c) {
+        (None, Cells::Uniform(v)) => vec![value(*v)],
+        (None, _) => c.indexed(&mut ids).into_iter().map(value).collect(),
+        (Some((kept, placeholder)), _) => {
+            let mut palette = vec![];
+            let mut places: HashMap<(u16, u16), u16> = HashMap::default();
+            for (i, id) in ids.iter_mut().enumerate() {
+                let v = c.get(i);
+                let old = if v == placeholder { kept.ids[i] } else { 0 };
+                *id = *places.entry((v, old)).or_insert_with(|| {
+                    palette.push(if old == 0 { value(v) } else { kept.palette[old as usize - 1].clone() });
+                    palette.len() as u16 - 1
+                });
+            }
+            palette
+        }
+    };
     if palette.len() == 1 {
         return compound! { "palette" => palette };
     }
@@ -721,49 +945,88 @@ mod tests {
     #[test]
     fn foreign_chunks() {
         let c = sample(Dim::Overworld, (3, 4));
-        let read = |n: &Nbt| {
-            let mut lossy = false;
-            read_chunk(Dim::Overworld, (3, 4), n.clone(), &mut lossy).map(|c| (c, lossy))
-        };
+        let read = |n: &Nbt| read_chunk(Dim::Overworld, (3, 4), n.clone());
         let n = write_chunk(&c);
         // vanilla does not know our light marker
         let mut v = n.clone();
         v.set(LIGHT_KEY.0, 0);
-        assert!(!read(&v).unwrap().0.unwrap().lit);
+        assert!(!read(&v).unwrap().unwrap().lit);
         for status in ["minecraft:noise", "minecraft:empty"] {
             v.set("status", status);
-            assert!(read(&v).unwrap().0.is_none());
+            assert!(read(&v).unwrap().is_none());
         }
         for version in [2000, DATA_VERSION + 1] {
             let mut v = n.clone();
             v.set("DataVersion", version);
             assert!(read(&v).is_err());
         }
-        assert!(read_chunk(Dim::Overworld, (3, 5), n.clone(), &mut false).is_err());
-        // biomes per 4x4x4 cell, capitalised keys, an old and an unknown block
-        let cells = (0..64u64).step_by(32).map(|s| (0..32).fold(0u64, |a, i| a | ((s + i) % 3) << (2 * i)) as i64);
-        let section = compound! {
-            "Y" => 0i8,
-            "block_states" => compound! {
-                "palette" => vec![
-                    compound! { "Name" => "minecraft:grass" },
-                    compound! { "Name" => "minecraft:oak_log", "Properties" => compound! { "axis" => "x" } },
-                    compound! { "Name" => "mod:thing" },
-                ],
-                "data" => vec![0x2222_2222_2222_2210i64; 256],
-            },
-            "biomes" => compound! { "palette" => ["plains", "desert", "river"].map(Nbt::from).to_vec(), "data" => cells.collect::<Vec<_>>() },
-        };
+        assert!(read_chunk(Dim::Overworld, (3, 5), n.clone()).is_err());
+    }
+
+    /// What a mod or data pack adds goes back where it was.
+    #[test]
+    fn unknown_things_are_kept() {
+        let n = write_chunk(&sample(Dim::Overworld, (0, 0)));
+        let thing = compound! { "id" => "mod:thing", "properties" => compound! { "side" => "up" } };
+        let machine = compound! { "id" => "mod:machine", "x" => 1, "y" => -64, "z" => 0, "power" => 9 };
+        let tick = compound! { "i" => "mod:thing", "x" => 2, "y" => -64, "z" => 0, "t" => 3, "p" => -1 };
+        let above = compound! { "Y" => 30i8, "block_states" => compound! { "palette" => vec![Nbt::from("minecraft:stone")] } };
         let mut v = n.clone();
-        v.set("sections", vec![section]);
-        let (c, lossy) = read(&v).unwrap();
-        let c = c.unwrap();
-        assert!(lossy);
-        assert_eq!([0, 1, 2].map(|x| c.get(x, 0, 0)), [state::SHORT_GRASS, gourd_data::with(state::OAK_LOG, "axis", "x"), 0]);
-        assert_eq!(
-            [(0, 0, 0), (4, 3, 0), (11, 0, 0), (0, 0, 4)].map(|p| c.biome(p.0, p.1, p.2)),
-            [biome::PLAINS, biome::DESERT, biome::RIVER, biome::DESERT]
+        let mut sections = n.get("sections").unwrap().as_list().to_vec();
+        sections[1].set(
+            "block_states",
+            compound! {
+                "palette" => vec![Nbt::from("minecraft:oak_log"), thing.clone(), Nbt::from("minecraft:bedrock")],
+                "data" => vec![0x1111_1111_1111_1210i64; 256],
+            },
         );
+        sections[1].set("biomes", compound! { "palette" => vec![Nbt::from("mod:moor")] });
+        sections[2].set("block_states", compound! { "palette" => vec![thing.clone()] });
+        sections.push(above.clone());
+        v.set("sections", sections);
+        v.set("block_entities", vec![machine.clone()]);
+        v.set("block_ticks", vec![tick.clone()]);
+
+        let read = |n: &Nbt| read_chunk(Dim::Overworld, (0, 0), n.clone()).unwrap().unwrap();
+        let mut c = read(&v);
+        assert_eq!([0, 1, 2].map(|x| c.get(x, -64, 0)), [state::OAK_LOG, Kept::BLOCK, state::BEDROCK]);
+        c.compact();
+        let again = write_chunk(&c);
+        let name = |n: &Nbt, x: usize| {
+            let s = n.get("sections").unwrap().as_list()[1].get("block_states").unwrap();
+            let palette = s.get("palette").unwrap().as_list();
+            let Some(Nbt::LongArray(d)) = s.get("data") else { panic!() };
+            palette[(d[0] >> (4 * x) & 15) as usize].clone()
+        };
+        assert_eq!([0, 1, 2, 3].map(|x| name(&again, x)), ["minecraft:oak_log".into(), thing.clone(), "minecraft:bedrock".into(), thing.clone()]);
+        let all = again.get("sections").unwrap().as_list();
+        assert_eq!(all[1].get("biomes"), Some(&compound! { "palette" => vec![Nbt::from("mod:moor")] }));
+        assert_eq!(all[2].get("block_states"), Some(&compound! { "palette" => vec![thing.clone()] }));
+        assert_eq!(all.last(), Some(&above));
+        assert_eq!(again.get("block_entities").unwrap().as_list(), [machine]);
+        assert_eq!(again.get("block_ticks").unwrap().as_list(), [tick]);
+        // what replaced it stays
+        c.set(1, -64, 0, state::STONE);
+        c.set(0, -48, 0, state::DIRT);
+        let again = write_chunk(&c);
+        assert_eq!([1, 3].map(|x| name(&again, x)), ["minecraft:stone".into(), thing]);
+        assert_eq!(again.get("block_entities").unwrap().as_list(), []);
+        assert_eq!(read(&again).get(0, -48, 0), state::DIRT);
+    }
+
+    #[test]
+    fn fluids_tick_on() {
+        let mut c = Chunk::new(Dim::Overworld, (0, 0));
+        let flowing = gourd_data::with(state::WATER, "level", "3");
+        let wet = gourd_data::with(state::OAK_FENCE, "waterlogged", "true");
+        for (x, s) in [state::WATER, flowing, wet, state::LAVA].into_iter().enumerate() {
+            c.set(x as i32, 0, 0, s);
+            c.ticks.push(((x as i32, 0, 0), if x == 3 { gourd_data::block::LAVA } else { gourd_data::block::WATER }, 1));
+        }
+        let n = write_chunk(&c);
+        let names: Vec<_> = n.get("fluid_ticks").unwrap().as_list().iter().map(|t| t.str("i").unwrap()).collect();
+        assert_eq!(names, ["minecraft:water", "minecraft:water", "minecraft:water", "minecraft:lava"]);
+        assert_eq!(read_chunk(c.dim, c.pos, n).unwrap().unwrap().ticks, c.ticks);
     }
 
     #[test]
@@ -775,12 +1038,128 @@ mod tests {
         a.flush().unwrap();
         drop(a);
         let path = t.0.join("dimensions/minecraft/overworld/region/r.0.0.mca");
+        let copies = || [1, 2, 3].map(|n| fs::read(path.with_extension(if n == 1 { "mca.damaged".into() } else { format!("mca.damaged{n}") })).ok());
         let mut b = fs::read(&path).unwrap();
         b[8192 + 200..8192 + 300].fill(0);
         fs::write(&path, &b).unwrap();
         let a = Anvil::open(&t.0).unwrap();
         assert!(a.load(c.dim, c.pos).is_err());
+        assert!(a.load(c.dim, c.pos).is_err());
+        assert_eq!(copies(), [Some(b), None, None]);
+        a.save(c.dim, &c).unwrap();
+        a.flush().unwrap();
+        drop(a);
+        // the next time something breaks, that needs a copy too; here the header is gone
+        let mut b = fs::read(&path).unwrap();
+        b[..4].fill(0xFF);
+        fs::write(&path, &b).unwrap();
+        let a = Anvil::open(&t.0).unwrap();
+        assert!(a.load(c.dim, c.pos).unwrap().is_none());
+        assert_eq!(copies()[1..], [Some(b), None]);
+    }
+
+    #[test]
+    fn one_copy_is_enough() {
+        let t = Temp::new("copies");
+        let a = Anvil::open(&t.0).unwrap();
+        for x in 0..9 {
+            a.save(Dim::Overworld, &sample(Dim::Overworld, (x, 0))).unwrap();
+        }
+        a.flush().unwrap();
+        drop(a);
+        let path = t.0.join("dimensions/minecraft/overworld/region/r.0.0.mca");
+        let mut b = fs::read(&path).unwrap();
+        // lengths that can't be, and two that say the chunk is in a file of its own
+        b[8192..].fill(0x77);
+        let sector = |b: &[u8], i: usize| (u32::from_be_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()) >> 8) as usize * 4096;
+        for i in [3, 4] {
+            let at = sector(&b, i);
+            b[at + 4] = 130;
+        }
+        fs::write(&path, &b).unwrap();
+        let large = path.with_file_name("c.3.0.mcc");
+        fs::write(&large, "noise").unwrap();
+        let a = Anvil::open(&t.0).unwrap();
+        for x in 0..9 {
+            assert!(a.load(Dim::Overworld, (x, 0)).is_err());
+            a.save(Dim::Overworld, &sample(Dim::Overworld, (x, 0))).unwrap();
+            a.flush().unwrap();
+        }
+        drop(a);
         assert_eq!(fs::read(path.with_extension("mca.damaged")).unwrap(), b);
+        assert!(!path.with_extension("mca.damaged2").exists());
+        assert_eq!(fs::read(path.with_file_name("c.3.0.mcc.damaged")).unwrap(), b"noise");
+        let a = Anvil::open(&t.0).unwrap();
+        (0..9).for_each(|x| assert!(a.load(Dim::Overworld, (x, 0)).unwrap().is_some()));
+    }
+
+    /// The content of a chunk nobody could read or copy is not replaced by a new one.
+    #[test]
+    fn damaged_chunks_without_a_copy_stay() {
+        let t = Temp::new("guard");
+        let c = sample(Dim::Overworld, (0, 0));
+        let a = Anvil::open(&t.0).unwrap();
+        a.save(c.dim, &c).unwrap();
+        a.flush().unwrap();
+        drop(a);
+        let path = t.0.join("dimensions/minecraft/overworld/region/r.0.0.mca");
+        let copy = path.with_extension("mca.damaged");
+        let mut b = fs::read(&path).unwrap();
+        b[8192 + 200..8192 + 300].fill(0);
+        fs::write(&path, &b).unwrap();
+        // in place of a full disk: something is in the way
+        let block = path.with_extension("mca.damaged.tmp");
+        fs::create_dir(&block).unwrap();
+        let a = Anvil::open(&t.0).unwrap();
+        assert!(a.load(c.dim, c.pos).is_err());
+        a.save(c.dim, &c).unwrap();
+        assert!(a.flush().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b);
+        fs::remove_dir(&block).unwrap();
+        a.flush().unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), b);
+        same(&a.load(c.dim, c.pos).unwrap().unwrap(), &c);
+        drop(a);
+        same(&Anvil::open(&t.0).unwrap().load(c.dim, c.pos).unwrap().unwrap(), &c);
+    }
+
+    #[test]
+    fn chunks_of_other_versions_stay() {
+        let t = Temp::new("versions");
+        let c = sample(Dim::Overworld, (40, 0));
+        let a = Anvil::open(&t.0).unwrap();
+        a.save(c.dim, &c).unwrap();
+        a.flush().unwrap();
+        assert_eq!(a.outdated().unwrap(), 0);
+        drop(a);
+        let path = t.0.join("dimensions/minecraft/overworld/region/r.1.0.mca");
+        let mut r = Region::open(&path, false).unwrap().unwrap();
+        let mut old = write_chunk(&c);
+        old.set("DataVersion", 3465);
+        r.write(c.pos, Region::pack(&old.write_file()).unwrap()).unwrap();
+        r.commit().unwrap();
+        let before = fs::read(&path).unwrap();
+        let a = Anvil::open(&t.0).unwrap();
+        assert_eq!(a.outdated().unwrap(), 1);
+        assert!(a.load(c.dim, c.pos).is_err());
+        a.save(c.dim, &c).unwrap();
+        a.flush().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    /// A mob that walked away while the chunk waited to be written must not come back with it.
+    #[test]
+    fn waiting_chunks_have_no_old_entities() {
+        let t = Temp::new("waiting");
+        let mut c = sample(Dim::Overworld, (0, 0));
+        let a = Anvil::open(&t.0).unwrap();
+        a.save(c.dim, &c).unwrap();
+        a.flush().unwrap();
+        c.entities.clear();
+        for _ in 0..50 {
+            a.save(c.dim, &c).unwrap();
+            assert_eq!(a.load(c.dim, c.pos).unwrap().unwrap().entities, []);
+        }
     }
 
     #[test]
@@ -826,6 +1205,20 @@ mod tests {
         assert_eq!(a.read_text("players/stats/y.json").unwrap(), None);
         fs::write(t.0.join("players/data/x.dat"), b"garbage").unwrap();
         assert_eq!(a.read_file("players/data/x.dat").unwrap().unwrap().i64("i"), Some(1));
+        // the backup is lost, too: both stay, also when the player gets a new file
+        for f in ["x.dat", "x.dat_old"] {
+            fs::write(t.0.join("players/data").join(f), f).unwrap();
+        }
+        assert!(a.read_file("players/data/x.dat").is_err());
+        for i in 0..3 {
+            a.write_file("players/data/x.dat", compound! { "i" => i }).unwrap();
+            a.flush().unwrap();
+        }
+        let kept = ["x.dat_damaged", "x.dat_damaged2", "x.dat_old_damaged"].map(|f| fs::read(t.0.join("players/data").join(f)).unwrap());
+        assert_eq!(kept, [&b"garbage"[..], b"x.dat", b"x.dat_old"]);
+        fs::write(t.0.join("players/stats/x.json"), [0xFF, 0xFE]).unwrap();
+        assert!(a.read_text("players/stats/x.json").is_err());
+        assert_eq!(fs::read(t.0.join("players/stats/x.json_damaged")).unwrap(), [0xFF, 0xFE]);
         drop(a);
         Anvil::open(&t.0).unwrap();
     }

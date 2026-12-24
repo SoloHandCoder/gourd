@@ -103,6 +103,9 @@ impl Wither {
             s.entity_event(id, 60);
             return super::remove(s, id);
         }
+        if dying == 0 && s.body(id).is_some_and(|b| b.marked(crate::entity::mark::NO_AI)) {
+            return;
+        }
         if dying == 0 && self.birth > 0 {
             self.birth -= 1;
             if self.birth == 0 {

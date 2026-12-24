@@ -308,6 +308,11 @@ impl Template {
         Some(t)
     }
 
+    /// One that really exists.
+    pub fn known(name: &str) -> Option<Arc<Template>> {
+        LIBRARY.raw.contains_key(name).then(|| Self::get(name))?
+    }
+
     fn read(j: &Nbt) -> Option<Self> {
         let Some(Nbt::IntArray(size)) = j.get("size") else { return None };
         let size: [i32; 3] = size.as_slice().try_into().ok()?;

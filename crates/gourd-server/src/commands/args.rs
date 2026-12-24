@@ -715,7 +715,7 @@ pub fn state(n: &Nbt) -> Option<State> {
     if let Some(s) = n.as_str() {
         return gourd_data::parse_state(s);
     }
-    let block = gourd_data::block_by_name(gourd_data::strip_ns(n.str("Name").or(n.str("name"))?))?;
+    let block = gourd_data::block_by_name(gourd_data::strip_ns(n.str("id").or(n.str("Name")).or(n.str("name"))?))?;
     let Some(Nbt::Compound(props)) = n.get("Properties").or(n.get("properties")) else { return Some(block.default) };
     Some(props.iter().filter_map(|(k, v)| Some((k, v.as_str()?))).fold(block.default, |s, (k, v)| gourd_data::with(s, k, v)))
 }

@@ -9,6 +9,8 @@ use gourd_data::{State, block_in_tag, strip_ns};
 use gourd_protocol::Text;
 use gourd_world::chunk::Cells;
 use gourd_world::{BlockPos, ChunkPos, Dim};
+use gourd_worldgen::Flip;
+use gourd_worldgen::place::{Refusal, Setting, What};
 use std::collections::BTreeSet;
 
 pub fn register(c: &mut Commands) {
@@ -34,11 +36,23 @@ pub fn register(c: &mut Commands) {
             located(c.origin().pos, "poi", name, found).and_then(|(t, n)| c.tell(t, n))
         });
     c.add("place", 2, "Places a feature, structure or template")
-        .on("<what:=feature> <feature:feature> [pos:pos]", unplaceable)
-        .on("<what:=jigsaw> <pool:pool> <target:id> <max_depth:int(1..20)> [position:pos]", unplaceable)
-        .on("<what:=structure> <structure:structure> [pos:pos]", unplaceable)
+        .on("<what:=feature> <feature:feature> [pos:pos]", |c| put(c, "pos", &|c| What::Feature(c.str("feature"))))
+        .on("<what:=jigsaw> <pool:pool> <target:id> <max_depth:int(1..20)> [position:pos]", |c| {
+            put(c, "position", &|c| What::Jigsaw { pool: c.str("pool"), target: c.str("target"), depth: c.int("max_depth").unwrap_or(1) })
+        })
+        .on("<what:=structure> <structure:structure> [pos:pos]", |c| put(c, "pos", &|c| What::Structure(c.str("structure"))))
         .on("<what:=template> <template:id> [pos:pos] [rotation:turn] [mirror:mirror] [integrity:float(0..1)] [seed:int] [strict:=strict]", |c| {
-            Err(tr!("commands.place.template.invalid", full(c.str("template"))))
+            put(c, "pos", &|c| What::Template {
+                name: c.str("template"),
+                turn: ["none", "clockwise_90", "180", "counterclockwise_90"].iter().position(|t| Some(*t) == c.word("rotation")).unwrap_or(0) as i32,
+                flip: match c.word("mirror") {
+                    Some("left_right") => Flip::NorthSouth,
+                    Some("front_back") => Flip::WestEast,
+                    _ => Flip::None,
+                },
+                integrity: c.float("integrity").unwrap_or(1.0) as f32,
+                strict: c.has("strict"),
+            })
         });
     c.add("fillbiome", 2, "Changes the biome of an area")
         .on("<from:pos> <to:pos> <biome:biome>", fill_biome)
@@ -193,12 +207,52 @@ fn nearest_poi(s: &Server, dim: Dim, from: Vec3, kinds: &[u16]) -> Found {
 }
 
 /// World generation can only make whole chunks so far.
-fn unplaceable(c: &mut Ctx) -> Outcome {
-    let pos = if c.has("position") { "position" } else { "pos" };
-    if c.has(pos) {
-        c.loaded_pos(pos)?;
+fn put(c: &mut Ctx, pos: &str, what: &dyn for<'a> Fn(&'a Ctx) -> What<'a>) -> Outcome {
+    let (dim, at) = (c.origin().dim, if c.has(pos) { c.loaded_pos(pos)? } else { crate::entity::block_pos(c.origin().pos) });
+    let ground = (c.s.config.world_type == "flat" && dim == Dim::Overworld).then(|| c.s.generator.spawn().1);
+    let random = c.int("seed").filter(|s| *s != 0).map_or_else(rand::random, i64::from);
+    let build = |c: &Ctx| {
+        let w = c.s.world(dim);
+        let setting = Setting { seed: c.s.seed, dim, ground, chunk: &|p| w.chunks.get(&p) };
+        gourd_worldgen::place::place(&setting, &what(c), at, random)
+    };
+    let mut built = build(c);
+    let what = what(c);
+    let (kind, name) = match &what {
+        What::Feature(n) => ("feature", full(n)),
+        What::Structure(n) => ("structure", full(n)),
+        What::Template { name, .. } => ("template", full(name)),
+        What::Jigsaw { .. } => ("jigsaw", String::new()),
+    };
+    // nobody can tell how far a jigsaw gets
+    if kind == "jigsaw"
+        && let Err(Refusal::Unloaded(missing)) = &built
+    {
+        missing.iter().for_each(|p| c.s.request_chunk(dim, *p));
+        missing.iter().for_each(|p| c.s.load_chunk_now(dim, *p));
+        built = build(c);
     }
-    Err(tr!(&format!("commands.place.{}.failed", c.word("what").unwrap_or("feature"))))
+    let built = built.map_err(|e| match (e, kind) {
+        (Refusal::Unloaded(_), _) => tr!("argument.pos.unloaded"),
+        (Refusal::Unknown, "template") => tr!("commands.place.template.invalid", name.clone()),
+        _ => tr!(&format!("commands.place.{kind}.failed")),
+    })?;
+    // nothing falls or breaks before all of it is there
+    for (p, block) in &built.blocks {
+        super::world::place(c.s, dim, *p, (*block, None), super::world::Mode::Strict);
+    }
+    for (p, e) in &built.entities {
+        super::data::set_block_nbt(c.s, dim, *p, e.to_nbt(*p));
+    }
+    for m in &built.mobs {
+        crate::mobs::spawn_nbt(c.s, dim, m);
+    }
+    for p in built.flows {
+        crate::fluids::schedule(c.s, dim, p);
+    }
+    let key = format!("commands.place.{kind}.success");
+    let text = if name.is_empty() { tr!(&key, at.0, at.1, at.2) } else { tr!(&key, name, at.0, at.1, at.2) };
+    c.done(text, 1)
 }
 
 fn fill_biome(c: &mut Ctx) -> Outcome {

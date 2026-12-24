@@ -16,6 +16,8 @@ pub struct Effect {
     pub level: i32,
     /// Ticks left, -1 lasts forever.
     pub ticks: i32,
+    /// 1 from a beacon or the like, 2 with particles, 4 with an icon.
+    pub flags: u8,
 }
 
 /// Particle and potion colour of every effect.
@@ -30,7 +32,7 @@ pub fn color(effect: u16) -> i32 {
 
 impl Effect {
     pub fn new(id: u16, level: i32, ticks: i32) -> Self {
-        Self { id, level, ticks }
+        Self { id, level, ticks, flags: 6 }
     }
     pub fn modifier(&self) -> Option<Modifier> {
         let (attribute, amount, op) = match self.id {
@@ -51,8 +53,7 @@ impl Effect {
         Some(Modifier { attribute, id, amount: amount * (self.level + 1) as f64, op })
     }
     fn packet(&self, target: EntityId) -> Packet {
-        // flags: 2 particles, 4 icon
-        Packet::new(s2c::UPDATE_MOB_EFFECT).varint(target).varint(self.id as i32).varint(self.level).varint(self.ticks).u8(6)
+        Packet::new(s2c::UPDATE_MOB_EFFECT).varint(target).varint(self.id as i32).varint(self.level).varint(self.ticks).u8(self.flags)
     }
 }
 
@@ -136,8 +137,9 @@ pub fn send_all(s: &Server, id: EntityId) {
 /// Particles, invisibility and glow.
 pub(crate) fn show(b: &mut Body) {
     let list: Vec<u16> = b.living.effects.iter().map(|e| e.id).collect();
+    let shown: Vec<u16> = b.living.effects.iter().filter(|e| e.flags & 2 != 0).map(|e| e.id).collect();
     b.meta.set(metadata::LIVING_ENTITY_DATA_EFFECT_PARTICLES, |p| {
-        p.list(list.iter(), |p, e| p.varint(particle::ENTITY_EFFECT as i32).i32(color(*e) | 0xFF << 24))
+        p.list(shown.iter(), |p, e| p.varint(particle::ENTITY_EFFECT as i32).i32(color(*e) | 0xFF << 24))
     });
     b.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 5, list.contains(&effect::INVISIBILITY));
     b.meta.set_bit(metadata::ENTITY_DATA_SHARED_FLAGS_ID, 6, list.contains(&effect::GLOWING) || b.marked(crate::entity::mark::GLOWING));
@@ -157,7 +159,7 @@ pub fn tick(s: &mut Server, id: EntityId) {
     let active = b.living.effects.clone();
     let age = b.age as i32;
     for e in active {
-        let Effect { id: kind, level, ticks } = e;
+        let Effect { id: kind, level, ticks, .. } = e;
         if ticks == 0 {
             clear(s, id, Some(kind));
             continue;

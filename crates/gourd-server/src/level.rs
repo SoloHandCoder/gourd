@@ -4,8 +4,11 @@ use crate::server::Server;
 use anyhow::{Context, Result, bail, ensure};
 use gourd_data::{DATA_VERSION, VERSION};
 use gourd_protocol::{Nbt, compound};
-use gourd_world::{Anvil, BlockPos, Dim, Flat, Generator, NoStorage, Storage};
+use gourd_world::{Anvil, BlockPos, Chunk, ChunkPos, Dim, Flat, Generator, NoStorage, Storage};
 use std::sync::Arc;
+
+/// What to do about worlds of older versions.
+const UPGRADE: &str = "Make a copy of the world, then start the official server of this version once with the option --forceUpgrade, wait until it is done, and stop it";
 
 /// What is known about the world before the server runs.
 pub struct Level {
@@ -53,6 +56,54 @@ fn generator(world_type: &str, seed: i64) -> Result<Arc<dyn Generator>> {
     })
 }
 
+/// A superflat world of vanilla: layers of its own, and the usual other dimensions.
+struct Layers {
+    states: Vec<gourd_data::State>,
+    biome: u16,
+    rest: gourd_worldgen::NormalGenerator,
+}
+impl Layers {
+    fn new(settings: Option<&Nbt>, seed: i64) -> Layers {
+        let layer = |l: &Nbt| {
+            let block = l.str("block").and_then(gourd_data::block_by_name).map_or(0, |b| b.default);
+            vec![block; l.i64("height").unwrap_or(1).clamp(0, Dim::Overworld.height() as i64) as usize]
+        };
+        let states = settings.and_then(|s| s.get("layers")).map_or(&[][..], Nbt::as_list).iter().flat_map(layer);
+        let biome = settings.and_then(|s| gourd_data::id_of("worldgen/biome", s.str("biome")?));
+        let states = states.take(Dim::Overworld.height() as usize).collect();
+        Layers { states, biome: biome.unwrap_or(gourd_data::biome::PLAINS), rest: gourd_worldgen::NormalGenerator::new(seed) }
+    }
+}
+impl Generator for Layers {
+    fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk {
+        if dim != Dim::Overworld {
+            return self.rest.generate(dim, pos);
+        }
+        let mut c = Chunk::new(dim, pos);
+        for (y, state) in (dim.min_y()..).zip(&self.states) {
+            (0..256).for_each(|i| _ = c.set(i & 15, y, i >> 4, *state));
+        }
+        for y in (0..dim.height()).step_by(16) {
+            (0..4096).for_each(|i| c.set_biome(i & 15, dim.min_y() + y + (i >> 8), i >> 4 & 15, self.biome));
+        }
+        c
+    }
+    fn spawn(&self) -> BlockPos {
+        (0, Dim::Overworld.min_y() + self.states.len() as i32, 0)
+    }
+    fn locate(&self, dim: Dim, what: &str, from: BlockPos, radius: i32) -> Option<BlockPos> {
+        if dim == Dim::Overworld { None } else { self.rest.locate(dim, what, from, radius) }
+    }
+    fn structures(&self, dim: Dim, pos: ChunkPos) -> Vec<gourd_world::StructureArea> {
+        if dim == Dim::Overworld { vec![] } else { self.rest.structures(dim, pos) }
+    }
+}
+
+/// Whether all chunks were found to have the format of this version. Vanilla drops the key.
+const CHECKED: &str = "gourd_checked";
+/// Marks flat worlds of our own: they are flat in every dimension.
+const FLAT: &str = "gourd_flat";
+
 /// Opens or creates the configured world. An existing world decides over `config.world_type` and the seed.
 pub fn open(config: &mut Config) -> Result<Level> {
     if config.world_dir.is_empty() {
@@ -63,23 +114,41 @@ pub fn open(config: &mut Config) -> Result<Level> {
         ensure!(!anvil.has_chunks(), "{} contains a world but no level.dat", config.world_dir);
         return create(config, Arc::new(anvil));
     };
-    let saved = file.get("Data").context("level.dat has no Data")?.clone();
+    let mut saved = file.get("Data").context("level.dat has no Data")?.clone();
     let version = saved.i64("DataVersion").unwrap_or(0);
     ensure!(
         version == DATA_VERSION as i64,
-        "{} was saved by {} version of Minecraft, Gourd needs {VERSION}. Open it there first, or choose another world_dir",
+        "{} was saved by {} version of Minecraft, Gourd needs {VERSION}. {}",
         config.world_dir,
-        if version < DATA_VERSION as i64 { "an older" } else { "a newer" }
+        if version < DATA_VERSION as i64 { "an older" } else { "a newer" },
+        if version < DATA_VERSION as i64 { UPGRADE } else { "Choose another world_dir" }
     );
+    if saved.i64(CHECKED) != Some(DATA_VERSION as i64) {
+        // vanilla converts a chunk only when somebody goes there
+        let old = anvil.outdated()?;
+        ensure!(old == 0, "{old} chunks of {} were last saved by another version of Minecraft. {UPGRADE}", config.world_dir);
+        saved.set(CHECKED, DATA_VERSION);
+    }
     let generation = read_data(&anvil, "world_gen_settings")?;
     let seed = generation.as_ref().and_then(|g| g.i64("seed")).context("the world has no seed")?;
-    let overworld = generation.as_ref().and_then(|g| g.get("dimensions")?.get("minecraft:overworld")?.get("generator")?.str("type"));
-    let world_type = if overworld.map(gourd_data::strip_ns) == Some("flat") { "flat" } else { "normal" };
+    let overworld = generation.as_ref().and_then(|g| g.get("dimensions")?.get("minecraft:overworld")?.get("generator"));
+    let kind = overworld.and_then(|g| g.str("type")).map(gourd_data::strip_ns);
+    let world_type = if kind == Some("flat") { "flat" } else { "normal" };
+    let settings = overworld.and_then(|g| g.get("settings"));
+    let biomes = overworld.and_then(|g| g.get("biome_source")?.str("preset"));
+    if kind != Some("flat") && [settings.and_then(Nbt::as_str), biomes].map(|s| s.map(gourd_data::strip_ns)) != [Some("overworld"); 2] {
+        tracing::warn!("this world is generated in a special way that Gourd doesn't know: new terrain will not fit to the old one");
+    }
     if config.world_type != world_type {
         tracing::warn!("the existing world is of type {world_type}, ignoring world_type = {:?}", config.world_type);
         config.world_type = world_type.into();
     }
-    let generator = generator(world_type, seed)?;
+    // Gourds that didn't mark theirs yet never wrote a brand either
+    if world_type == "flat" && saved.get("ServerBrands").is_none() {
+        saved.set(FLAT, true);
+    }
+    let generator =
+        if world_type == "flat" && saved.i64(FLAT).is_none() { Arc::new(Layers::new(settings, seed)) } else { generator(world_type, seed)? };
     let spawn = saved.get("spawn").and_then(|s| match s.get("pos")? {
         Nbt::IntArray(p) => Some((*p.first()?, *p.get(1)?, *p.get(2)?)),
         _ => None,
@@ -131,7 +200,11 @@ fn create(config: &Config, storage: Arc<dyn Storage>) -> Result<Level> {
         spawn: generator.spawn(),
         generator,
         storage,
-        saved: Nbt::Compound(vec![]),
+        saved: if config.world_type == "flat" {
+            compound! { CHECKED => DATA_VERSION, FLAT => true }
+        } else {
+            compound! { CHECKED => DATA_VERSION }
+        },
     })
 }
 
@@ -160,6 +233,7 @@ impl Server {
     }
     fn save_state(&self) -> Result<()> {
         let storage = &*self.storage;
+        self.rules.save(storage)?;
         write_data(storage, "scoreboard", self.scoreboard.save())?;
         write_data(storage, "custom_boss_events", self.bossbars.save())?;
         write_data(storage, "scheduled_events", self.functions.save_events())?;
@@ -222,5 +296,93 @@ impl Server {
         if let Err(e) = self.storage.write_file("level.dat", file).and_then(|_| clocks()).and_then(|_| self.save_state()) {
             tracing::error!("could not save level.dat: {e:#}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    /// A new world whose `level.dat` was changed by `f` afterwards.
+    fn changed(name: &str, world_type: &str, f: impl Fn(&mut Nbt)) -> (Dir, Config) {
+        let dir = Dir(std::env::temp_dir().join(format!("gourd-level-{}-{name}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let world_dir = dir.0.to_string_lossy().into_owned();
+        let mut c = Config { world_dir, world_type: world_type.into(), seed: "5".into(), ..Config::default() };
+        let l = open(&mut c).unwrap();
+        let mut data = l.saved.clone();
+        data.set("DataVersion", DATA_VERSION);
+        f(&mut data);
+        l.storage.write_file("level.dat", compound! { "Data" => data }).unwrap();
+        l.storage.save(Dim::Overworld, &l.generator.generate(Dim::Overworld, (0, 0))).unwrap();
+        l.storage.flush().unwrap();
+        (dir, c)
+    }
+
+    #[test]
+    fn worlds_of_other_versions_stay_as_they_are() {
+        for (name, version, say) in [("older", DATA_VERSION - 100, "--forceUpgrade"), ("newer", DATA_VERSION + 1, "Choose another")] {
+            let (dir, mut c) = changed(name, "normal", |d| d.set("DataVersion", version));
+            let before = std::fs::read(dir.0.join("level.dat")).unwrap();
+            let error = format!("{:#}", open(&mut c).err().unwrap());
+            assert!(error.contains(say), "{error}");
+            assert_eq!(std::fs::read(dir.0.join("level.dat")).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn game_rules_of_vanilla() {
+        let (dir, mut c) = changed("rules", "flat", |_| {});
+        // the way Gourd kept them before
+        std::fs::write(dir.0.join("gamerules.json"), r#"{ "mob_griefing": false }"#).unwrap();
+        let storage = open(&mut c).unwrap().storage;
+        assert!(!crate::rules::Rules::load(&c, &*storage).mob_griefing);
+        let saved = compound! { "minecraft:keep_inventory" => true, "minecraft:random_tick_speed" => 0, "minecraft:raids" => false };
+        write_data(&*storage, "game_rules", saved).unwrap();
+        let mut rules = crate::rules::Rules::load(&c, &*storage);
+        assert_eq!((rules.keep_inventory, rules.random_tick_speed, rules.mob_griefing), (true, 0, true));
+        rules.fall_damage = false;
+        rules.save(&*storage).unwrap();
+        let n = read_data(&*storage, "game_rules").unwrap().unwrap();
+        let value = |k: &str| n.i64(&format!("minecraft:{k}"));
+        let all = ["keep_inventory", "random_tick_speed", "raids", "fall_damage", "mob_drops"].map(value);
+        assert_eq!(all, [Some(1), Some(0), Some(0), Some(0), Some(1)]);
+    }
+
+    #[test]
+    fn flat_worlds_of_vanilla() {
+        let own = |c: &mut Config| open(c).unwrap().generator.generate(Dim::Nether, (0, 0)).get(0, 31, 0);
+        let (_dir, mut c) = changed("own", "flat", |d| d.remove(FLAT));
+        assert_eq!(own(&mut c), 0);
+        let (_dir, mut c) = changed("flat", "flat", |d| {
+            d.remove(FLAT);
+            d.set("ServerBrands", vec![Nbt::from("vanilla")]);
+        });
+        let layers = vec![compound! { "block" => "minecraft:stone", "height" => 3 }, compound! { "block" => "minecraft:sand", "height" => 1 }];
+        let l = open(&mut c).unwrap();
+        let mut g = read_data(&*l.storage, "world_gen_settings").unwrap().unwrap();
+        let mut dims = g.get("dimensions").unwrap().clone();
+        let settings = compound! { "layers" => layers, "biome" => "minecraft:desert" };
+        let flat = compound! { "type" => "minecraft:flat", "settings" => settings };
+        dims.set("minecraft:overworld", compound! { "type" => "minecraft:overworld", "generator" => flat });
+        g.set("dimensions", dims);
+        write_data(&*l.storage, "world_gen_settings", g).unwrap();
+        l.storage.flush().unwrap();
+        drop(l);
+        let g = open(&mut c).unwrap().generator;
+        let chunk = g.generate(Dim::Overworld, (3, -2));
+        let column: Vec<_> = (-64..-59).map(|y| gourd_data::state_string(chunk.get(48, y, -32))).collect();
+        assert_eq!(column, ["minecraft:stone", "minecraft:stone", "minecraft:stone", "minecraft:sand", "minecraft:air"]);
+        assert_eq!(chunk.biome(48, 100, -32), gourd_data::id_of("worldgen/biome", "desert").unwrap());
+        // the other dimensions are as always
+        let nether = g.generate(Dim::Nether, (0, 0));
+        assert_eq!(gourd_data::info(nether.get(0, 0, 0)).block, gourd_data::block::BEDROCK);
+        assert_eq!(gourd_data::info(nether.get(0, 127, 0)).block, gourd_data::block::BEDROCK);
     }
 }

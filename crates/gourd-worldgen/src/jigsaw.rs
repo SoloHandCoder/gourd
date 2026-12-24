@@ -5,8 +5,9 @@ use crate::placement::{Loader, Placed};
 use crate::providers::{HeightP, Heights, Weighted};
 use crate::region::{DOWN, SOUTH, STEP, add};
 use crate::rng::Rng;
-use crate::structure::{Context, Part, Piece, Plan, Site};
+use crate::structure::{Context, Part, Piece, Plan, Site, Start, pools};
 use crate::template::{Bounds, Joint, Options, Pose, Process, Template, Turn, turn};
+use crate::terrain::Terrain;
 use gourd_data::fast::HashMap;
 use gourd_world::BlockPos;
 use serde_json::Value;
@@ -210,6 +211,30 @@ impl Jigsaw {
     }
 }
 
+impl Jigsaw {
+    /// Starts with any piece of a pool, with the given joint at `at`.
+    pub fn by_hand(t: &Terrain, pool: &str, joint: &str, depth: i32, at: BlockPos, ground: Option<i32>, r: &mut Rng) -> Option<Start> {
+        let j = Self {
+            pool: pool.into(),
+            first_joint: Some(joint.into()),
+            depth,
+            height: HeightP::Const(at.1),
+            on_surface: false,
+            roomy: false,
+            reach: 128,
+            padding: 0,
+            water: true,
+            aliases: vec![],
+            pools: Arc::new(pools(t)),
+        };
+        Start::loose(j.pieces(j.assemble(&Context::free(t, (at.0 >> 4, at.2 >> 4), ground), r, at)?))
+    }
+    fn pieces(&self, laid: Vec<Laid>) -> Vec<Piece> {
+        let piece = |laid: Laid| Piece { kind: "jigsaw", bounds: laid.bounds, part: Box::new(PoolPart { laid, water: self.water }) };
+        laid.into_iter().map(piece).collect()
+    }
+}
+
 /// Room for more pieces: inside a box, but outside of others.
 struct Room {
     inside: Bounds,
@@ -241,12 +266,8 @@ struct PoolPart {
 
 impl Plan for Jigsaw {
     fn lay_out(&self, c: &Context, r: &mut Rng) -> Option<Vec<Piece>> {
-        let laid = self.assemble(c, r)?;
-        Some(
-            laid.into_iter()
-                .map(|laid| Piece { kind: "jigsaw", bounds: laid.bounds, part: Box::new(PoolPart { laid, water: self.water }) })
-                .collect(),
-        )
+        let origin = (c.chunk.0 * 16, self.height.get(r), c.chunk.1 * 16);
+        Some(self.pieces(self.assemble(c, r, origin)?))
     }
 }
 
@@ -278,9 +299,8 @@ impl Element {
 }
 
 impl Jigsaw {
-    fn assemble(&self, c: &Context, r: &mut Rng) -> Option<Vec<Laid>> {
-        let (l, t, at) = (self, c.t, c.chunk);
-        let origin = (at.0 * 16, l.height.get(r), at.1 * 16);
+    fn assemble(&self, c: &Context, r: &mut Rng, origin: BlockPos) -> Option<Vec<Laid>> {
+        let (l, t) = (self, c.t);
         let mut names = HashMap::default();
         let mut alias_random = Rng::legacy(t.seed).positional().at(origin.0, origin.1, origin.2);
         l.aliases.iter().for_each(|a| a.resolve(&mut alias_random, &mut names));

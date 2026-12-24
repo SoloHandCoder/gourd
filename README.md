@@ -28,7 +28,7 @@ Players join without operator rights. Type `op YourName` in the server console t
 
 ## Your own Minecraft worlds
 
-Put the world folder next to the server and name it in `world_dir`, or see the settings in `gourd.toml`. Worlds saved by the official 26.4.1 server loaded and saved without losing anything in our tests, and opened in the official server again afterwards. **Still make a copy first.** Worlds of other versions are refused and left untouched.
+Put the world folder next to the server and write its name after `world_dir` in `gourd.toml`. Worlds saved by the official 26.4.1 server loaded and saved without losing anything in our tests, and opened in the official server again afterwards. **Still make a copy first.** Worlds of other versions are refused and left untouched.
 
 ## What is missing
 

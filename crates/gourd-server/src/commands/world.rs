@@ -1,7 +1,7 @@
 //! Commands about the world: blocks, time, rules, sounds.
 use super::args::Value;
 use super::{Commands, Ctx, Outcome, data, functions::full, nbt};
-use crate::entity::{EntityId, Kind, Vec3};
+use crate::entity::{EntityId, Vec3};
 use crate::rules::Rules;
 use crate::server::Server;
 use gourd_data::packet::play_s2c as s2c;
@@ -199,9 +199,6 @@ pub(super) fn summon(c: &mut Ctx, kind: u16, data: Option<&Nbt>, pos: Vec3) -> R
         return bolts.max().ok_or_else(|| tr!("commands.summon.failed"));
     }
     let id = crate::mobs::spawn_nbt(c.s, dim, &n).ok_or_else(|| tr!("commands.summon.failed"))?;
-    if let Some(e) = c.s.entity_mut(id).filter(|e| matches!(e.kind, Kind::Other)) {
-        crate::mobs::bring_to_life(e);
-    }
     Ok(id)
 }
 
@@ -241,7 +238,9 @@ fn set_rule(c: &mut Ctx, rule: &str, value: &str) -> Outcome {
     if value.parse::<i32>().is_ok_and(|v| v < low) || !c.s.rules.set(rule, value) {
         return Err(tr!("argument.integer.low", low, value));
     }
-    c.s.rules.save(&c.s.config);
+    if let Err(e) = c.s.rules.save(&*c.s.storage) {
+        tracing::error!("could not save the game rules: {e:#}");
+    }
     match rule {
         "advance_time" => c.s.broadcast(c.s.time_packet()),
         "immediate_respawn" => {
@@ -283,7 +282,7 @@ fn is_air(s: State) -> bool {
     gourd_data::info(s).is(gourd_data::flag::AIR)
 }
 /// Places one block with its data; false if nothing changed.
-fn place(s: &mut Server, dim: Dim, pos: BlockPos, (block, data): (State, Option<&Nbt>), mode: Mode) -> bool {
+pub(super) fn place(s: &mut Server, dim: Dim, pos: BlockPos, (block, data): (State, Option<&Nbt>), mode: Mode) -> bool {
     let old = s.block(dim, pos);
     let mut changed = false;
     match mode {

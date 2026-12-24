@@ -1,5 +1,8 @@
 //! Game rules, with the names of this Minecraft version.
 use crate::config::Config;
+use crate::level::{read_data, write_data};
+use gourd_protocol::Nbt;
+use gourd_world::Storage;
 use serde::{Deserialize, Serialize};
 
 macro_rules! rules {
@@ -95,27 +98,51 @@ rules! {
     water_source_conversion: bool = true,
 }
 
+const FILE: &str = "game_rules";
+
 impl Rules {
-    fn path(config: &Config) -> Option<std::path::PathBuf> {
-        config.persistent().then(|| std::path::Path::new(&config.world_dir).join("gamerules.json"))
-    }
-    pub fn load(config: &Config) -> Self {
-        // worlds that are never saved are for tests, which want to know where players start
-        let Some(path) = Self::path(config) else { return Self { respawn_radius: 0, ..Self::default() } };
-        let Ok(text) = std::fs::read_to_string(path) else { return Self::default() };
-        serde_json::from_str(&text).unwrap_or_else(|e| {
-            tracing::error!("gamerules.json is not valid: {e}");
-            Self::default()
-        })
-    }
-    pub fn save(&self, config: &Config) {
-        let Some(path) = Self::path(config) else { return };
-        let write = |p: &std::path::Path| -> std::io::Result<()> {
-            std::fs::create_dir_all(&config.world_dir)?;
-            crate::config::replace(p, &serde_json::to_string_pretty(self)?)
+    /// The rules of a world. Some kept by earlier versions of Gourd are in a file of their own.
+    pub fn load(config: &Config, storage: &dyn Storage) -> Self {
+        let mut rules = match read_data(storage, FILE) {
+            Ok(Some(saved)) => Self::from_nbt(&saved),
+            Ok(None) if config.persistent() => match storage.read_text("gamerules.json") {
+                Ok(text) => text.and_then(|t| serde_json::from_str(&t).inspect_err(|e| tracing::error!("gamerules.json is not valid: {e}")).ok()),
+                Err(e) => {
+                    tracing::error!("could not read gamerules.json: {e:#}");
+                    None
+                }
+            }
+            .unwrap_or_default(),
+            // worlds that are never saved are for tests, which want to know where players start
+            Ok(None) => Self { respawn_radius: 0, ..Self::default() },
+            Err(e) => {
+                tracing::error!("could not read the game rules, all of them are back to normal: {e:#}");
+                Self::default()
+            }
         };
-        if let Err(e) = write(&path) {
-            tracing::error!("could not save {}: {e}", path.display());
+        if rules.pvp != config.pvp {
+            tracing::warn!("the world says pvp = {}, but the configuration decides: pvp = {}", rules.pvp, config.pvp);
+            rules.pvp = config.pvp;
         }
+        rules
+    }
+    fn from_nbt(n: &Nbt) -> Self {
+        let mut rules = Self::default();
+        for (name, number) in Self::ALL {
+            if let Some(v) = n.i64(&format!("minecraft:{name}")) {
+                rules.set(name, &if *number { v.to_string() } else { (v != 0).to_string() });
+            }
+        }
+        rules
+    }
+    /// Rules we don't know stay as they are.
+    pub fn save(&self, storage: &dyn Storage) -> anyhow::Result<()> {
+        let mut n = read_data(storage, FILE)?.unwrap_or(Nbt::Compound(vec![]));
+        for (name, number) in Self::ALL {
+            let value = self.get(name).unwrap_or_default();
+            let value = if *number { Nbt::Int(value.parse()?) } else { (value == "true").into() };
+            n.set(&format!("minecraft:{name}"), value);
+        }
+        write_data(storage, FILE, n)
     }
 }

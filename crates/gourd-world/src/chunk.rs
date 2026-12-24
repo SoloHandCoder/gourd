@@ -369,6 +369,32 @@ fn within([a, b]: &[BlockPos; 2], p: BlockPos) -> bool {
     (a.0..=b.0).contains(&p.0) && (a.1..=b.1).contains(&p.1) && (a.2..=b.2).contains(&p.2)
 }
 
+/// What a saved chunk contains that this version doesn't know, from mods, data packs or newer versions. It goes back to
+/// where it was when the chunk is saved, unless something else is there by then.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Kept {
+    /// By section; in the world they are [`Kept::BLOCK`] and [`Kept::BIOME`].
+    pub blocks: Vec<(usize, KeptCells)>,
+    pub biomes: Vec<(usize, KeptCells)>,
+    /// With the block they belong to, if they have a place.
+    pub block_entities: Vec<(Option<(BlockPos, State)>, Nbt)>,
+    pub block_ticks: Vec<Nbt>,
+    pub fluid_ticks: Vec<Nbt>,
+    /// Outside of the height of the dimension.
+    pub sections: Vec<Nbt>,
+}
+impl Kept {
+    /// Nothing falls, flows or breaks because of it, and in survival mode nobody can take it away.
+    pub const BLOCK: State = gourd_data::state::BEDROCK;
+    pub const BIOME: u16 = gourd_data::biome::PLAINS;
+}
+#[derive(Clone, Debug)]
+pub(crate) struct KeptCells {
+    pub palette: Vec<Nbt>,
+    /// Index into `palette` + 1, or 0 for what is known.
+    pub ids: Box<[u16; 4096]>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Chunk {
     pub dim: Dim,
@@ -382,10 +408,12 @@ pub struct Chunk {
     pub entities: Vec<Nbt>,
     /// The entities are out in the world and not in `entities`, so saving must leave the stored ones alone.
     pub entities_live: bool,
-    /// Scheduled block ticks, only filled while the chunk is on its way to or from storage: position, block id, delay.
+    /// Scheduled ticks, only filled while the chunk is on its way to or from storage: position, block id, delay. Those of
+    /// fluids have the id of water or lava, also in waterlogged blocks.
     pub ticks: Vec<(BlockPos, u16, i32)>,
     /// Data from vanilla that is kept but not used (structures...).
     pub extra: Vec<(String, Nbt)>,
+    pub(crate) kept: Option<Box<Kept>>,
     /// Fluids of a new chunk that should start to flow when it is loaded.
     pub flows: Vec<BlockPos>,
     /// Structures here, found again from the seed whenever the chunk is loaded.
@@ -426,6 +454,7 @@ impl Chunk {
             entities_live: false,
             ticks: vec![],
             extra: vec![],
+            kept: None,
             flows: vec![],
             structures: vec![],
             dirty: false,

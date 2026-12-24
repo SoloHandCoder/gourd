@@ -9,7 +9,7 @@ use crate::stats::attribute;
 use crate::world::World;
 use gourd_data::{Aabb, State, attribute as attr, block_in_tag, block_of, entity as e, flag, id_of, info, item, metadata as md, prop, state};
 use gourd_protocol::{ItemStack, Nbt, Packet};
-use gourd_world::BlockPos;
+use gourd_world::{BlockPos, Dim};
 
 #[derive(Clone, Debug, Default)]
 pub struct Vehicle {
@@ -79,6 +79,36 @@ pub fn mount(s: &mut Server, rider: EntityId, vehicle: EntityId) -> bool {
     }
     crate::progress::mounted(s, vehicle);
     true
+}
+
+/// Vanilla keeps what a player rode in the player's file, not in the world. Brings it back.
+pub fn restore(s: &mut Server, rider: EntityId) {
+    let Some(p) = s.players.get_mut(&rider) else { return };
+    // so are pearls in the air
+    let pearls = p.saved.get("ender_pearls").cloned();
+    p.saved.remove("ender_pearls");
+    for n in pearls.as_ref().map_or(&[][..], Nbt::as_list) {
+        let dim = Dim::ALL.into_iter().find(|d| n.str("ender_pearl_dimension").map(gourd_data::strip_ns) == Some(d.name()));
+        super::spawn_nbt(s, dim.unwrap_or(Dim::Overworld), n);
+    }
+    let Some(p) = s.players.get_mut(&rider) else { return };
+    let Some(root) = p.saved.get("RootVehicle").cloned() else { return };
+    p.saved.remove("RootVehicle");
+    let dim = p.body.dim;
+    let Some(n) = root.get("Entity") else { return };
+    // after a crash it can already be in the world
+    let there = n.get("UUID").and_then(super::save::uuid);
+    let there = s.world(dim).entities.values().find(|e| Some(e.body.uuid) == there && !e.removed).map(|e| e.body.id);
+    let Some(vehicle) = there.or_else(|| super::spawn_nbt(s, dim, n)) else {
+        // not something we know, so vanilla may have it back
+        if let Some(p) = s.players.get_mut(&rider) {
+            p.saved.set("RootVehicle", root);
+        }
+        return;
+    };
+    let seat = root.get("Attach").and_then(super::save::uuid);
+    let seat = s.world(dim).entities.values().find(|e| Some(e.body.uuid) == seat).map_or(vehicle, |e| e.body.id);
+    mount(s, rider, seat);
 }
 
 /// Takes someone off whatever they ride and puts them next to it.

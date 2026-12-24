@@ -371,7 +371,12 @@ fn enabled(s: &Server) -> Vec<String> {
 }
 /// Remembers which packs are on, and reads them.
 fn load_packs(s: &mut Server, on: Vec<String>) {
-    let off: Vec<Nbt> = available(&s.config).into_iter().filter(|p| !on.contains(p)).map(Nbt::from).collect();
+    // also those that aren't there: vanilla lists its experiments
+    let old = s.level.get("DataPacks").and_then(|d| d.get("Disabled")).map_or(&[][..], Nbt::as_list).iter().filter_map(Nbt::as_str);
+    let mut off: Vec<String> = old.map(str::to_owned).chain(available(&s.config)).filter(|p| !on.contains(p)).collect();
+    off.sort();
+    off.dedup();
+    let off: Vec<Nbt> = off.into_iter().map(Nbt::from).collect();
     let mut new = Library::read(&s.config, &on);
     s.level.set("DataPacks", compound! { "Enabled" => on.into_iter().map(Nbt::from).collect::<Vec<_>>(), "Disabled" => off });
     new.events = std::mem::take(&mut s.functions.events);

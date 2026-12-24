@@ -98,9 +98,12 @@ impl World {
                 out.entry((p.0 >> 4, p.2 >> 4)).or_default().push((p, block, due.saturating_sub(now) as i32));
             }
         }
-        // saved with the block they are in, which is enough to schedule them again
         for (due, p) in self.fluid_ticks.iter().filter(|(_, p)| chunks.contains(&(p.0 >> 4, p.2 >> 4))) {
-            let block = gourd_data::info(self.get(p)).block;
+            let block = match gourd_data::info(self.get(p)).fluid_kind() {
+                1 => gourd_data::block::WATER,
+                2 => gourd_data::block::LAVA,
+                _ => continue,
+            };
             out.entry((p.0 >> 4, p.2 >> 4)).or_default().push((p, block, due.saturating_sub(now) as i32));
         }
         out

@@ -216,7 +216,13 @@ pub fn load(s: &Server, p: &mut Player) {
             tracing::error!("could not read {path}: {e:#}");
             None
         });
-        text.and_then(|t| serde_json::from_str(&t).inspect_err(|e| tracing::error!("{path} is damaged: {e}")).ok()).unwrap_or_default()
+        let damaged = |e: &serde_json::Error| {
+            tracing::error!("{path} is damaged: {e}");
+            if let Err(e) = s.storage.set_aside(path) {
+                tracing::error!("could not keep it: {e:#}");
+            }
+        };
+        text.and_then(|t| serde_json::from_str(&t).inspect_err(damaged).ok()).unwrap_or_default()
     };
     let [advancements, stats] = paths(p.profile.uuid);
     p.progress.read_json(&read(&advancements));
