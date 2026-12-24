@@ -2,6 +2,12 @@
 
 A Minecraft: Java Edition server written from scratch in Rust, with plugins. Work in progress; targets Minecraft 26.4.1.
 
+## Run it
+
+Download the launcher for your system from the [release page](https://github.com/SoloHandCoder/gourd/releases/latest), put it into an empty folder and start it. It installs the server there, keeps it up to date, and starts and stops it. Windows and macOS warn about an unknown developer the first time: [docs/LAUNCHER.md](docs/LAUNCHER.md) shows how to go on, step by step.
+
+Or build it yourself:
+
 ```bash
 cargo run --release
 ```
