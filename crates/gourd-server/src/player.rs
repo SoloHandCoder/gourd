@@ -152,6 +152,11 @@ impl Server {
         if let Some(why) = self.may_join(&profile, conn.addr) {
             return refuse(why);
         }
+        // only plugins can cause this; commands couldn't tell the two apart
+        let same_name = |p: &Player| p.profile.uuid != profile.uuid && p.profile.name.eq_ignore_ascii_case(&profile.name);
+        if self.players.values().any(same_name) {
+            return refuse(Text::translate("multiplayer.disconnect.name_taken", []));
+        }
         if let Some(old) = self.players.values().find(|p| p.profile.uuid == profile.uuid).map(|p| p.body.id) {
             self.kick(old, Text::translate("multiplayer.disconnect.duplicate_login", []));
         }

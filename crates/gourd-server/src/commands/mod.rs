@@ -149,7 +149,7 @@ impl Command {
     }
 }
 #[derive(Default)]
-pub struct Commands(BTreeMap<String, Command>);
+pub struct Commands(BTreeMap<String, Command>, /** What plugins replaced. */ BTreeMap<String, Command>);
 
 /// One argument the way it was parsed: name, typed text, value (`None` for a chosen word).
 type Given = (String, String, Option<Value>);
@@ -214,12 +214,29 @@ impl Commands {
         });
         let mut root = Node::literal(name.as_str(), None);
         root.add(&steps, &run);
-        self.0.insert(name, Command { level, description, root, alias_of: None });
+        self.insert_dynamic(name, Command { level, description, root, alias_of: None });
     }
-    /// Removes a command and its aliases.
-    pub fn unregister(&mut self, name: &str) {
-        self.0.remove(name);
-        self.0.retain(|_, c| c.alias_of.as_deref() != Some(name));
+    /// Another name for a command from [`Self::register_dynamic`].
+    pub fn alias_dynamic(&mut self, name: &str, alias: String) {
+        let Some(level) = self.0.get(name).map(|c| c.level) else { return };
+        let c = Command { level, description: String::new(), root: Node::literal(alias.as_str(), None), alias_of: Some(name.into()) };
+        self.insert_dynamic(alias, c);
+    }
+    fn insert_dynamic(&mut self, name: String, c: Command) {
+        if let Some(old) = self.0.insert(name.clone(), c) {
+            self.1.entry(name).or_insert(old);
+        }
+    }
+    /// Removes a command and its aliases, and puts back what they had replaced. Returns their names.
+    pub fn unregister(&mut self, name: &str) -> Vec<String> {
+        let gone: Vec<String> = self.0.iter().filter(|(n, c)| *n == name || c.alias_of.as_deref() == Some(name)).map(|(n, _)| n.clone()).collect();
+        for n in &gone {
+            self.0.remove(n);
+            if let Some(old) = self.1.remove(n) {
+                self.0.insert(n.clone(), old);
+            }
+        }
+        gone
     }
     /// Follows aliases.
     fn find(&self, name: &str, level: i32) -> Option<&Command> {

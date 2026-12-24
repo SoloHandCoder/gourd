@@ -1,3 +1,4 @@
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -43,6 +44,9 @@ pub struct Config {
     /// Remote console, off when the password is empty.
     pub rcon_address: String,
     pub rcon_password: String,
+    /// What each plugin may do beyond the game: `[plugins."Name"]`. See `plugins/permits.rs`.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugins: std::collections::BTreeMap<String, toml::Value>,
 
     /// Folder of the config file, where ban lists and the like are kept.
     #[serde(skip)]
@@ -76,6 +80,7 @@ impl Default for Config {
             default_op_level: 0,
             rcon_address: "127.0.0.1:25575".into(),
             rcon_password: String::new(),
+            plugins: Default::default(),
             dir: PathBuf::new(),
         }
     }
@@ -106,12 +111,28 @@ impl Config {
     pub fn persistent(&self) -> bool {
         !self.world_dir.is_empty()
     }
+    pub fn file(&self) -> PathBuf {
+        self.dir.join("gourd.toml")
+    }
+    /// What the owner allows a plugin right now: they change the file while the server runs, then reload the plugin.
+    pub fn grant(&self, plugin: &str) -> anyhow::Result<crate::plugins::Grant> {
+        let all = if self.persistent() && self.file().exists() {
+            let table: toml::Table =
+                std::fs::read_to_string(self.file())?.parse().with_context(|| format!("{} has a mistake", self.file().display()))?;
+            table.get("plugins").and_then(|p| p.as_table()).cloned().unwrap_or_default().into_iter().collect()
+        } else {
+            self.plugins.clone()
+        };
+        let section = all.into_iter().find(|(name, _)| name.eq_ignore_ascii_case(plugin));
+        let read = |(name, v): (String, toml::Value)| v.try_into().with_context(|| format!("[plugins.{name:?}] in {}", self.file().display()));
+        section.map_or(Ok(Default::default()), read)
+    }
     /// Changes one setting in the config file, leaving the rest of the file as the owner wrote it.
     pub fn persist(&self, key: &str, value: impl Into<toml::Value>) {
         if !self.persistent() {
             return;
         }
-        let path = self.dir.join("gourd.toml");
+        let path = self.file();
         let result = std::fs::read_to_string(&path).and_then(|t| std::fs::write(&path, set_key(&t, key, &value.into())));
         if let Err(e) = result {
             tracing::warn!("could not save {key} to {}: {e}", path.display());
@@ -139,14 +160,14 @@ fn set_key(text: &str, key: &str, value: &toml::Value) -> String {
 
 fn unknown_keys(text: &str) -> anyhow::Result<Vec<String>> {
     let known = toml::Table::try_from(Config::default())?;
-    Ok(text.parse::<toml::Table>()?.into_iter().map(|(k, _)| k).filter(|k| !known.contains_key(k)).collect())
+    Ok(text.parse::<toml::Table>()?.into_iter().map(|(k, _)| k).filter(|k| !known.contains_key(k) && k != "plugins").collect())
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn unknown_settings_are_named() {
-        assert_eq!(super::unknown_keys("motd = \"hi\"\nmax_player = 3\nseed = \"\"").unwrap(), ["max_player"]);
+        assert_eq!(super::unknown_keys("motd = \"hi\"\nmax_player = 3\nseed = \"\"\n[plugins.\"My Chat\"]\nlisten = []").unwrap(), ["max_player"]);
     }
     #[test]
     fn set_key_keeps_the_rest() {

@@ -1,10 +1,13 @@
 //! Connections: everything before the play state happens here, then packets are handed to the game thread.
+//!
+//! A connection is a [`Link`]: usually a socket, or a [`Pipe`] to a plugin that translates packets or plays for someone.
 use crate::access::User;
 use crate::auth::{self, Profile};
 use crate::commands::Source;
 use crate::config::Config;
-use crate::crypto::{KeyExchange, Stream};
-use anyhow::{Result, bail, ensure};
+use crate::crypto::{ClassicKeys, KeyExchange, Stream};
+use crate::plugins::connections::{self, Hooks, Sink, Step};
+use anyhow::{Context, Result, bail, ensure};
 use bytes::{Bytes, BytesMut};
 use gourd_data::packet::*;
 use gourd_protocol::{Packet, Reader, Text, frame};
@@ -16,7 +19,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 pub type ConnId = u64;
@@ -50,6 +54,18 @@ pub enum NetEvent {
         found: Result<Option<User>>,
         src: Source,
         line: String,
+    },
+    /// Someone is in the configuration phase and a plugin wants to know. See `plugins/connections.rs`.
+    Connecting {
+        id: ConnId,
+        profile: Profile,
+        addr: SocketAddr,
+        steps: mpsc::UnboundedSender<Step>,
+    },
+    ConnectingPayload {
+        id: ConnId,
+        channel: String,
+        data: Bytes,
     },
     /// A command from a remote console and where to send its output.
     Remote {
@@ -105,6 +121,10 @@ pub struct ClientInfo {
     pub view_distance: i32,
     pub skin_parts: u8,
     pub main_hand: i32,
+    /// What the client calls itself, such as `vanilla` or `fabric`, and the channels its mods listen to. Only filled in when
+    /// someone joins.
+    pub brand: String,
+    pub channels: Vec<String>,
 }
 impl ClientInfo {
     pub fn read(r: &mut Reader) -> Result<Self> {
@@ -112,7 +132,7 @@ impl ClientInfo {
         let view_distance = r.i8()? as i32;
         r.varint()?; // chat visibility
         r.bool()?; // chat colours
-        Ok(Self { locale, view_distance, skin_parts: r.u8()?, main_hand: r.varint()? })
+        Ok(Self { locale, view_distance, skin_parts: r.u8()?, main_hand: r.varint()?, ..Self::default() })
     }
 }
 
@@ -127,9 +147,11 @@ pub struct NetShared {
     pub mojang: Arc<auth::Mojang>,
     /// `server-icon.png` as a data URL.
     icon: Option<String>,
-    logins: Semaphore,
+    logins: Arc<Semaphore>,
     pub(crate) throttle: Mutex<Throttle>,
     next: AtomicU64,
+    /// What plugins add to connections.
+    pub hooks: Hooks,
 }
 impl NetShared {
     pub fn new(config: Config, events: mpsc::UnboundedSender<NetEvent>) -> Self {
@@ -140,11 +162,15 @@ impl NetShared {
             session: Uuid::new_v4(),
             mojang: Arc::new(auth::Mojang::new(&config.discovery_url)),
             icon: if config.persistent() { load_icon(&config.dir.join("server-icon.png")) } else { None },
-            logins: Semaphore::new(MAX_LOGINS),
+            logins: Arc::new(Semaphore::new(MAX_LOGINS)),
             throttle: Mutex::default(),
             next: AtomicU64::new(1),
+            hooks: Hooks::default(),
             config,
         }
+    }
+    pub fn new_id(&self) -> ConnId {
+        self.next.fetch_add(1, Ordering::Relaxed)
     }
 }
 
@@ -226,21 +252,38 @@ pub async fn listen(listener: TcpListener, shared: Arc<NetShared>) {
 
 /// A connection before the play state, used in lockstep.
 pub struct Link {
-    rd: OwnedReadHalf,
-    wr: OwnedWriteHalf,
-    buf: BytesMut,
+    io: Io,
+    /// The version of the client's own protocol. Differs from ours only behind a translator.
+    protocol: i32,
+}
+enum Io {
+    Socket(Box<Socket>),
+    Pipe(Pipe),
+}
+pub struct Socket {
+    pub rd: OwnedReadHalf,
+    pub wr: OwnedWriteHalf,
+    pub buf: BytesMut,
     compression: Option<usize>,
     /// Inbound and outbound.
     encryption: Option<(Stream, Stream)>,
 }
-impl Link {
-    pub async fn read(&mut self) -> Result<(i32, Bytes)> {
+/// A connection whose other end is a plugin.
+pub struct Pipe {
+    pub rx: mpsc::UnboundedReceiver<Bytes>,
+    pub out: Sink,
+}
+/// Id and fields of a packet.
+fn split(f: &Bytes) -> Result<(i32, Bytes)> {
+    let mut r = Reader::new(f);
+    let id = r.varint()?;
+    Ok((id, f.slice(f.len() - r.data.len()..)))
+}
+impl Socket {
+    async fn read(&mut self) -> Result<Bytes> {
         loop {
             if let Some(f) = frame::decode(&mut self.buf, self.compression.is_some())? {
-                let mut r = Reader::new(&f);
-                let id = r.varint()?;
-                let n = f.len() - r.data.len();
-                return Ok((id, f.slice(n..)));
+                return Ok(f);
             }
             let n = self.rd.read_buf(&mut self.buf).await?;
             ensure!(n > 0, "closed");
@@ -250,13 +293,58 @@ impl Link {
             }
         }
     }
+}
+impl Link {
+    fn socket(s: TcpStream) -> Self {
+        let (rd, wr) = s.into_split();
+        let s = Socket { rd, wr, buf: BytesMut::new(), compression: None, encryption: None };
+        Self { io: Io::Socket(Box::new(s)), protocol: gourd_data::PROTOCOL }
+    }
+    pub fn pipe(p: Pipe, protocol: i32) -> Self {
+        Self { io: Io::Pipe(p), protocol }
+    }
+    pub async fn read(&mut self) -> Result<(i32, Bytes)> {
+        let f = match &mut self.io {
+            Io::Socket(s) => s.read().await?,
+            Io::Pipe(p) => match p.rx.try_recv() {
+                Ok(f) => f,
+                Err(_) => {
+                    p.out.want();
+                    p.rx.recv().await.context("closed")?
+                }
+            },
+        };
+        split(&f)
+    }
     pub async fn write(&mut self, p: Packet) -> Result<()> {
-        let mut out = vec![];
-        frame::encode(&p.buf, self.compression, &mut out);
-        if let Some((_, s)) = &mut self.encryption {
-            s.encrypt(&mut out);
+        match &mut self.io {
+            Io::Socket(link) => {
+                let mut out = vec![];
+                frame::encode(&p.buf, link.compression, &mut out);
+                if let Some((_, s)) = &mut link.encryption {
+                    s.encrypt(&mut out);
+                }
+                link.wr.write_all(&out).await?;
+            }
+            Io::Pipe(link) => link.out.send(p.build()).await,
         }
-        self.wr.write_all(&out).await?;
+        Ok(())
+    }
+    /// Counts for the next packet in each direction.
+    fn compress(&mut self, threshold: Option<usize>) {
+        match &mut self.io {
+            Io::Socket(s) => s.compression = threshold,
+            Io::Pipe(p) => threshold.into_iter().for_each(|t| p.out.compress(t)),
+        }
+    }
+    fn encrypt(&mut self, inbound: Stream, outbound: Stream) -> Result<()> {
+        match &mut self.io {
+            Io::Socket(s) => {
+                ensure!(s.buf.is_empty(), "sent something too early");
+                s.encryption = Some((inbound, outbound));
+            }
+            Io::Pipe(p) => p.out.encrypt(inbound, outbound),
+        }
         Ok(())
     }
     async fn login_disconnect(&mut self, t: Text) -> Result<()> {
@@ -266,21 +354,50 @@ impl Link {
 
 async fn connection(s: TcpStream, addr: SocketAddr, shared: Arc<NetShared>) -> Result<()> {
     s.set_nodelay(true)?;
-    let Ok(permit) = shared.logins.try_acquire() else { bail!("too many logins at once") };
-    let (rd, wr) = s.into_split();
-    let mut link = Link { rd, wr, buf: BytesMut::new(), compression: None, encryption: None };
-    let (profile, info) = match tokio::time::timeout(LOGIN_TIMEOUT, handshake(&mut link, addr, &shared)).await? {
+    let Ok(permit) = shared.logins.clone().try_acquire_owned() else { bail!("too many logins at once") };
+    let mut link = Link::socket(s);
+    let first = tokio::time::timeout(LOGIN_TIMEOUT, link.read()).await??;
+    let protocol = if first.0 == handshake_c2s::INTENTION { Reader::new(&first.1).varint()? } else { gourd_data::PROTOCOL };
+    if protocol != gourd_data::PROTOCOL
+        && let Some(Ok(translator)) = shared.hooks.translator(protocol).map(|t| t.assign())
+        && let Io::Socket(socket) = link.io
+    {
+        return connections::translated(*socket, first.1, protocol, translator, addr, shared, permit).await;
+    }
+    let id = shared.new_id();
+    serve(link, Some(first), id, addr, shared, permit).await
+}
+
+/// Takes a connection from its first packet to its end. `permit` limits how many are logging in.
+pub async fn serve(
+    mut link: Link,
+    first: Option<(i32, Bytes)>,
+    id: ConnId,
+    addr: SocketAddr,
+    shared: Arc<NetShared>,
+    permit: OwnedSemaphorePermit,
+) -> Result<()> {
+    let (profile, info) = match tokio::time::timeout(LOGIN_TIMEOUT, handshake(&mut link, first, id, addr, &shared)).await? {
         Ok(Some(x)) => x,
         Ok(None) => return Ok(()),
         Err(e) => return Err(e),
     };
     drop(permit);
-    play(link, addr, shared, profile, info).await
+    play(link, id, addr, shared, profile, info).await
 }
 
 /// Runs handshake, status, login and configuration. `None` when the client only wanted the status.
-async fn handshake(link: &mut Link, addr: SocketAddr, shared: &NetShared) -> Result<Option<(Profile, ClientInfo)>> {
-    let (id, data) = link.read().await?;
+async fn handshake(
+    link: &mut Link,
+    first: Option<(i32, Bytes)>,
+    conn: ConnId,
+    addr: SocketAddr,
+    shared: &NetShared,
+) -> Result<Option<(Profile, ClientInfo)>> {
+    let (id, data) = match first {
+        Some(p) => p,
+        None => link.read().await?,
+    };
     ensure!(id == handshake_c2s::INTENTION, "expected handshake");
     let mut r = Reader::new(&data);
     let protocol = r.varint()?;
@@ -294,13 +411,14 @@ async fn handshake(link: &mut Link, addr: SocketAddr, shared: &NetShared) -> Res
         2 | 3 => {}
         i => bail!("unknown intent {i}"),
     }
-    if protocol != gourd_data::PROTOCOL {
+    // behind a translator the client's own version is fine
+    if protocol != gourd_data::PROTOCOL && protocol != link.protocol {
         let key = if protocol < gourd_data::PROTOCOL { "outdated_client" } else { "outdated_server" };
         link.login_disconnect(Text::translate(&format!("multiplayer.disconnect.{key}"), [gourd_data::VERSION.into()])).await?;
         return Ok(None);
     }
     let profile = login(link, addr, shared).await?;
-    let info = configure(link).await?;
+    let info = configure(link, conn, addr, &profile, shared).await?;
     Ok(Some((profile, info)))
 }
 
@@ -313,7 +431,7 @@ async fn status(link: &mut Link, shared: &NetShared) -> Result<()> {
                 let sample: Vec<_> =
                     shared.sample.lock().unwrap().iter().map(|(name, id)| serde_json::json!({ "name": name, "id": id.to_string() })).collect();
                 let mut json = serde_json::json!({
-                    "version": { "name": gourd_data::VERSION, "protocol": gourd_data::PROTOCOL },
+                    "version": { "name": gourd_data::VERSION, "protocol": link.protocol },
                     "players": { "max": c.max_players, "online": shared.online.load(Ordering::Relaxed), "sample": sample },
                     "description": Text::legacy(&c.motd).0,
                 });
@@ -336,19 +454,32 @@ async fn login(link: &mut Link, addr: SocketAddr, shared: &NetShared) -> Result<
     ensure!(id == login_c2s::HELLO, "expected login hello");
     let name = Reader::new(&data).string(16)?.to_owned();
     ensure!(auth::valid_name(&name), "bad player name");
-    let profile = if shared.config.online_mode { authenticate(link, addr, shared, name).await? } else { auth::offline_profile(&name) };
+    let classic = link.protocol < FIRST_WITH_KEY_EXCHANGE;
+    let profile = match shared.config.online_mode {
+        true if classic => authenticate_classic(link, addr, shared, name).await?,
+        true => authenticate(link, addr, shared, name).await?,
+        false => auth::offline_profile(&name),
+    };
     let threshold = usize::try_from(shared.config.compression_threshold).ok();
     if let Some(t) = threshold {
         link.write(Packet::new(login_s2c::SETUP_COMPRESSION).varint(t as i32)).await?;
     }
-    // compression starts with the packet after the acknowledgement, in both directions
-    let options = if threshold.is_some() { 2 } else { 0 };
+    // compression starts with the packet after the acknowledgement, in both directions; for older clients at once
+    let options = if threshold.is_some() && !classic { 2 } else { 0 };
+    if classic {
+        link.compress(threshold);
+    }
     link.write(write_profile(Packet::new(login_s2c::LOGIN_FINISHED).uuid(profile.uuid), &profile).uuid(shared.session).u8(options)).await?;
     let (id, _) = link.read().await?;
     ensure!(id == login_c2s::LOGIN_ACKNOWLEDGED, "expected login acknowledgement");
-    link.compression = threshold;
+    if !classic {
+        link.compress(threshold);
+    }
     Ok(profile)
 }
+
+/// Protocol version of 26.4. Clients before it use RSA, and begin with encryption and compression without being told.
+const FIRST_WITH_KEY_EXCHANGE: i32 = 778;
 
 /// Agrees on keys with the client, has Mojang confirm the account and turns on encryption.
 async fn authenticate(link: &mut Link, addr: SocketAddr, shared: &NetShared, name: String) -> Result<Profile> {
@@ -358,12 +489,32 @@ async fn authenticate(link: &mut Link, addr: SocketAddr, shared: &NetShared, nam
     let (id, data) = link.read().await?;
     ensure!(id == login_c2s::KEY, "expected key packet");
     let mut r = Reader::new(&data);
-    let session = exchange.finish(r.byte_array(128)?, &name, r.take(32)?)?;
-
+    let session = exchange.finish(r.byte_array(128)?, &name, r.take(32)?, link.protocol)?;
+    let profile = verify(link, addr, shared, name, session.server_id).await?;
+    link.write(Packet::new(login_s2c::APPLY_OPTIONS).u8(1)).await?;
+    let (id, _) = link.read().await?;
+    ensure!(id == login_c2s::OPTIONS_APPLIED, "expected options acknowledgement");
+    link.encrypt(session.inbound, session.outbound)?;
+    Ok(profile)
+}
+/// The same for clients before 26.4, which only get here through a translator. The packets are those of 26.3.
+async fn authenticate_classic(link: &mut Link, addr: SocketAddr, shared: &NetShared, name: String) -> Result<Profile> {
+    let keys = tokio::task::spawn_blocking(ClassicKeys::get).await??;
+    let token: [u8; 4] = rand::random();
+    link.write(Packet::new(login_s2c::KEY).string("").byte_array(&keys.public).byte_array(&token).bool(true)).await?;
+    let (id, data) = link.read().await?;
+    ensure!(id == login_c2s::KEY, "expected key packet");
+    let mut r = Reader::new(&data);
+    let (secret, server_id) = keys.finish(r.byte_array(512)?, r.byte_array(512)?, &token)?;
+    link.encrypt(Stream::new(secret, secret), Stream::new(secret, secret))?;
+    verify(link, addr, shared, name, server_id).await
+}
+/// Asks Mojang whether the client really owns the account.
+async fn verify(link: &mut Link, addr: SocketAddr, shared: &NetShared, name: String, server_id: String) -> Result<Profile> {
     let ip = shared.config.prevent_proxy_connections.then(|| addr.ip());
-    let (mojang, who, server_id) = (shared.mojang.clone(), name.clone(), session.server_id);
-    let profile = match tokio::task::spawn_blocking(move || mojang.has_joined(&who, &server_id, ip)).await? {
-        Ok(Some(p)) => p,
+    let (mojang, who) = (shared.mojang.clone(), name.clone());
+    match tokio::task::spawn_blocking(move || mojang.has_joined(&who, &server_id, ip)).await? {
+        Ok(Some(p)) => Ok(p),
         Ok(None) => {
             tracing::info!("{name} ({addr}) tried to join with an invalid session");
             link.login_disconnect(Text::translate("multiplayer.disconnect.unverified_username", [])).await?;
@@ -372,14 +523,9 @@ async fn authenticate(link: &mut Link, addr: SocketAddr, shared: &NetShared, nam
         Err(e) => {
             tracing::error!("could not verify {name}: {e:#}");
             link.login_disconnect(Text::translate("multiplayer.disconnect.authservers_down", [])).await?;
-            return Err(e);
+            Err(e)
         }
-    };
-    link.write(Packet::new(login_s2c::APPLY_OPTIONS).u8(1)).await?;
-    let (id, _) = link.read().await?;
-    ensure!(id == login_c2s::OPTIONS_APPLIED && link.buf.is_empty(), "expected options acknowledgement");
-    link.encryption = Some((session.inbound, session.outbound));
-    Ok(profile)
+    }
 }
 
 /// Name and properties of a profile, as in `login_finished` and `player_info_update`.
@@ -387,29 +533,104 @@ pub fn write_profile(p: Packet, profile: &Profile) -> Packet {
     p.string(&profile.name).list(profile.properties.iter(), |p, (n, v, s)| p.string(n).string(v).option(s.as_ref(), |p, s| p.string(s)))
 }
 
-async fn configure(link: &mut Link) -> Result<ClientInfo> {
+async fn configure(link: &mut Link, conn: ConnId, addr: SocketAddr, profile: &Profile, shared: &NetShared) -> Result<ClientInfo> {
     use configuration_c2s as c2s;
     use configuration_s2c as s2c;
     link.write(Packet::new(s2c::CUSTOM_PAYLOAD).string("minecraft:brand").string("Gourd")).await?;
+    if let Some(p) = shared.hooks.register_packet(s2c::CUSTOM_PAYLOAD) {
+        link.write(p).await?;
+    }
     link.write(Packet::new(s2c::UPDATE_ENABLED_FEATURES).varint(1).string("minecraft:vanilla")).await?;
     link.write(Packet::new(s2c::SELECT_KNOWN_PACKS).varint(1).string("minecraft").string("core").string(gourd_data::VERSION)).await?;
+    // plugins may take part, and decide when it goes on
+    let mut steps = shared.hooks.watched().then(|| {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _ = shared.events.send(NetEvent::Connecting { id: conn, profile: profile.clone(), addr, steps: tx });
+        rx
+    });
+    let watched = steps.is_some();
     let mut info = ClientInfo::default();
+    let (mut registries, mut payloads) = (false, 0);
     loop {
-        let (id, data) = link.read().await?;
+        let step = async {
+            match &mut steps {
+                Some(s) => s.recv().await.unwrap_or(Step::Release),
+                None => std::future::pending().await,
+            }
+        };
+        let (id, data) = tokio::select! {
+            p = link.read() => p?,
+            step = step => {
+                match step {
+                    Step::Send(p) => link.write(p).await?,
+                    Step::Release => {
+                        steps = None;
+                        if registries {
+                            link.write(Packet::new(s2c::FINISH_CONFIGURATION)).await?;
+                        }
+                    }
+                    Step::Kick(t) => {
+                        link.write(Packet::new(s2c::DISCONNECT).text(&t)).await?;
+                        bail!("refused by a plugin");
+                    }
+                }
+                continue;
+            }
+        };
         let mut r = Reader::new(&data);
         match id {
-            c2s::CLIENT_INFORMATION => info = ClientInfo::read(&mut r)?,
-            c2s::SELECT_KNOWN_PACKS => {
+            c2s::CLIENT_INFORMATION => info = ClientInfo { brand: info.brand, channels: info.channels, ..ClientInfo::read(&mut r)? },
+            c2s::CUSTOM_PAYLOAD => {
+                payloads += 1;
+                ensure!(payloads <= 1000, "too many payloads");
+                let channel = r.string(32767)?;
+                if !info.payload(channel, r.data) && watched {
+                    let data = data.slice(data.len() - r.data.len()..);
+                    let _ = shared.events.send(NetEvent::ConnectingPayload { id: conn, channel: channel.into(), data });
+                }
+            }
+            c2s::SELECT_KNOWN_PACKS if !registries => {
                 // the client already has the vanilla data, so only names are sent
                 ensure!(r.varint()? == 1, "client lacks the vanilla data pack");
                 for p in REGISTRY_PACKETS.iter() {
                     link.write(p.clone()).await?;
                 }
-                link.write(Packet::new(s2c::FINISH_CONFIGURATION)).await?;
+                registries = true;
+                if steps.is_none() {
+                    link.write(Packet::new(s2c::FINISH_CONFIGURATION)).await?;
+                }
             }
-            c2s::FINISH_CONFIGURATION => return Ok(info),
+            c2s::FINISH_CONFIGURATION => {
+                ensure!(registries && steps.is_none(), "finished too early");
+                return Ok(info);
+            }
             _ => {}
         }
+    }
+}
+impl ClientInfo {
+    /// Channels one client may listen to.
+    const MAX_CHANNELS: usize = 1024;
+    /// Takes in what a client says about itself and its mods. False if the payload is about something else.
+    pub fn payload(&mut self, channel: &str, data: &[u8]) -> bool {
+        let names = || data.split(|b| *b == 0).filter_map(|n| std::str::from_utf8(n).ok()).filter(|n| !n.is_empty() && n.len() <= 256);
+        match channel {
+            "minecraft:brand" => {
+                if let Ok(b) = Reader::new(data).string(256) {
+                    self.brand = b.to_owned();
+                }
+            }
+            "minecraft:register" => {
+                for n in names() {
+                    if self.channels.len() < Self::MAX_CHANNELS && !self.channels.iter().any(|c| c == n) {
+                        self.channels.push(n.to_owned());
+                    }
+                }
+            }
+            "minecraft:unregister" => names().for_each(|n| self.channels.retain(|c| c != n)),
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -430,79 +651,122 @@ static REGISTRY_PACKETS: LazyLock<Vec<Packet>> = LazyLock::new(|| {
     out
 });
 
-async fn play(link: Link, addr: SocketAddr, shared: Arc<NetShared>, profile: Profile, info: ClientInfo) -> Result<()> {
-    let Link { mut rd, mut wr, mut buf, compression, encryption } = link;
-    let (mut decrypt, mut encrypt) = encryption.unzip();
-    let id = shared.next.fetch_add(1, Ordering::Relaxed);
-    let (conn, mut rx) = Conn::new(id, addr);
+/// Hands packets of a client to the game thread, unless there are too many.
+struct Inbox {
+    conn: Conn,
+    shared: Arc<NetShared>,
+    budget: Budget,
+}
+impl Inbox {
+    fn put(&mut self, data: Bytes) -> Result<()> {
+        if !self.budget.allow(data.len(), Instant::now()) {
+            self.conn.send(crate::player::disconnect_packet(&Text::translate("disconnect.exceeded_packet_rate", [])));
+            self.conn.close();
+            bail!("too many packets");
+        }
+        Ok(self.shared.events.send(NetEvent::Packet { conn: self.conn.id, data })?)
+    }
+}
+
+/// Runs a connection of someone in the world until it ends.
+pub async fn play(link: Link, id: ConnId, addr: SocketAddr, shared: Arc<NetShared>, profile: Profile, info: ClientInfo) -> Result<()> {
+    let (conn, rx) = Conn::new(id, addr);
     let queued = conn.queued.clone();
-    let mut writer = tokio::spawn(async move {
-        let mut out = vec![];
-        let mut closing = false;
-        while let Some(first) = rx.recv().await {
-            let mut next = Some(first);
-            while let Some(o) = next {
-                match o {
-                    Out::Packet(p) => {
-                        frame::encode(&p, compression, &mut out);
-                        queued.bytes.fetch_sub(p.len(), Ordering::Relaxed);
-                    }
-                    Out::Close => {
-                        closing = true;
-                        break;
-                    }
-                }
-                next = if out.len() < 1 << 18 { rx.try_recv().ok() } else { None };
-            }
-            if let Some(s) = &mut encrypt {
-                s.encrypt(&mut out);
-            }
-            if !matches!(tokio::time::timeout(IDLE_TIMEOUT, wr.write_all(&out)).await, Ok(Ok(()))) || closing {
-                break;
-            }
-            out.clear();
-        }
-        let _ = wr.shutdown().await;
-    });
-    let own = conn.clone();
+    let budget = Budget { limit: shared.config.max_packets_per_second, used: 0, since: Instant::now() };
+    let inbox = Inbox { conn: conn.clone(), shared: shared.clone(), budget };
     shared.events.send(NetEvent::Join { conn, profile, info })?;
-    let mut budget = Budget { limit: shared.config.max_packets_per_second, used: 0, since: Instant::now() };
-    let read = async {
-        loop {
-            while let Some(data) = frame::decode(&mut buf, compression.is_some())? {
-                if !budget.allow(data.len(), Instant::now()) {
-                    own.send(crate::player::disconnect_packet(&Text::translate("disconnect.exceeded_packet_rate", [])));
-                    own.close();
-                    bail!("too many packets");
-                }
-                shared.events.send(NetEvent::Packet { conn: id, data })?;
-            }
-            let n = tokio::time::timeout(IDLE_TIMEOUT, rd.read_buf(&mut buf)).await??;
-            ensure!(n > 0, "closed");
-            if let Some(s) = &mut decrypt {
-                let old = buf.len() - n;
-                s.decrypt(&mut buf[old..]);
-            }
+    let r = match link.io {
+        Io::Socket(link) => {
+            let Socket { rd, wr, buf, compression, encryption } = *link;
+            let (decrypt, encrypt) = encryption.unzip();
+            let writer = tokio::spawn(write_socket(rx, queued.clone(), wr, compression, encrypt));
+            run(read_socket(inbox, rd, buf, compression.is_some(), decrypt), writer, &queued).await
         }
-        #[allow(unreachable_code)]
-        anyhow::Ok(())
-    };
-    let mut written = false;
-    let r = tokio::select! {
-        r = read => r,
-        _ = &mut writer => {
-            written = true;
-            Ok(())
+        Io::Pipe(Pipe { rx: packets, out }) => {
+            out.stream();
+            let writer = tokio::spawn(write_pipe(rx, queued.clone(), out));
+            run(read_pipe(inbox, packets), writer, &queued).await
         }
-        _ = own.queued.overflow.notified() => Err(anyhow::anyhow!("client is too slow")),
     };
     let _ = shared.events.send(NetEvent::Leave { conn: id });
-    if !written {
+    match r {
         // a last message may still be on its way
-        let _ = tokio::time::timeout(Duration::from_secs(1), &mut writer).await;
-        writer.abort();
+        (r, Some(mut writer)) => {
+            let _ = tokio::time::timeout(Duration::from_secs(1), &mut writer).await;
+            writer.abort();
+            r
+        }
+        (r, None) => r,
     }
-    r
+}
+/// Until either side is done. Returns the writer if it still runs.
+async fn run(read: impl Future<Output = Result<()>>, mut writer: JoinHandle<()>, queued: &Queued) -> (Result<()>, Option<JoinHandle<()>>) {
+    tokio::select! {
+        r = read => (r, Some(writer)),
+        _ = &mut writer => (Ok(()), None),
+        _ = queued.overflow.notified() => (Err(anyhow::anyhow!("client is too slow")), Some(writer)),
+    }
+}
+async fn read_socket(mut inbox: Inbox, mut rd: OwnedReadHalf, mut buf: BytesMut, compressed: bool, mut decrypt: Option<Stream>) -> Result<()> {
+    loop {
+        while let Some(data) = frame::decode(&mut buf, compressed)? {
+            inbox.put(data)?;
+        }
+        let n = tokio::time::timeout(IDLE_TIMEOUT, rd.read_buf(&mut buf)).await??;
+        ensure!(n > 0, "closed");
+        if let Some(s) = &mut decrypt {
+            let old = buf.len() - n;
+            s.decrypt(&mut buf[old..]);
+        }
+    }
+}
+async fn read_pipe(mut inbox: Inbox, mut packets: mpsc::UnboundedReceiver<Bytes>) -> Result<()> {
+    loop {
+        inbox.put(tokio::time::timeout(IDLE_TIMEOUT, packets.recv()).await?.context("closed")?)?;
+    }
+}
+async fn write_socket(
+    mut rx: mpsc::UnboundedReceiver<Out>,
+    queued: Arc<Queued>,
+    mut wr: OwnedWriteHalf,
+    compression: Option<usize>,
+    mut encrypt: Option<Stream>,
+) {
+    let mut out = vec![];
+    let mut closing = false;
+    while let Some(first) = rx.recv().await {
+        let mut next = Some(first);
+        while let Some(o) = next {
+            match o {
+                Out::Packet(p) => {
+                    frame::encode(&p, compression, &mut out);
+                    queued.bytes.fetch_sub(p.len(), Ordering::Relaxed);
+                }
+                Out::Close => {
+                    closing = true;
+                    break;
+                }
+            }
+            next = if out.len() < 1 << 18 { rx.try_recv().ok() } else { None };
+        }
+        if let Some(s) = &mut encrypt {
+            s.encrypt(&mut out);
+        }
+        if !matches!(tokio::time::timeout(IDLE_TIMEOUT, wr.write_all(&out)).await, Ok(Ok(()))) || closing {
+            break;
+        }
+        out.clear();
+    }
+    let _ = wr.shutdown().await;
+}
+async fn write_pipe(mut rx: mpsc::UnboundedReceiver<Out>, queued: Arc<Queued>, mut out: Sink) {
+    while let Some(Out::Packet(p)) = rx.recv().await {
+        let len = p.len();
+        if tokio::time::timeout(IDLE_TIMEOUT, out.send(p)).await.is_err() {
+            break;
+        }
+        queued.bytes.fetch_sub(len, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]

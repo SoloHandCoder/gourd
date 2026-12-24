@@ -173,6 +173,11 @@ for st, dirs in packets.items():
         for n, p in sorted(ps.items(), key=lambda e: e[1]["protocol_id"]):
             o.append(f"        pub const {ident(strip(n))}: i32 = {p['protocol_id']};")
         o.append("    }")
-o.append("}")
+o.append("    /// Names in the order of their numbers.\n    pub const NAMES: &[(&str, &[&str])] = &[")
+for st, dirs in packets.items():
+    for d, ps in dirs.items():
+        names = ", ".join(f'"{strip(n)}"' for n, _ in sorted(ps.items(), key=lambda e: e[1]["protocol_id"]))
+        o.append(f"        (\"{st}_{'c2s' if d == 'serverbound' else 's2c'}\", &[{names}]),")
+o.append("    ];\n}")
 os.makedirs(os.path.join(root, "crates/gourd-data/src"), exist_ok=True)
 open(os.path.join(root, "crates/gourd-data/src/generated.rs"), "w").write("\n".join(o) + "\n")
