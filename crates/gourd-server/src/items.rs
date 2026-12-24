@@ -165,6 +165,18 @@ fn merge(s: &mut Server, dim: Dim, cells: &HashMap<(i32, i32, i32), Vec<EntityId
     }
 }
 
+/// Somebody who is no player picked this up, except for the rest.
+pub fn taken_by(s: &mut Server, dim: Dim, id: EntityId, by: EntityId, rest: ItemStack) {
+    let Some(e) = s.world_mut(dim).entities.get_mut(&id) else { return };
+    let Kind::Item(it) = &mut e.kind else { return };
+    let taken = it.item.count - rest.count;
+    e.removed = rest.is_empty();
+    it.item = rest;
+    e.body.meta.set(metadata::ITEM_ENTITY_DATA_ITEM, |p| p.item(&it.item));
+    let pos = e.body.pos;
+    s.broadcast_near(dim, pos, 64.0, Packet::new(s2c::TAKE_ITEM_ENTITY).varint(id).varint(by).varint(taken), None);
+}
+
 fn pick_up(s: &mut Server, dim: Dim, cells: &HashMap<(i32, i32, i32), Vec<EntityId>>) {
     let players: Vec<EntityId> =
         s.players.values().filter(|p| p.body.dim == dim && !p.dead && p.gamemode != crate::player::GameMode::Spectator).map(|p| p.body.id).collect();

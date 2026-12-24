@@ -18,6 +18,7 @@ pub mod table;
 mod tests;
 pub mod trade;
 mod vehicle;
+pub mod village;
 
 pub use crate::xp::spawn as drop_xp;
 pub use acts::{Act, died, on_hurt};
@@ -229,7 +230,7 @@ pub fn tick(s: &mut Server) {
     acts::run(s, acts);
     s.profile.mark("mob acts");
     vehicle::tick(s);
-    trade::tick(s);
+    village::tick(s);
     fangs::tick(s);
     s.profile.mark("vehicles");
     spawning::tick(s);

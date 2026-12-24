@@ -166,8 +166,9 @@ impl Brain<'_> {
         }
         if m.love > 0 {
             m.love -= 1;
-            if m.love % 10 == 0 {
-                self.act(Act::Event(18));
+            let (every, hearts) = if self.b.kind == e::VILLAGER { (40, 12) } else { (10, 18) };
+            if m.love % every == 0 {
+                self.act(Act::Event(hearts));
             }
         }
         self.m.anger = (self.m.anger - 1).max(0);
@@ -199,7 +200,7 @@ impl Brain<'_> {
                     self.teleport(self.b.pos, 32);
                 }
             }
-            e::VILLAGER if now_100 => self.find_job(),
+            e::VILLAGER if now_100 => self.act(Act::Village),
             _ if self.def.motion == Motion::Swim || self.b.kind == e::AXOLOTL => {
                 m.air = if self.medium.water > 0.0 { if self.b.kind == e::AXOLOTL { 6000 } else { 300 } } else { m.air - 1 };
                 if m.air <= -20 {
@@ -247,24 +248,6 @@ impl Brain<'_> {
         let (sky, block) = self.w.chunk_at(p).map_or((15, 0), |c| c.light(p.0, p.1, p.2));
         (sky as i32 - self.darkness).max(block as i32)
     }
-    /// Unemployed villagers take the profession of a work station nearby.
-    fn find_job(&mut self) {
-        let Some(v) = &mut self.m.villager else { return };
-        if self.m.age < 0 || v.profession != super::trade::NONE || v.xp > 0 {
-            return;
-        }
-        let (x, y, z) = self.b.block_pos();
-        let view = View::new(self.w);
-        let found = (y - 1..=y + 2)
-            .flat_map(|y| (x - 8..=x + 8).flat_map(move |x| (z - 8..=z + 8).map(move |z| (x, y, z))))
-            .find_map(|p| super::trade::profession_of(view.state(p)));
-        if let Some(p) = found {
-            v.profession = p;
-            self.m.changed = true;
-            self.act(Act::Event(14));
-        }
-    }
-
     // ---- targets
 
     pub fn target(&self) -> Option<&'_ Snap> {
@@ -408,6 +391,11 @@ impl Brain<'_> {
             Goal::Beam => target.is_some_and(|d| d < 15.0) && self.sees_target(),
             Goal::Cast | Goal::Charge => target.is_some(),
             Goal::Breed(_) => self.m.love > 0 && self.partner().is_some(),
+            Goal::Work(_) => self.wants_work(running),
+            Goal::Home(_) => self.home().is_some_and(|h| {
+                let far = distance(center(h), pos);
+                far > if self.s.night { 3.0 } else { 16.0 } || running && far > 6.0
+            }),
             Goal::Tempt(_) => self.m.ai.panic == 0 && self.tempter().is_some(),
             Goal::FollowParent(_) => self.m.age < 0 && self.parent().is_some_and(|d| d > if running { 3.0 } else { 5.0 }),
             Goal::FollowOwner(_, start, stop) => {
@@ -429,6 +417,20 @@ impl Brain<'_> {
             Goal::Swim(_) => wet,
             Goal::Flutter(_) | Goal::Drift | Goal::Hop | Goal::Swoop => true,
         }
+    }
+    fn home(&self) -> Option<BlockPos> {
+        let life = &self.m.villager.as_ref()?.life;
+        life.bed.or(life.job.filter(|_| life.settled))
+    }
+    /// Starts working as soon as it is there.
+    fn wants_work(&mut self, running: bool) -> bool {
+        let Some(v) = self.m.villager.as_ref().filter(|_| self.m.age >= 0) else { return false };
+        let Some(job) = v.life.job.filter(|_| self.b.age >= v.life.rest && (self.s.work_time || !v.life.settled)) else { return false };
+        if !super::village::at_work(self.b.pos, job) {
+            return running || !v.life.settled || random_range(0..50) == 0;
+        }
+        self.act(Act::Work);
+        false
     }
     fn is_watched(&self) -> bool {
         match self.b.kind {
@@ -529,10 +531,31 @@ impl Brain<'_> {
                 self.look_at(Focus::Entity(id));
                 self.walk_to(to, speed);
                 // one of the two gives birth
-                if t >= 60 && distance(to, pos) < 3.0 && self.b.id < id {
+                let wait = if self.b.kind == e::VILLAGER { 300 } else { 60 };
+                if t >= wait && distance(to, pos) < 3.0 && self.b.id < id {
                     self.act(Act::Breed(id));
                     self.m.ai.timer = 0;
                 }
+            }
+            Goal::Work(speed) => {
+                let Some(job) = self.m.villager.as_ref().and_then(|v| v.life.job) else { return };
+                let spot = super::village::beside(&View::new(self.w), pos, job);
+                self.look_at(Focus::Point([job.0 as f64 + 0.5, job.1 as f64 + 0.5, job.2 as f64 + 0.5]));
+                match spot {
+                    Some(p) if t < 1200 => self.walk_to(center(p), speed),
+                    _ => {
+                        let age = self.b.age;
+                        if let Some(v) = &mut self.m.villager {
+                            v.life.rest = age + 1200;
+                        }
+                        self.act(Act::GiveUp);
+                    }
+                }
+            }
+            Goal::Home(speed) => {
+                let Some(h) = self.home() else { return };
+                let spot = super::village::beside(&View::new(self.w), pos, h).unwrap_or(h);
+                self.walk_to(center(spot), speed);
             }
             Goal::Tempt(speed) => {
                 let Some((id, to)) = self.tempter().map(|p| (p.id, p.pos)) else { return };

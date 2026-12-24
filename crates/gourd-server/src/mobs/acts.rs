@@ -1,6 +1,6 @@
 //! What mobs do to others, carried out after all of them decided.
 use super::table::{Shot, Target, def};
-use super::{Look, drop_xp, fangs, looks, spawn_mob, spawn_with};
+use super::{Look, drop_xp, fangs, looks, spawn_mob, spawn_with, village};
 use crate::contain::Culprit;
 use crate::entity::{EntityId, Kind, Vec3, distance};
 use crate::physics;
@@ -31,6 +31,10 @@ pub enum Act {
     SummonVexes,
     /// Has a child with someone.
     Breed(EntityId),
+    /// A villager thinks about its life, works, or finds no way to its work.
+    Village,
+    Work,
+    GiveUp,
     /// Entity event shown by clients.
     Event(u8),
     /// Its own noise: sound id and volume.
@@ -95,7 +99,11 @@ fn act(s: &mut Server, id: EntityId, a: Act) {
                 spawn_with(s, dim, p, e::VEX, |_, m| m.target = target);
             }
         }
+        Act::Breed(with) if kind == e::VILLAGER => village::birth(s, id, with),
         Act::Breed(with) => breed(s, id, with),
+        Act::Village => village::think(s, id),
+        Act::Work => village::work(s, id),
+        Act::GiveUp => village::give_up(s, id),
         Act::Event(n) => event(s, id, n),
         Act::Sound(sound, volume) => cry(s, id, sound, volume),
         Act::EatGrass if s.rules.mob_griefing => {
@@ -336,6 +344,9 @@ pub fn convert(s: &mut Server, id: EntityId, into: u16) {
         m.age = if into == e::VILLAGER && small { -24000 } else { 0 };
         (m.name, m.persistent) = (name, persistent);
         m.villager = villager.or(m.villager.take());
+        if let Some(v) = m.villager.as_mut().filter(|_| into != e::VILLAGER) {
+            v.life.leave();
+        }
     });
     if into == e::DROWNED {
         s.sound(dim, pos, sound::ENTITY_ZOMBIE_CONVERTED_TO_DROWNED, 5, 1.0, 1.0, None);
@@ -345,6 +356,8 @@ pub fn convert(s: &mut Server, id: EntityId, into: u16) {
         s.level_event(dim, crate::entity::block_pos(pos), 1027, 0, None);
         let healer = s.players.values().find(|p| Some(p.profile.uuid) == healer).map(|p| p.body.id);
         if let Some(p) = healer {
+            let uuid = s.players[&p].profile.uuid;
+            village::remember(s, new, uuid, village::Deed::Cured);
             crate::progress::trigger(s, p, "cured_zombie_villager", Facts { entity: Some(new), ..Default::default() });
         }
     }
@@ -414,6 +427,9 @@ pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
     }
     if kind == e::VILLAGER {
         event(s, id, 13);
+        if let Some(uuid) = attacker {
+            village::remember(s, id, uuid, village::Deed::Hurt);
+        }
         for e in s.world_mut(dim).entities.values_mut() {
             if e.body.kind == e::IRON_GOLEM
                 && distance(e.body.pos, pos) < 24.0
@@ -424,7 +440,7 @@ pub fn on_hurt(s: &mut Server, id: EntityId, cause: Cause) {
         }
     }
 }
-fn anger(m: &mut super::Mob, foe: EntityId) {
+pub(super) fn anger(m: &mut super::Mob, foe: EntityId) {
     m.target = Some(foe);
     m.anger = random_range(400..800);
 }
@@ -494,6 +510,11 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
                 m.health = m.max;
             });
         }
+    }
+    if kind == e::VILLAGER
+        && let Some(uuid) = cause.attacker.and_then(|a| s.players.get(&a)).map(|p| p.profile.uuid)
+    {
+        village::witness(s, dim, pos, uuid, village::Deed::Killed);
     }
     // villagers killed by zombies may come back
     if kind == e::VILLAGER

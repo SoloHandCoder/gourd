@@ -35,6 +35,10 @@ pub enum Goal {
     /// Evoker fangs and vexes.
     Cast,
     Breed(f64),
+    /// Villagers walk to their work station.
+    Work(f64),
+    /// And don't stray too far from their village; at night they stay close to their bed.
+    Home(f64),
     Tempt(f64),
     FollowParent(f64),
     /// Pets: speed, distance to start and to stop.
@@ -388,7 +392,16 @@ fn define(t: &Entity) -> Def {
             d.motion = Motion::Swim;
         }
         "villager" => {
-            d.goals = vec![Panic(0.75), Avoid(ZOMBIES, 8.0, 0.75), Avoid(ILLAGERS, 12.0, 0.75), Breed(0.5), FollowParent(0.6), Wander(0.5, 100)];
+            d.goals = vec![
+                Panic(0.75),
+                Avoid(ZOMBIES, 8.0, 0.75),
+                Avoid(ILLAGERS, 12.0, 0.75),
+                Breed(0.5),
+                Work(0.5),
+                FollowParent(0.6),
+                Home(0.5),
+                Wander(0.5, 100),
+            ];
             d.xp = 0;
         }
         "wandering_trader" => {

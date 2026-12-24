@@ -920,16 +920,7 @@ mod tests {
                 vec![own(RAW_COPPER) + 9 * own(RAW_COPPER_BLOCK)]
             });
         }
-        let trade = |wants, also, gives| crate::mobs::trade::Offer {
-            wants,
-            also,
-            gives,
-            uses: 0,
-            max_uses: 40,
-            xp: 1,
-            factor: 0.0,
-            stored: Default::default(),
-        };
+        let trade = |wants, also, gives| crate::mobs::trade::Offer { wants, also, gives, uses: 0, max_uses: 40, xp: 1, ..Default::default() };
         let mut v = view(Kind::Merchant, 3);
         v.station.trades = vec![
             trade(stack(DIRT, 7), ItemStack::EMPTY, stack(EGG, 2)),
@@ -981,8 +972,7 @@ mod tests {
             uses: 0,
             max_uses,
             xp: 1,
-            factor: 0.0,
-            stored: Default::default(),
+            ..Default::default()
         };
         let mut v = view(Kind::Merchant, 3);
         v.station.trades = vec![trade(stack(DIRT, 10), stack(EGG, 1), 4), trade(stack(DIRT, 10), stack(DIAMOND_SWORD, 1), 9)];

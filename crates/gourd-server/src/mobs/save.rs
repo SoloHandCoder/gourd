@@ -397,6 +397,7 @@ fn save_mob(b: &Body, m: &Mob, n: &mut Nbt) {
         n.set("VillagerData", data);
         n.set("Xp", v.xp);
         n.set("LastRestock", v.restocked as i64);
+        v.life.save(b, n);
         if !v.offers.is_empty() {
             n.set("Offers", compound! { "Recipes" => v.offers.iter().map(Offer::to_nbt).collect::<Vec<_>>() });
         }
@@ -456,6 +457,7 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
             xp: int("Xp").unwrap_or(0),
             offers: vec![],
             restocked: n.i64("LastRestock").unwrap_or(0).max(0) as u64,
+            life: super::village::Life::load(b.dim, n),
         };
     }
     if let (Some(v), Some(o)) = (&mut m.villager, n.get("Offers").and_then(|o| o.get("Recipes"))) {

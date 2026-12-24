@@ -662,7 +662,7 @@ fn view(s: &mut Server, id: EntityId) -> Option<View> {
     v.maps = maps;
     if let Some((e, _)) = merchant(p) {
         // they change with time and by trading
-        v.station.trades = s.mob(e).and_then(|m| m.villager.as_ref()).map_or(vec![], |m| m.offers.clone());
+        v.station.trades = s.mob(e).and_then(|m| m.villager.as_ref()).map_or(vec![], |m| crate::mobs::trade::priced(&m.offers));
         v.refresh();
     }
     Some(v)
