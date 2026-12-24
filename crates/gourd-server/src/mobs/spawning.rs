@@ -387,6 +387,7 @@ fn run_spawners(s: &mut Server) {
             let Some(c) = w.chunk_at(p) else { continue };
             let (sky, block) = c.light(p.0, p.1, p.2);
             let dark = (sky as i32 - sky_darkness(s.day_time)).max(block as i32) <= 7;
+            let dark = dark || matches!(kind, e::BLAZE | e::MAGMA_CUBE | e::SILVERFISH); // they do not mind light
             if room(w, kind, at) && (dark || entity_type(kind).category != "monster") {
                 spawn_with(s, dim, at, kind, |_, _| {});
                 s.level_event(dim, pos, 2004, 0, None);
