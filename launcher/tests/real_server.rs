@@ -4,7 +4,9 @@ use common::{Releases, folder};
 use gourd_launcher::install::{Folder, Installed, install_server};
 use gourd_launcher::server::{Kind, Server, State};
 use gourd_launcher::settings::Settings;
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -70,6 +72,28 @@ fn install_start_stop() {
         assert!(began.elapsed() < Duration::from_secs(60));
         std::thread::sleep(Duration::from_millis(20));
     }
+
+    // a launcher that was killed takes the pipes with it: the server saves although nobody reads what it says
+    let mut c = std::process::Command::new(folder.server());
+    c.current_dir(&folder.path).env("GOURD_LAUNCHER", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+    assert!(lines.any(|l| l.contains("Done!")));
+    drop((lines, child.stderr.take()));
+    let mut console = child.stdin.take().unwrap();
+    // the last line isn't text
+    console.write_all(b"say hi\nsay \xff\n").unwrap();
+    drop(console);
+    let end = child.wait().unwrap();
+    assert!(end.success(), "{end}");
+
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let toml = format!("address = '127.0.0.1:0'\nrcon_password = 'x'\nrcon_address = '{}'\n", taken.local_addr().unwrap());
+    std::fs::write(folder.path.join("gourd.toml"), toml).unwrap();
+    let mut server = Server::new(folder.clone(), Arc::new(|| {}));
+    server.start();
+    wait(&mut server, |s| !s.is_active());
+    assert!(matches!(&server.state, State::Crashed(why) if why.contains("rcon_address")), "{:?}", server.state);
 
     std::fs::write(folder.path.join("gourd.toml"), "max_players = 5\npvp = 1\n").unwrap();
     let mut server = Server::new(folder.clone(), Arc::new(|| {}));

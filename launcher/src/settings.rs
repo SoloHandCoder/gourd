@@ -85,7 +85,16 @@ impl Settings {
         set("address", self.port != before.port, format!("{}:{}", self.host, self.port).into());
         set("view_distance", self.view_distance != before.view_distance, self.view_distance.into());
         let aside = folder.join("gourd.toml.new");
-        std::fs::write(&aside, doc.to_string()).and_then(|_| std::fs::rename(&aside, &path)).inspect_err(|_| {
+        // may be a link, and may be closed to others because of the password in it
+        let path = path.canonicalize().unwrap_or(path);
+        let write = || {
+            std::fs::write(&aside, doc.to_string())?;
+            if let Ok(old) = path.metadata() {
+                std::fs::set_permissions(&aside, old.permissions())?;
+            }
+            std::fs::rename(&aside, &path)
+        };
+        write().inspect_err(|_| {
             let _ = std::fs::remove_file(&aside);
         })?;
         Ok(())
@@ -129,5 +138,22 @@ mod tests {
             "# my server\naddress = \"[::]:25570\" # all\nfuture_key = [3]\npvp = false\nmax_players = 8 # friends\nseed = 'a \"b\"'\n\n[plugins.\"Voice Chat\"]\nlisten = [\"udp:24454\"] # allowed\n"
         );
         assert_eq!(Settings::load(dir.path()).unwrap(), after);
+    }
+
+    /// The file has the password of the remote console in it, and may be kept elsewhere.
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_links_and_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (link, file) = (dir.path().join(FILE), elsewhere.path().join("mine.toml"));
+        std::fs::write(&file, "max_players = 5\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let before = Settings::load(dir.path()).unwrap();
+        Settings { max_players: 8, ..before.clone() }.save(dir.path(), &before).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "max_players = 8\n");
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
 }

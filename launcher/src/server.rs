@@ -279,7 +279,9 @@ fn explain(error: &str, code: Option<i32>, port: u16) -> String {
     let error = error.trim().trim_start_matches("Error: ");
     // Linux, macOS and Windows number their errors differently
     let is = |codes: [u32; 3]| codes.iter().any(|c| error.contains(&format!("(os error {c})")));
-    if is([98, 48, 10048]) {
+    if error.contains("remote console") {
+        format!("The remote console can't be opened. Choose another rcon_address in {FILE}, or remove the rcon_password to turn it off.")
+    } else if is([98, 48, 10048]) {
         format!(
             "Port {port} is already in use. Another server is probably running on this computer: stop it, or choose another port in the settings."
         )
@@ -292,7 +294,7 @@ fn explain(error: &str, code: Option<i32>, port: u16) -> String {
     } else if error.contains("TOML parse error") {
         let line = error.split("at line ").nth(1).and_then(|t| t.split(',').next()).unwrap_or("?");
         let reason = error.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default();
-        let reason = reason.split(", expected one of").next().unwrap_or_default();
+        let reason = reason.trim().split(", expected one of").next().unwrap_or_default();
         format!("There is a mistake in {FILE}, line {line}: {reason}")
     } else if is([13, 13, 10013]) {
         format!("The system doesn't allow this. Either port {port} is reserved, or the files in this folder can't be changed.")
@@ -342,6 +344,10 @@ mod tests {
         assert!(explain("Error: Address already in use (os error 98)", Some(1), 25565).starts_with("Port 25565 is already in use"));
         let toml = "Error: TOML parse error at line 2, column 1\n  |\n2 | foo=1\n  | ^^^\nunknown field `foo`, expected one of `address`, `motd`\n\n";
         assert_eq!(explain(toml, Some(1), 1), "There is a mistake in gourd.toml, line 2: unknown field `foo`");
+        let context = "Error: gourd.toml has a mistake\n\nCaused by:\n    TOML parse error at line 3, column 1\n      |\n    3 | a=1\n      | ^\n    unknown field `a`\n    \n";
+        assert_eq!(explain(context, Some(1), 1), "There is a mistake in gourd.toml, line 3: unknown field `a`");
+        let console = "Error: can't open the remote console at 127.0.0.1:25565\n\nCaused by:\n    Address already in use (os error 98)";
+        assert!(explain(console, Some(1), 25565).contains("rcon_address"));
         assert!(explain("", Some(101), 1).contains("code 101"));
     }
 }
