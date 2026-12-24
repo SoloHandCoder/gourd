@@ -603,6 +603,12 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             let i = item::from_data(&i)?;
             ok((i.max_stack(), crate::stats::max_damage(&i)))
         }
+        Request::EntityState(e) => ok(find(s, e).map_or(0, |id| entity_state(s, id))),
+        Request::OwnerOf(e) => ok(find(s, e).and_then(|id| s.mob(id)?.owner).map(|o| o.as_u128())),
+        Request::TargetOf(e) => {
+            let target = find(s, e).and_then(|id| s.mob(id)?.target);
+            ok(target.and_then(|t| s.body(t)).map(body_ref))
+        }
         Request::Translate { protocols, entry, f } => {
             let shared = s.plugins.slot(plugin).ok_or("unloaded")?.shared.clone();
             connections::add_translator(s, &shared, protocols, Job { entry, f, input: vec![], translator: true }).and_then(ok)
@@ -827,6 +833,29 @@ fn player_info(p: &Player) -> PlayerInfo {
     }
 }
 
+/// The bits of [`gourd_plugin_types::state`].
+fn entity_state(s: &Server, id: EntityId) -> u32 {
+    use gourd_plugin_types::state::*;
+    let Some(b) = s.body(id) else { return 0 };
+    let shared = b.meta.get(metadata::ENTITY_DATA_SHARED_FLAGS_ID).and_then(|mut r| r.u8().ok()).unwrap_or(0);
+    let yes = |field| b.meta.get(field).and_then(|mut r| r.bool().ok()).unwrap_or(false);
+    let (mob, player) = (s.mob(id), s.players.get(&id));
+    let all = [
+        (BURNING, b.living.fire > 0),
+        (GLOWING, shared & 1 << 6 != 0),
+        (INVISIBLE, shared & 1 << 5 != 0),
+        (SILENT, yes(metadata::ENTITY_DATA_SILENT)),
+        (NO_GRAVITY, yes(metadata::ENTITY_DATA_NO_GRAVITY)),
+        (BABY, mob.is_some_and(|m| m.baby())),
+        (TAME, mob.is_some_and(|m| m.tame)),
+        (SITTING, mob.is_some_and(|m| m.sitting)),
+        (SLEEPING, player.is_some_and(|p| p.vitals.sleeping.is_some())),
+        (GLIDING, player.is_some_and(|p| p.vitals.gliding.is_some())),
+        (SWIMMING, player.is_some() && shared & 1 << 4 != 0),
+    ];
+    all.iter().filter(|b| b.1).map(|b| b.0).sum()
+}
+
 fn change_entity(s: &mut Server, id: EntityId, c: EntityChange) -> Result<(), String> {
     let is_player = s.players.contains_key(&id);
     let flags = metadata::ENTITY_DATA_SHARED_FLAGS_ID;
@@ -932,6 +961,39 @@ fn change_entity(s: &mut Server, id: EntityId, c: EntityChange) -> Result<(), St
                 if let Some(now) = survival::health(s, id).filter(|h| *h > most) {
                     set_health(s, id, now.min(most));
                 }
+            }
+        }
+        EntityChange::Baby(on) => {
+            let young = s.body(id).is_some_and(|b| b.ty().supers.contains(&"AgeableMob"));
+            let Some(e) = s.entity_mut(id) else { return Ok(()) };
+            use gourd_data::entity::*;
+            // the ones that never grow up
+            const SMALL: [u16; 7] = [ZOMBIE, HUSK, DROWNED, ZOMBIE_VILLAGER, ZOMBIFIED_PIGLIN, PIGLIN, ZOGLIN];
+            let small = SMALL.contains(&e.body.kind);
+            let kind = e.body.ty().name;
+            let m = e.mob_mut().filter(|_| young || small).ok_or_else(|| format!("a {kind} has no young ones"))?;
+            if small {
+                m.small = on;
+            } else {
+                m.age = if on { -24000 } else { 0 };
+            }
+            m.changed = true;
+        }
+        EntityChange::Owner(owner) => {
+            let Some(e) = s.entity_mut(id) else { return Ok(()) };
+            let can = ["TamableAnimal", "AbstractHorse"].iter().any(|c| e.body.ty().supers.contains(c));
+            let kind = e.body.ty().name;
+            let m = e.mob_mut().filter(|_| can).ok_or_else(|| format!("a {kind} can't be tamed"))?;
+            (m.tame, m.owner, m.changed) = (owner.is_some(), owner.map(uuid::Uuid::from_u128), true);
+            m.persistent |= m.tame;
+            m.sitting &= m.tame;
+            m.target = None;
+        }
+        EntityChange::Target(t) => {
+            let t = t.and_then(|t| find(s, t)).filter(|t| *t != id);
+            if let Some(m) = s.mob_mut(id) {
+                m.target = t;
+                m.anger = if t.is_some() { 600 } else { 0 };
             }
         }
         EntityChange::Text(_) => return Err("only holograms have text".into()),

@@ -326,6 +326,7 @@ fn drops() {
 fn death_drops() {
     let Some(mut r) = Rig::new("death", "survival", &["Alice"]) else { return };
     r.ask("p facts", "facts ok");
+    r.ask("p states", "states ok");
     let ground = |r: &Rig| {
         let on_ground = r.s.world(W).entities.values().filter(|e| !e.removed);
         let mut items: Vec<_> = on_ground.filter_map(|e| if let Kind::Item(i) = &e.kind { Some((i.item.id, i.item.count)) } else { None }).collect();

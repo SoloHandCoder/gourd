@@ -395,6 +395,19 @@ if let Some(entity) = player.target_entity(20.0) {
 }
 ```
 
+Questions with yes or no: `is_on_fire`, `is_glowing`, `is_invisible`, `is_silent`, `has_gravity`, `is_baby`, `is_tamed`,
+`is_sitting`, and for players `is_sleeping`, `is_gliding`, `is_swimming`. Mobs can be changed too:
+
+```rust
+if let Some(wolf) = player.world().spawn("wolf", player.position()) {
+    wolf.tame(player); // wolf.owner() is player.uuid() now
+    wolf.set_baby(true);
+}
+for mob in player.nearby(10.0) {
+    mob.set_target(None::<Entity>); // whom it attacks: nobody
+}
+```
+
 `player.spectating()` is the entity a spectator looks through (after a click on it, or `/spectate`), if any.
 
 **Do something with everyone, or with everyone near**

@@ -111,6 +111,43 @@ fn main(server: &mut Setup) {
         ctx.reply("facts ok");
         Ok(())
     });
+    server.command("p states", |ctx| {
+        let (me, w) = (ctx.player()?, overworld());
+        let at = (4.5, -60.0, 4.5);
+        let [wolf, zombie, stand] = ["wolf", "zombie", "armor_stand"].map(|k| w.spawn(k, at).unwrap());
+        same!((wolf.is_baby(), wolf.is_tamed(), wolf.owner(), wolf.target()), (false, false, None, None));
+        wolf.tame(me);
+        wolf.set_baby(true);
+        zombie.set_baby(true);
+        same!((wolf.is_baby(), wolf.is_tamed(), wolf.owner(), zombie.is_baby()), (true, true, Some(me.uuid()), true));
+        wolf.untame();
+        wolf.set_baby(false);
+        same!((wolf.is_baby(), wolf.is_tamed(), wolf.owner()), (false, false, None));
+        zombie.set_target(Some(me));
+        same!(zombie.target(), Some(me.into()));
+        zombie.set_target(None::<Entity>);
+        same!(zombie.target(), None);
+        let states = |e: Entity| (e.is_on_fire(), e.is_glowing(), e.is_invisible(), e.is_silent(), e.has_gravity());
+        same!(states(zombie), (false, false, false, false, true));
+        zombie.set_on_fire(seconds(5));
+        zombie.set_glowing(true);
+        zombie.set_invisible(true);
+        zombie.set_silent(true);
+        zombie.set_gravity(false);
+        same!(states(zombie), (true, true, true, true, false));
+        same!((me.is_sleeping(), me.is_gliding(), me.is_swimming(), wolf.is_sitting()), (false, false, false, false));
+        // these only get a warning in the log
+        stand.set_baby(true);
+        stand.tame(me);
+        zombie.tame(me);
+        same!((stand.is_baby(), zombie.is_tamed()), (false, false));
+        for e in [wolf, zombie, stand] {
+            e.remove();
+        }
+        same!((wolf.is_baby(), wolf.owner(), wolf.target()), (false, None, None));
+        ctx.reply("states ok");
+        Ok(())
+    });
     let drops = shared(String::new());
     server.command("p drops <what>", move |ctx| {
         drops.set(ctx.text("what"));

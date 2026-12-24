@@ -373,6 +373,26 @@ pub enum EntityChange {
     Fire(i32),
     /// Without changes by items and effects.
     MaxHealth(f32),
+    /// Only for kinds that have young ones.
+    Baby(bool),
+    /// Tames an animal for the player with this id, or sets it free.
+    Owner(Option<u128>),
+    /// Whom a mob attacks.
+    Target(Option<EntityRef>),
+}
+/// What [`Request::EntityState`] tells, as bits.
+pub mod state {
+    pub const BURNING: u32 = 1;
+    pub const GLOWING: u32 = 1 << 1;
+    pub const INVISIBLE: u32 = 1 << 2;
+    pub const SILENT: u32 = 1 << 3;
+    pub const NO_GRAVITY: u32 = 1 << 4;
+    pub const BABY: u32 = 1 << 5;
+    pub const TAME: u32 = 1 << 6;
+    pub const SITTING: u32 = 1 << 7;
+    pub const SLEEPING: u32 = 1 << 8;
+    pub const GLIDING: u32 = 1 << 9;
+    pub const SWIMMING: u32 = 1 << 10;
 }
 
 /// Changes only players have.
@@ -766,6 +786,12 @@ pub enum Request {
     LootOf(Dim, BlockPos, ItemData),
     /// `(i32, i32)`: how many fit in a slot, and how much use it lasts; 0 if it never wears out.
     ItemLimits(ItemData),
+    /// `u32`: bits of [`state`]; 0 if it is gone.
+    EntityState(EntityRef),
+    /// `Option<u128>`: the id of the player an animal belongs to.
+    OwnerOf(EntityRef),
+    /// `Option<EntityRef>`: whom a mob attacks.
+    TargetOf(EntityRef),
 }
 
 /// Something in the world that holds items.
