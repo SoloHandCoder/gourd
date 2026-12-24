@@ -315,3 +315,17 @@ fn functions() {
         "#,
     );
 }
+
+#[test]
+fn biomes_of_real_land() {
+    let mut s = Server::start(gourd_server::Config { world_type: "normal".into(), ..test_config() }).unwrap();
+    let out = s.run_captured("execute positioned 0 64 0 run locate biome minecraft:taiga");
+    assert!(out.starts_with("The nearest minecraft:taiga is at ["), "{out}");
+    let (x, z) = {
+        let mut n = out.split('[').nth(1).unwrap().split(']').next().unwrap().split(", ").map(|n| n.parse::<i32>().unwrap_or(0));
+        (n.next().unwrap(), n.nth(1).unwrap())
+    };
+    s.load_chunk_now(Dim::Overworld, (x >> 4, z >> 4));
+    let y: i32 = out.split(", ").nth(1).unwrap().parse().unwrap();
+    assert_eq!(s.run_captured(&format!("execute if biome {x} {y} {z} taiga")).trim(), "Test passed");
+}
