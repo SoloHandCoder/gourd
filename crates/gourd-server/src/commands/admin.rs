@@ -28,10 +28,10 @@ pub(super) fn register(c: &mut Commands) {
     });
     c.add("save-all", 4, "Saves the world and all players; flush waits until everything is on the disk").on("[flush]", |c| {
         c.tell(tr!("commands.save.saving"), 1)?;
-        if c.has("flush") {
-            c.s.save_all()
-        } else {
-            c.s.save_soon()
+        if !c.has("flush") {
+            c.s.save_soon();
+        } else if !c.s.save_all() {
+            return Err(tr!("commands.save.failed"));
         }
         c.done(tr!("commands.save.success"), 1)
     });

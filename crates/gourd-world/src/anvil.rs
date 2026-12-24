@@ -251,11 +251,11 @@ impl Shared {
         let region = self.region(path, false)?;
         // nothing may change while it is copied
         let mut region = region.as_ref().map(|r| lock(r));
-        let mut raw = |copy: &Path| -> Result<bool> {
-            let there = Region::open(copy, false)?.and_then(|mut c| c.read(pos).ok());
-            Ok(there.is_some() && there == region.as_mut().and_then(|r| r.read(pos).ok()))
-        };
-        keep_copy(path, &mut raw)
+        let here = region.as_mut().map(|r| r.raw(pos)).transpose()?;
+        if let Some(large) = region.as_ref().map(|r| r.external(pos)).filter(|p| p.exists()) {
+            keep_copy(&large, |copy| Ok(fs::read(copy)? == fs::read(&large)?))?;
+        }
+        keep_copy(path, |copy| Ok(Region::open(copy, false)?.map(|mut c| c.raw(pos)).transpose()? == here))
     }
     /// Deals with a chunk that could not be read.
     fn guard(&self, path: &Path, pos: ChunkPos, e: &anyhow::Error) {
@@ -474,7 +474,9 @@ fn set_aside(path: &Path) -> Result<()> {
 /// whether an earlier copy does.
 fn keep_copy(path: &Path, mut enough: impl FnMut(&Path) -> Result<bool>) -> Result<()> {
     for n in 1.. {
-        let copy = path.with_extension(if n == 1 { "mca.damaged".into() } else { format!("mca.damaged{n}") });
+        let mut copy = path.to_owned().into_os_string();
+        copy.push(if n == 1 { ".damaged".into() } else { format!(".damaged{n}") });
+        let copy = PathBuf::from(copy);
         if copy.exists() {
             if enough(&copy).unwrap_or(false) {
                 break;
@@ -1054,6 +1056,41 @@ mod tests {
         let a = Anvil::open(&t.0).unwrap();
         assert!(a.load(c.dim, c.pos).unwrap().is_none());
         assert_eq!(copies()[1..], [Some(b), None]);
+    }
+
+    #[test]
+    fn one_copy_is_enough() {
+        let t = Temp::new("copies");
+        let a = Anvil::open(&t.0).unwrap();
+        for x in 0..9 {
+            a.save(Dim::Overworld, &sample(Dim::Overworld, (x, 0))).unwrap();
+        }
+        a.flush().unwrap();
+        drop(a);
+        let path = t.0.join("dimensions/minecraft/overworld/region/r.0.0.mca");
+        let mut b = fs::read(&path).unwrap();
+        // lengths that can't be, and two that say the chunk is in a file of its own
+        b[8192..].fill(0x77);
+        let sector = |b: &[u8], i: usize| (u32::from_be_bytes(b[i * 4..i * 4 + 4].try_into().unwrap()) >> 8) as usize * 4096;
+        for i in [3, 4] {
+            let at = sector(&b, i);
+            b[at + 4] = 130;
+        }
+        fs::write(&path, &b).unwrap();
+        let large = path.with_file_name("c.3.0.mcc");
+        fs::write(&large, "noise").unwrap();
+        let a = Anvil::open(&t.0).unwrap();
+        for x in 0..9 {
+            assert!(a.load(Dim::Overworld, (x, 0)).is_err());
+            a.save(Dim::Overworld, &sample(Dim::Overworld, (x, 0))).unwrap();
+            a.flush().unwrap();
+        }
+        drop(a);
+        assert_eq!(fs::read(path.with_extension("mca.damaged")).unwrap(), b);
+        assert!(!path.with_extension("mca.damaged2").exists());
+        assert_eq!(fs::read(path.with_file_name("c.3.0.mcc.damaged")).unwrap(), b"noise");
+        let a = Anvil::open(&t.0).unwrap();
+        (0..9).for_each(|x| assert!(a.load(Dim::Overworld, (x, 0)).unwrap().is_some()));
     }
 
     /// The content of a chunk nobody could read or copy is not replaced by a new one.

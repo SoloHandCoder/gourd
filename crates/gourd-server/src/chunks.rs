@@ -414,8 +414,8 @@ impl Server {
             self.save_queue.extend(changed);
         }
     }
-    /// Writes everything to disk and waits for it. Entities stay in the world.
-    pub fn save_all(&mut self) {
+    /// Writes everything to disk and waits for it, `false` if some of it failed. Entities stay in the world.
+    pub fn save_all(&mut self) -> bool {
         crate::light::tick(self, Duration::MAX);
         for dim in Dim::ALL {
             self.mark_entity_chunks(dim);
@@ -423,9 +423,11 @@ impl Server {
         }
         self.save_players();
         self.save_level();
-        if let Err(e) = self.storage.flush() {
+        let flushed = self.storage.flush();
+        if let Err(e) = &flushed {
             tracing::error!("the world is not saved completely: {e:#}");
         }
+        flushed.is_ok()
     }
     /// The last save: also takes all entities out of the world.
     pub(crate) fn save_and_close(&mut self) {

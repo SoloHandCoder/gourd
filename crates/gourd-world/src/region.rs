@@ -36,7 +36,6 @@ pub struct Region {
 }
 
 /// A chunk as found on disk, still compressed.
-#[derive(PartialEq)]
 pub struct Packed {
     method: u8,
     data: Vec<u8>,
@@ -166,16 +165,20 @@ impl Region {
         let sectors = file.metadata()?.len().div_ceil(SECTOR as u64) as usize;
         let mut used = vec![0u8; sectors.max(2)];
         used[..2].fill(1);
-        for (i, h) in header[..1024].iter_mut().enumerate().filter(|(_, h)| **h != 0) {
+        let mut outside = 0;
+        for h in header[..1024].iter_mut().filter(|h| **h != 0) {
             let (start, n) = ((*h >> 8) as usize, (*h & 255) as usize);
             if start < 2 || n == 0 || start >= sectors {
-                tracing::warn!("{}: chunk {i} points outside the file", path.display());
                 *h = 0;
-                damaged = true;
+                outside += 1;
                 continue;
             }
             used.resize(used.len().max(start + n), 0);
             used[start..start + n].iter_mut().for_each(|u| *u = u.saturating_add(1));
+        }
+        if outside > 0 {
+            tracing::warn!("{}: {outside} chunks are missing, their place is outside the file", path.display());
+            damaged = true;
         }
         Ok(Some(Region { file, path: path.to_owned(), header, used, freed: vec![], obsolete: HashSet::default(), dirty: false, damaged }))
     }
@@ -185,18 +188,23 @@ impl Region {
         (0..1024).filter(|i| self.header[*i as usize] != 0).map(|i| (i & 31, i >> 5))
     }
 
-    fn external(&self, (x, z): ChunkPos) -> PathBuf {
+    pub fn external(&self, (x, z): ChunkPos) -> PathBuf {
         self.path.with_file_name(format!("c.{x}.{z}.mcc"))
     }
 
-    pub fn read(&mut self, pos: ChunkPos) -> Result<Option<Packed>> {
+    /// What the file has at the place of a chunk, whether it makes sense or not.
+    pub fn raw(&mut self, pos: ChunkPos) -> Result<Vec<u8>> {
         let h = self.header[slot(pos)];
-        if h == 0 {
+        let mut b = vec![];
+        self.file.seek(SeekFrom::Start((h >> 8) as u64 * SECTOR as u64))?;
+        (&mut self.file).take((h & 255) as u64 * SECTOR as u64).read_to_end(&mut b)?;
+        Ok(b)
+    }
+    pub fn read(&mut self, pos: ChunkPos) -> Result<Option<Packed>> {
+        if self.header[slot(pos)] == 0 {
             return Ok(None);
         }
-        self.file.seek(SeekFrom::Start((h >> 8) as u64 * SECTOR as u64))?;
-        let mut b = vec![];
-        (&mut self.file).take((h & 255) as u64 * SECTOR as u64).read_to_end(&mut b)?;
+        let mut b = self.raw(pos)?;
         ensure!(b.len() > 5, "truncated");
         let len = u32::from_be_bytes(b[..4].try_into().unwrap()) as usize;
         let method = b[4];
