@@ -6,6 +6,7 @@ use crate::projectile::{Pickup, Projectile, living_near};
 use crate::server::Server;
 use crate::stats::{Hit, attribute, component, enchant, enchant_bonus};
 use crate::survival::{Cause, exhaust, hurt, ignite, knockback, submerged};
+use crate::world::World;
 use gourd_data::fast::HashSet;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{Aabb, attribute as attr, block_of, damage_type, effect, enchantment, entity, info, item, metadata, particle, sound, state};
@@ -351,13 +352,18 @@ fn blasted(s: &Server, dim: Dim, pos: Vec3, power: f32, soft: bool) -> Vec<Block
         let dir = [x, y, z].map(|c| c as f64 / 15.0 * 2.0 - 1.0);
         let len = distance(dir, [0.0; 3]);
         let mut left = power * (0.7 + rand::random::<f32>() * 0.6);
-        let mut at = pos;
+        let (mut at, mut last) = (pos, None);
         while left > 0.0 {
             let p = block_pos(at);
             if !w.in_height(p.1) {
                 break;
             }
-            let state = w.get(p);
+            // several steps are in the same block
+            let state = match last {
+                Some((q, state)) if q == p => state,
+                _ => w.get(p),
+            };
+            last = Some((p, state));
             if state != 0 {
                 let fluid = if info(state).fluid_kind() != 0 { 100.0 } else { 0.0 };
                 let resistance = block_of(state).resistance.max(fluid);
@@ -374,14 +380,14 @@ fn blasted(s: &Server, dim: Dim, pos: Vec3, power: f32, soft: bool) -> Vec<Block
     out.into_iter().collect()
 }
 /// Share of a body with a clear line to a point.
-fn exposure(s: &Server, dim: Dim, from: Vec3, a: &Aabb) -> f64 {
+fn exposure(w: &World, from: Vec3, a: &Aabb) -> f64 {
     let step: Vec3 = std::array::from_fn(|i| 1.0 / ((a.max[i] - a.min[i]) * 2.0 + 1.0));
     let (mut seen, mut all) = (0, 0);
     let count = step.map(|s| (1.0 / s) as i32);
     for (x, y, z) in (0..=count[0]).flat_map(|x| (0..=count[1]).flat_map(move |y| (0..=count[2]).map(move |z| (x, y, z)))) {
         let at: Vec3 = std::array::from_fn(|i| a.min[i] + (a.max[i] - a.min[i]) * ([x, y, z][i] as f64 * step[i]).min(1.0));
         all += 1;
-        seen += raycast_solid(s.world(dim), at, std::array::from_fn(|i| from[i] - at[i])).is_none() as i32;
+        seen += raycast_solid(w, at, std::array::from_fn(|i| from[i] - at[i])).is_none() as i32;
     }
     seen as f64 / all as f64
 }
@@ -390,22 +396,24 @@ fn push_entities(s: &mut Server, dim: Dim, pos: Vec3, power: f64, source: Option
     let players = s.players.values().filter(|p| !p.dead && p.gamemode != crate::player::GameMode::Spectator).map(|p| &p.body);
     let others = s.world(dim).entities.values().filter(|e| !e.removed && e.body.kind != entity::ENDER_DRAGON).map(|e| &e.body);
     let near = players.chain(others).filter(|b| b.dim == dim && Some(b.id) != source && distance(b.pos, pos) <= reach);
-    let list: Vec<(EntityId, f64, Vec3)> = near
-        .map(|b| {
+    let (mut near, w): (Vec<&Body>, _) = (near.collect(), s.world(dim));
+    let list: Vec<(EntityId, f64, Vec3)> = crate::near::pieces(&mut near, 32, |near| {
+        let hit = |b: &&Body| {
             let eye = if b.kind == entity::TNT { b.pos } else { b.eye() };
-            let impact = (1.0 - distance(b.pos, pos) / reach) * exposure(s, dim, pos, &body_box(b));
+            let impact = (1.0 - distance(b.pos, pos) / reach) * exposure(w, pos, &body_box(b));
             let resist = attribute(b, attr::EXPLOSION_KNOCKBACK_RESISTANCE).clamp(0.0, 1.0);
             let to: Vec3 = std::array::from_fn(|i| eye[i] - pos[i]);
             let len = distance(to, [0.0; 3]).max(1e-6);
             (b.id, impact, to.map(|c| c / len * impact * (1.0 - resist) * strength))
-        })
-        .collect();
+        };
+        near.iter().map(hit).collect()
+    });
     let damage_at = |impact: f64| (impact * impact + impact) / 2.0 * 7.0 * reach + 1.0;
     if let Some(cause) = cause {
         // a dragon is hit at each of its parts
         let mid = |a: &Aabb| [(a.min[0] + a.max[0]) / 2.0, a.min[1], (a.min[2] + a.max[2]) / 2.0];
         let parts = crate::bosses::parts(s, dim).filter(|p| distance(mid(&p.2), pos) <= reach);
-        let hits: Vec<_> = parts.map(|(id, part, a)| (id, part, (1.0 - distance(mid(&a), pos) / reach) * exposure(s, dim, pos, &a))).collect();
+        let hits: Vec<_> = parts.map(|(id, part, a)| (id, part, (1.0 - distance(mid(&a), pos) / reach) * exposure(s.world(dim), pos, &a))).collect();
         for (id, part, impact) in hits {
             crate::bosses::aim(s, id, part);
             hurt(s, id, damage_at(impact) as f32, cause);

@@ -22,6 +22,8 @@ use std::thread::JoinHandle;
 const MAX_OPEN: usize = 128;
 /// Chunks written between two commits, if there is no pause earlier.
 const COMMIT_EVERY: usize = 256;
+/// Chunks that may wait to be written before more threads help; each takes some 60 KB until then.
+const BACKLOG: usize = 1000;
 /// Marks light computed by our engine. Vanilla drops the key when it saves, so chunks it touched get new light.
 /// Change the number when the light rules change.
 const LIGHT_KEY: (&str, i32) = ("gourd_light", 1);
@@ -279,8 +281,8 @@ impl Shared {
                 }
                 continue;
             }
-            // one after the other while people play, on all cores when somebody waits
-            let threads = if q.flushing { std::thread::available_parallelism().map_or(1, |n| n.get()) } else { 1 };
+            // one after the other while people play, on all cores when somebody waits or it is more than one can manage
+            let threads = if q.flushing || q.order.len() > BACKLOG { std::thread::available_parallelism().map_or(1, |n| n.get()) } else { 1 };
             let many = q.order.len().min(if threads > 1 { threads * 16 } else { 1 });
             let keys: Vec<Key> = q.order.drain(..many).collect();
             let take = |key: Key| {
