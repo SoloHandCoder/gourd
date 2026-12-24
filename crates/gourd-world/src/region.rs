@@ -31,9 +31,12 @@ pub struct Region {
     /// Chunks whose separate file, if any, is not needed after the next commit.
     obsolete: HashSet<ChunkPos>,
     dirty: bool,
+    /// The header names places outside the file: some chunks are lost.
+    pub damaged: bool,
 }
 
 /// A chunk as found on disk, still compressed.
+#[derive(PartialEq)]
 pub struct Packed {
     method: u8,
     data: Vec<u8>,
@@ -46,11 +49,96 @@ impl Packed {
             1 => GzDecoder::new(d).take(MAX_CHUNK).read_to_end(&mut out)?,
             ZLIB => ZlibDecoder::new(d).take(MAX_CHUNK).read_to_end(&mut out)?,
             3 => return Ok(self.data.clone()),
-            4 => bail!("LZ4 compression is not supported"),
+            4 => return unpack_lz4(d),
             m => bail!("unknown compression {m}"),
         };
         Ok(out)
     }
+    /// The data version, unpacking no more than needed. `None` if there is none.
+    pub fn version(&self) -> Option<i64> {
+        const KEY: &[u8] = b"\x03\0\x0bDataVersion";
+        let d = &self.data[..];
+        let mut r: Box<dyn Read> = match self.method {
+            1 => Box::new(GzDecoder::new(d)),
+            ZLIB => Box::new(ZlibDecoder::new(d)),
+            _ => Box::new(std::io::Cursor::new(self.unpack().ok()?)),
+        };
+        let mut out = vec![];
+        loop {
+            let old = out.len().saturating_sub(KEY.len() + 4);
+            let n = (&mut r).take(8192).read_to_end(&mut out).ok()?;
+            if let Some(at) = out[old..].windows(KEY.len() + 4).position(|w| w.starts_with(KEY)) {
+                let at = old + at + KEY.len();
+                return Some(i32::from_be_bytes(out[at..at + 4].try_into().ok()?) as i64);
+            }
+            if n == 0 || out.len() as u64 > MAX_CHUNK {
+                return None;
+            }
+        }
+    }
+}
+
+/// The stream vanilla writes with `region-file-compression=lz4`: blocks with a header of their own, the last one empty.
+fn unpack_lz4(mut d: &[u8]) -> Result<Vec<u8>> {
+    const HEADER: usize = 21;
+    let mut out = vec![];
+    loop {
+        ensure!(d.len() >= HEADER && d.starts_with(b"LZ4Block"), "bad LZ4 block");
+        let (head, rest) = d.split_at(HEADER);
+        let number = |at: usize| u32::from_le_bytes(head[at..at + 4].try_into().unwrap()) as usize;
+        let (stored, size) = (number(9), number(13));
+        if size == 0 {
+            return Ok(out);
+        }
+        ensure!(stored <= rest.len() && (out.len() + size) as u64 <= MAX_CHUNK, "bad LZ4 length");
+        let (block, rest) = rest.split_at(stored);
+        let end = out.len() + size;
+        match head[8] & 0xF0 {
+            0x10 => out.extend(block),
+            0x20 => lz4_block(block, &mut out, end)?,
+            m => bail!("unknown LZ4 method {m}"),
+        }
+        ensure!(out.len() == end, "bad LZ4 length");
+        d = rest;
+    }
+}
+/// Pairs of new bytes and a copy of earlier ones, until the output reaches `end`.
+fn lz4_block(mut d: &[u8], out: &mut Vec<u8>, end: usize) -> Result<()> {
+    let start = out.len();
+    fn byte(d: &mut &[u8]) -> Result<usize> {
+        let (b, rest) = d.split_first().context("LZ4 data ends early")?;
+        *d = rest;
+        Ok(*b as usize)
+    }
+    let length = |d: &mut &[u8], short: usize| -> Result<usize> {
+        let mut n = short;
+        while short == 15 {
+            let more = byte(d)?;
+            n += more;
+            if more < 255 {
+                break;
+            }
+        }
+        Ok(n)
+    };
+    while !d.is_empty() {
+        let token = byte(&mut d)?;
+        let new = length(&mut d, token >> 4)?;
+        ensure!(new <= d.len() && out.len() + new <= end, "bad LZ4 data");
+        out.extend(&d[..new]);
+        d = &d[new..];
+        if d.is_empty() {
+            break;
+        }
+        let back = byte(&mut d)? | byte(&mut d)? << 8;
+        let n = length(&mut d, token & 15)? + 4;
+        ensure!(back > 0 && back <= out.len() - start && out.len() + n <= end, "bad LZ4 data");
+        // the copy may reach into itself
+        for i in out.len() - back..out.len() - back + n {
+            out.push(out[i]);
+        }
+    }
+    Ok(())
 }
 
 fn slot((x, z): ChunkPos) -> usize {
@@ -73,6 +161,8 @@ impl Region {
         raw.resize(2 * SECTOR, 0);
         let mut header = Box::new([0; 2048]);
         header.iter_mut().zip(raw.chunks(4)).for_each(|(h, b)| *h = u32::from_be_bytes(b.try_into().unwrap()));
+        // an empty file is one that was just created
+        let mut damaged = (1..2 * SECTOR as u64).contains(&file.metadata()?.len());
         let sectors = file.metadata()?.len().div_ceil(SECTOR as u64) as usize;
         let mut used = vec![0u8; sectors.max(2)];
         used[..2].fill(1);
@@ -81,12 +171,18 @@ impl Region {
             if start < 2 || n == 0 || start >= sectors {
                 tracing::warn!("{}: chunk {i} points outside the file", path.display());
                 *h = 0;
+                damaged = true;
                 continue;
             }
             used.resize(used.len().max(start + n), 0);
             used[start..start + n].iter_mut().for_each(|u| *u = u.saturating_add(1));
         }
-        Ok(Some(Region { file, path: path.to_owned(), header, used, freed: vec![], obsolete: HashSet::default(), dirty: false }))
+        Ok(Some(Region { file, path: path.to_owned(), header, used, freed: vec![], obsolete: HashSet::default(), dirty: false, damaged }))
+    }
+
+    /// Positions in the file of the chunks that are there.
+    pub fn chunks(&self) -> impl Iterator<Item = ChunkPos> + '_ {
+        (0..1024).filter(|i| self.header[*i as usize] != 0).map(|i| (i & 31, i >> 5))
     }
 
     fn external(&self, (x, z): ChunkPos) -> PathBuf {
@@ -204,10 +300,11 @@ pub fn replace_file(path: &Path, data: &[u8], backup: Option<&Path>) -> Result<(
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    let mut f = File::create(&tmp)?;
-    f.write_all(data)?;
-    f.sync_all()?;
-    drop(f);
+    let written = File::create(&tmp).and_then(|mut f| f.write_all(data).and_then(|_| f.sync_all()));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp); // a full disk needs the space
+        return Err(e.into());
+    }
     if let Some(b) = backup
         && path.exists()
     {
@@ -321,5 +418,20 @@ mod tests {
         assert_eq!(get(&mut r, (0, 0)).unwrap(), b"fine");
         assert_eq!(get(&mut r, (3, 0)).unwrap(), b"new");
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn lz4() {
+        let block = |method: u8, data: &[u8], size: u32| {
+            [b"LZ4Block", &[method][..], &(data.len() as u32).to_le_bytes(), &size.to_le_bytes(), &[0; 4], data].concat()
+        };
+        // three letters, nine more from three back, then two that end it
+        let mut data = block(0x25, &[0x35, b'a', b'b', b'c', 3, 0, 0x20, b'x', b'y'], 14);
+        data.extend(block(0x15, b"raw", 3));
+        data.extend(block(0x15, b"", 0));
+        assert_eq!(Packed { method: 4, data: data.clone() }.unpack().unwrap(), b"abcabcabcabcxyraw");
+        for i in 0..data.len() {
+            assert!(Packed { method: 4, data: data[..i].to_vec() }.unpack().is_err());
+        }
     }
 }

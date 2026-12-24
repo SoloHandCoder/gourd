@@ -213,6 +213,34 @@ static SHAPES: &[(&str, Shape)] = &[
     ("debug_stick_state", Nbt),
     ("recipes", Nbt),
     ("painting/variant", Holder("painting_variant")),
+    ("use_remainder", Item),
+    ("villager/variant", Reg("villager_type")),
+    ("wolf/variant", Reg("wolf_variant")),
+    ("wolf/sound_variant", Reg("wolf_sound_variant")),
+    ("wolf/collar", COLORS),
+    ("cat/variant", Reg("cat_variant")),
+    ("cat/sound_variant", Reg("cat_sound_variant")),
+    ("cat/collar", COLORS),
+    ("cow/variant", Reg("cow_variant")),
+    ("cow/sound_variant", Reg("cow_sound_variant")),
+    ("pig/variant", Reg("pig_variant")),
+    ("pig/sound_variant", Reg("pig_sound_variant")),
+    ("chicken/variant", Reg("chicken_variant")),
+    ("chicken/sound_variant", Reg("chicken_sound_variant")),
+    ("frog/variant", Reg("frog_variant")),
+    ("zombie_nautilus/variant", Reg("zombie_nautilus_variant")),
+    ("fox/variant", Enum(&["red", "snow"])),
+    ("salmon/size", Enum(&["small", "medium", "large"])),
+    ("parrot/variant", Enum(&["red_blue", "blue", "green", "yellow_blue", "gray"])),
+    ("mooshroom/variant", Enum(&["red", "brown"])),
+    ("rabbit/variant", Enum(&["brown", "white", "black", "white_splotched", "gold", "salt"])),
+    ("horse/variant", Enum(&["white", "creamy", "chestnut", "brown", "black", "gray", "dark_brown"])),
+    ("llama/variant", Enum(&["creamy", "white", "brown", "gray"])),
+    ("axolotl/variant", Enum(&["lucy", "wild", "gold", "cyan", "blue"])),
+    ("tropical_fish/base_color", COLORS),
+    ("tropical_fish/pattern_color", COLORS),
+    ("sheep/color", COLORS),
+    ("shulker/color", COLORS),
     ("cushion/color", COLORS),
     ("waxed", Unit),
     ("block_state", Map(&Str, &Str)),
@@ -349,6 +377,7 @@ fn decode_template(r: &mut Reader, depth: usize) -> Result<Nbt> {
         components.push((format!("!{}", full_name("data_component_type", r.varint()? as usize)?), Nbt::Compound(vec![])));
     }
     let mut n = crate::compound! { "id" => id, "count" => amount };
+    reveal(&mut n, &mut components);
     if !components.is_empty() {
         n.set("components", Nbt::Compound(components));
     }
@@ -479,6 +508,50 @@ impl Packet {
 /// Key for components that have no known disk form: name -> wire bytes. Vanilla ignores it.
 const RAW_KEY: &str = "gourd:components";
 
+/// Key inside of `custom_data` for what a stored item has and we can't express: components by name, and its `id` if the
+/// item itself is unknown. There it survives every way an item can take, also inside of other items, and through the
+/// hands of clients. Storing the item puts everything back.
+const KEPT_KEY: &str = "gourd:kept";
+/// What an unknown item looks like meanwhile: it has no use and can't be placed.
+const STAND_IN: u16 = gourd_data::item::DEBUG_STICK;
+
+/// Finds a component of stored NBT.
+fn component<'a>(all: &'a mut Vec<(String, Nbt)>, name: &str) -> Option<&'a mut Nbt> {
+    all.iter_mut().find(|(k, _)| k.strip_prefix("minecraft:").unwrap_or(k) == name).map(|c| &mut c.1)
+}
+/// The components a stand-in has so that players can tell what it is and it stacks as high as it did.
+fn stand_in(id: &str) -> [(String, Nbt); 2] {
+    [("minecraft:item_name".into(), id.into()), ("minecraft:max_stack_size".into(), 64.into())]
+}
+/// Undoes [`hide`].
+fn reveal(item: &mut Nbt, components: &mut Vec<(String, Nbt)>) {
+    let Some(data) = component(components, "custom_data") else { return };
+    let Some(Nbt::Compound(mut kept)) = data.get(KEPT_KEY).cloned() else { return };
+    data.remove(KEPT_KEY);
+    if matches!(data, Nbt::Compound(c) if c.is_empty()) {
+        components.retain(|c| c.0 != "minecraft:custom_data");
+    }
+    if let Some(i) = kept.iter().position(|k| k.0 == "id") {
+        let (_, id) = kept.remove(i);
+        if item.str("id").and_then(|i| id_of("item", i)) == Some(STAND_IN)
+            && let Some(name) = id.as_str()
+        {
+            let own = stand_in(name);
+            components.retain(|c| !own.contains(c));
+            item.set("id", name);
+        }
+    }
+    kept.retain(|k| !components.contains(k) && components.iter().all(|c| c.0 != k.0));
+    components.extend(kept);
+}
+/// Puts what is not understood into the custom data of the item.
+fn hide(components: &mut Vec<(String, Nbt)>, kept: Vec<(String, Nbt)>) {
+    match component(components, "custom_data") {
+        Some(data) => data.set(KEPT_KEY, Nbt::Compound(kept)),
+        None => components.push(("minecraft:custom_data".into(), Nbt::Compound(vec![(KEPT_KEY.into(), Nbt::Compound(kept))]))),
+    }
+}
+
 impl ItemStack {
     /// Vanilla's item NBT: `{id, count, components}`. An empty stack is an empty compound.
     pub fn to_nbt(&self) -> Nbt {
@@ -497,6 +570,7 @@ impl ItemStack {
         for id in &self.components.removed {
             known.push((format!("!minecraft:{}", name_of("data_component_type", *id)), Nbt::Compound(vec![])));
         }
+        reveal(&mut n, &mut known);
         for (key, list) in [("components", known), (RAW_KEY, raw)] {
             if !list.is_empty() {
                 n.set(key, Nbt::Compound(list));
@@ -504,27 +578,48 @@ impl ItemStack {
         }
         n
     }
-    /// Reads vanilla's item NBT. Unknown items become empty, unknown components are left out.
+    /// Reads vanilla's item NBT. Unknown items and components are kept, see [`KEPT_KEY`].
     pub fn from_nbt(n: &Nbt) -> ItemStack {
         Self::from_nbt_at(n, 0)
     }
     fn from_nbt_at(n: &Nbt, depth: usize) -> ItemStack {
         // a bare id is allowed in places
-        let Some(id) = n.as_str().or(n.str("id")).and_then(|i| id_of("item", i)) else { return Self::EMPTY };
+        let Some(name) = n.as_str().or(n.str("id")).filter(|i| !i.is_empty()) else { return Self::EMPTY };
+        let id = id_of("item", name);
         let count = n.i64("count").unwrap_or(1).clamp(0, 99) as i32;
-        let mut s = ItemStack::new(id, count);
+        let mut s = ItemStack::new(id.unwrap_or(STAND_IN), count);
         if s.is_empty() {
             return Self::EMPTY;
         }
-        if let Some(Nbt::Compound(c)) = n.get("components") {
-            for (name, v) in c {
-                let (removed, name) = name.strip_prefix('!').map_or((false, &name[..]), |n| (true, n));
-                let Some(id) = id_of("data_component_type", name) else { continue };
-                if removed {
-                    s.components.removed.push(id);
-                } else if let Some(wire) = nbt_to_wire(id, v, depth) {
-                    s.components.added.push((id, wire));
+        let mut kept = vec![];
+        let mut stored = if let Some(Nbt::Compound(c)) = n.get("components") { c.clone() } else { vec![] };
+        if id.is_none() {
+            kept.push(("id".to_owned(), name.into()));
+            for (key, v) in stand_in(name) {
+                if stored.iter().all(|c| c.0 != key) {
+                    stored.push((key, v));
                 }
+            }
+        }
+        let read = |(name, v): &(String, Nbt)| {
+            let (removed, name) = name.strip_prefix('!').map_or((false, &name[..]), |n| (true, n));
+            let id = id_of("data_component_type", name)?;
+            if removed { Some((id, None)) } else { Some((id, Some(nbt_to_wire(id, v, depth)?))) }
+        };
+        stored.retain(|c| {
+            let known = read(c).is_some();
+            if !known {
+                kept.push(c.clone());
+            }
+            known
+        });
+        if !kept.is_empty() {
+            hide(&mut stored, kept);
+        }
+        for (id, wire) in stored.iter().filter_map(read) {
+            match wire {
+                Some(w) => s.components.added.push((id, w)),
+                None => s.components.removed.push(id),
             }
         }
         if let Some(Nbt::Compound(c)) = n.get(RAW_KEY) {
@@ -600,9 +695,37 @@ mod tests {
         s.components.added = vec![(component::DAMAGE, vec![]), (component::PROFILE, vec![1, 2, 3])];
         s.components.added.sort();
         assert_eq!(ItemStack::from_nbt(&s.to_nbt()), s);
-        assert!(ItemStack::from_nbt(&compound! { "id" => "mod:thing", "count" => 1 }).is_empty());
         assert!(ItemStack::from_nbt(&ItemStack::EMPTY.to_nbt()).is_empty());
         // a claimed list of two billion entries must not allocate
         assert_eq!(to_nbt(component::LORE, &[255, 255, 255, 255, 7]), None);
+    }
+
+    #[test]
+    fn unknown_items_and_components_are_kept() {
+        round_trip(compound! {
+            "minecraft:damage" => 3,
+            "minecraft:tool" => compound! { "rules" => Nbt::List(vec![]) },
+            "mod:charge" => 5,
+            "!mod:glow" => Nbt::Compound(vec![]),
+        });
+        // next to data the item had before
+        round_trip(compound! { "minecraft:custom_data" => compound! { "a" => 1 }, "mod:charge" => 5 });
+        let thing = compound! {
+            "id" => "mod:thing", "count" => 40, "components" => compound! { "minecraft:damage" => 3, "mod:charge" => 5 }
+        };
+        let s = ItemStack::from_nbt(&thing);
+        assert_eq!((s.id, s.count, s.max_stack()), (STAND_IN, 40, 64));
+        assert_eq!(s.to_nbt(), thing);
+        // inside of others
+        round_trip(compound! { "minecraft:container" => vec![compound! { "slot" => 4, "item" => thing.clone() }] });
+        // a client gives it back in the wire form
+        let wire = Packet::raw().item(&s).buf;
+        let mut r = Reader::new(&wire);
+        let (count, id) = (r.varint().unwrap(), r.varint().unwrap());
+        assert_eq!((count, id), (40, STAND_IN as i32));
+        // taking some away changes nothing else
+        let mut s = s;
+        assert_eq!(s.take(10).to_nbt().i64("count"), Some(10));
+        assert_eq!(s.to_nbt().get("components"), thing.get("components"));
     }
 }

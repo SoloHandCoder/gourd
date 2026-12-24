@@ -79,6 +79,10 @@ pub trait Generator: Send + Sync {
 /// Loads and saves chunks. Called from worker threads.
 pub trait Storage: Send + Sync {
     fn load(&self, dim: Dim, pos: ChunkPos) -> anyhow::Result<Option<Chunk>>;
+    /// The entities of a chunk that itself could not be loaded.
+    fn entities(&self, _dim: Dim, _pos: ChunkPos) -> Vec<gourd_protocol::Nbt> {
+        vec![]
+    }
     /// May write in the background; `load` and `read_file` always see what was saved last.
     fn save(&self, dim: Dim, chunk: &Chunk) -> anyhow::Result<()>;
     /// Reads a compressed NBT file such as `level.dat`, by path inside the world folder.
@@ -92,6 +96,10 @@ pub trait Storage: Send + Sync {
     /// Reads a plain text file, by path inside the world folder.
     fn read_text(&self, _path: &str) -> anyhow::Result<Option<String>> {
         Ok(None)
+    }
+    /// Keeps a file under another name because what it says makes no sense.
+    fn set_aside(&self, _path: &str) -> anyhow::Result<()> {
+        Ok(())
     }
     /// Replaces a plain text file.
     fn write_text(&self, _path: &str, _text: String) -> anyhow::Result<()> {
