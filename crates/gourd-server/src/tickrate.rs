@@ -35,9 +35,13 @@ impl TickRate {
     pub(crate) fn packets(&self) -> [Packet; 2] {
         [Packet::new(s2c::TICKING_STATE).f32(self.rate).bool(self.frozen), Packet::new(s2c::TICKING_STEP).varint(self.steps)]
     }
+    /// False while the world stands still.
+    pub(crate) fn runs(&self) -> bool {
+        !self.frozen || self.steps > 0
+    }
     /// Starts a tick; false if the world stands still.
     pub(crate) fn begin(&mut self) -> bool {
-        let runs = !self.frozen || self.steps > 0;
+        let runs = self.runs();
         self.steps -= (self.steps > 0) as i32;
         runs
     }

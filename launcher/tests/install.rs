@@ -125,6 +125,8 @@ fn an_update_keeps_everything_of_the_user() {
     assert_eq!(folder.installed(), Installed::Yes(v("0.2.0")));
     let launcher = Command::new(&folder.launcher).arg("--version").output().unwrap();
     assert!(launcher.stdout.starts_with(b"gourd-launcher 0.2.0"));
+    // the launcher that still runs is the old one, but doesn't offer the same update again
+    assert!(matches!(folder.next(&folder.installed(), &source), Next::Run { note: None, .. }));
     for (name, text) in own {
         assert_eq!(fs::read_to_string(folder.path.join(name)).unwrap(), text);
     }
@@ -153,6 +155,55 @@ fn a_failed_update_puts_everything_back() {
     releases.corrupt(&format!("/0.2.0/{}", launcher_asset()));
     update_launcher(&folder, &source, &source.latest().unwrap(), &AtomicBool::new(false), &|_, _| {}).unwrap_err();
     assert_eq!(listing(&folder.path), before);
+}
+
+/// Power loss or a virus scanner can leave the old server aside at any point.
+#[test]
+fn an_update_that_was_cut_off_is_repaired() {
+    let (_dir, folder) = folder();
+    let old = folder.server().with_file_name(if cfg!(windows) { "gourd-old.exe" } else { "gourd-old" });
+    let place = |path: &std::path::Path, name: &str, version: &str| {
+        fs::write(path, fake(name, version)).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    // the new server, the folder for downloads, and what has to be there afterwards
+    for (new, work, expected) in [
+        (None, true, "0.1.0"),
+        (None, false, "0.1.0"),
+        (Some("broken"), true, "0.1.0"),
+        (Some("broken"), false, "0.1.0"),
+        (Some("server"), true, "0.2.0"),
+        (Some("server"), false, "0.2.0"),
+    ] {
+        place(&old, "server", "0.1.0");
+        let _ = fs::remove_file(folder.server());
+        if let Some(name) = new {
+            place(&folder.server(), name, "0.2.0");
+        }
+        if work {
+            fs::create_dir(folder.path.join("gourd-download")).unwrap();
+        }
+        folder.recover();
+        assert_eq!(folder.installed(), Installed::Yes(v(expected)), "{new:?} {work}");
+        assert!(!old.exists() && !folder.path.join("gourd-download").exists(), "{new:?} {work}");
+    }
+}
+
+#[test]
+fn a_server_that_starts_during_the_download_is_left_alone() {
+    let releases = Releases::new();
+    releases.publish_fake("0.1.0");
+    let (_dir, folder) = folder();
+    let source = releases.source();
+    install(&folder, &source, &source.latest().unwrap()).unwrap();
+    releases.publish_fake("0.2.0");
+    fs::create_dir(folder.path.join("world")).unwrap();
+    let lock = fs::File::create(folder.path.join("world/session.lock")).unwrap();
+    let start = |_, _| drop(lock.try_lock());
+    let e = install_server(&folder, &source, &source.latest().unwrap(), &AtomicBool::new(false), &start).unwrap_err();
+    assert!(e.to_string().contains("started in the meantime"), "{e}");
+    assert_eq!(folder.installed(), Installed::Yes(v("0.1.0")));
 }
 
 #[test]

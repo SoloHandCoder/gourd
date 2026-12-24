@@ -186,7 +186,7 @@ pub(super) fn crystal_destroyed(s: &mut Server, id: EntityId, cause: Cause) {
         if healing {
             d.aimed = Some(HEAD);
             let kind = if player.is_some() { damage_type::PLAYER_EXPLOSION } else { damage_type::EXPLOSION };
-            hurt(s, dragon, 10.0, Cause { kind, attacker: player, direct: Some(id) });
+            hurt(s, dragon, 10.0, Cause { kind, attacker: player, direct: Some(id), at: None });
         }
     }
 }

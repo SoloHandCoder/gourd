@@ -7,7 +7,8 @@ fn main() -> anyhow::Result<()> {
         return result;
     }
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
-    tracing_subscriber::fmt().with_env_filter(filter).with_target(false).init();
+    // with nobody left to read the output, complaining about it would panic, and the world would not be saved
+    tracing_subscriber::fmt().with_env_filter(filter).with_target(false).log_internal_errors(false).init();
     let config = Config::load("gourd.toml")?;
     // the game thread takes part in what it hands out, so a tick doesn't have to wait for other threads to wake up
     let pool = rayon::ThreadPoolBuilder::new().use_current_thread().thread_name(|i| format!("tick {i}"));

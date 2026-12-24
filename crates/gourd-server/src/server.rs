@@ -4,6 +4,7 @@ use crate::entity::EntityId;
 use crate::net::{ConnId, NetEvent, NetShared};
 use crate::player::{GameMode, Player};
 use crate::world::World;
+use anyhow::Context;
 use gourd_data::fast::HashMap;
 use gourd_protocol::{Packet, Text};
 use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator, Storage};
@@ -88,11 +89,33 @@ async fn shutdown_signal() {
         }
     };
     #[cfg(unix)]
-    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-        tokio::select! { _ = ctrl_c => {}, _ = term.recv() => {} }
-        return;
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let when = async |kind: Option<SignalKind>| match kind.map(signal) {
+            Some(Ok(mut s)) => drop(s.recv().await),
+            _ => std::future::pending().await,
+        };
+        // the terminal was closed; `nohup` asks to go on in that case
+        let hangup = (!ignores_hangup()).then(SignalKind::hangup);
+        tokio::select! { _ = ctrl_c => {}, _ = when(Some(SignalKind::terminate())) => {}, _ = when(hangup) => {} }
     }
-    ctrl_c.await;
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
+        let (Ok(mut a), Ok(mut b), Ok(mut c), Ok(mut d)) = (ctrl_break(), ctrl_close(), ctrl_logoff(), ctrl_shutdown()) else {
+            return ctrl_c.await;
+        };
+        tokio::select! { _ = ctrl_c => {}, _ = a.recv() => {}, _ = b.recv() => {}, _ = c.recv() => {}, _ = d.recv() => {} }
+    }
+}
+#[cfg(unix)]
+fn ignores_hangup() -> bool {
+    // SAFETY: neither value installs a handler, and the server's own one is set only after this
+    unsafe {
+        let before = libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        libc::signal(libc::SIGHUP, before);
+        before == libc::SIG_IGN
+    }
 }
 
 /// How long recent ticks took.
@@ -139,7 +162,13 @@ impl Server {
     pub fn start(mut config: Config) -> anyhow::Result<Server> {
         let level = crate::level::open(&mut config)?;
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-        let listener = runtime.block_on(tokio::net::TcpListener::bind(&config.address))?;
+        let bind = |address: &str| runtime.block_on(tokio::net::TcpListener::bind(address));
+        let listener = bind(&config.address).with_context(|| format!("can't listen on {}", config.address))?;
+        // tried right away, so that a mistake shows before everything is loaded
+        let rcon = match config.rcon_password.as_str() {
+            "" => None,
+            _ => Some(bind(&config.rcon_address).with_context(|| format!("can't open the remote console on {}", config.rcon_address))?),
+        };
         let addr = listener.local_addr()?;
         let (net_tx, net_rx) = tokio::sync::mpsc::unbounded_channel();
         let net = Arc::new(NetShared::new(config.clone(), net_tx));
@@ -148,8 +177,9 @@ impl Server {
         let (line_tx, console) = mpsc::channel();
         let s = stop.clone();
         std::thread::spawn(move || {
-            for line in std::io::stdin().lines().map_while(Result::ok) {
-                if line_tx.send(line).is_err() {
+            // whatever is typed or pasted, a line that isn't valid text must not end the console
+            for line in std::io::BufRead::split(std::io::stdin().lock(), b'\n').map_while(Result::ok) {
+                if line_tx.send(String::from_utf8_lossy(&line).into_owned()).is_err() {
                     break;
                 }
             }
@@ -220,8 +250,7 @@ impl Server {
         crate::commands::functions::reload(&mut server);
         let (x, _, z) = server.spawn;
         server.load_chunk_now(Dim::Overworld, (x >> 4, z >> 4));
-        if !server.config.rcon_password.is_empty() {
-            let listener = server._runtime.block_on(tokio::net::TcpListener::bind(&server.config.rcon_address))?;
+        if let Some(listener) = rcon {
             tracing::info!("Remote console listening on {}", listener.local_addr()?);
             server._runtime.spawn(crate::rcon::listen(listener, net.clone()));
         }
@@ -389,7 +418,7 @@ impl Server {
     }
     /// 0 peaceful, 1 easy, 2 normal, 3 hard
     pub fn difficulty(&self) -> i32 {
-        ["peaceful", "easy", "normal", "hard"].iter().position(|d| *d == self.config.difficulty).unwrap_or(2) as i32
+        crate::config::DIFFICULTIES.iter().position(|d| *d == self.config.difficulty).unwrap_or(2) as i32
     }
 
     /// Sends a packet to every player.

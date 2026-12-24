@@ -295,7 +295,12 @@ fn scatter(s: &mut Server, dim: Dim, n: usize, (min, max): ((f64, f64), (f64, f6
     let clamp = |p: (f64, f64)| (p.0.clamp(min.0, max.0), p.1.clamp(min.1, max.1));
     let mut points: Vec<(f64, f64)> = (0..n).map(|_| random()).collect();
     let mut nearest = f64::MAX;
+    // the search may have to generate land, or be about thousands of mobs
+    let began = std::time::Instant::now();
     for _ in 0..10000 {
+        if began.elapsed().as_secs() >= 5 {
+            break;
+        }
         let mut settled = true;
         nearest = f64::MAX;
         for i in 0..n {
@@ -317,7 +322,7 @@ fn scatter(s: &mut Server, dim: Dim, n: usize, (min, max): ((f64, f64), (f64, f6
         }
         if settled {
             for p in &mut points {
-                if !landing(s, dim, *p, top).1 {
+                if began.elapsed().as_secs() < 5 && !landing(s, dim, *p, top).1 {
                     *p = random();
                     settled = false;
                 }
@@ -349,7 +354,8 @@ fn spread(c: &mut Ctx) -> Outcome {
         }
     }
     let kind = if teams { "teams" } else { "entities" };
-    let area = ((center.0 - range, center.1 - range), (center.0 + range, center.1 + range));
+    let edge = |c: f64, d: f64| (c.clamp(-3e7, 3e7) + d.clamp(-3e7, 3e7)).clamp(-3e7, 3e7);
+    let area = ((edge(center.0, -range), edge(center.1, -range)), (edge(center.0, range), edge(center.1, range)));
     let points = scatter(c.s, dim, groups.len(), area, apart, height.min(top)).map_err(|near| {
         tr!(&format!("commands.spreadplayers.failed.{kind}"), groups.len(), center.0 as i32, center.1 as i32, format!("{near:.2}"))
     })?;

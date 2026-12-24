@@ -233,8 +233,13 @@ fn gamerule(c: &mut Ctx) -> Outcome {
     }
 }
 fn set_rule(c: &mut Ctx, rule: &str, value: &str) -> Outcome {
-    if value == "-1" && rule != "fire_spread_radius_around_player" || !c.s.rules.set(rule, value) {
-        return Err(tr!("argument.integer.low", 0, value));
+    let low = match rule {
+        "fire_spread_radius_around_player" => -1,
+        "max_block_modifications" => 1,
+        _ => 0,
+    };
+    if value.parse::<i32>().is_ok_and(|v| v < low) || !c.s.rules.set(rule, value) {
+        return Err(tr!("argument.integer.low", low, value));
     }
     c.s.rules.save(&c.s.config);
     match rule {

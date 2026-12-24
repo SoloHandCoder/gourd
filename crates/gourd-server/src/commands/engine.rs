@@ -194,6 +194,7 @@ impl Engine {
             match &stage.step {
                 Step::Return => chain.returns = true,
                 Step::Map { fork, map } => {
+                    self.done += 1;
                     chain.forked |= fork;
                     let mut out = vec![];
                     for at in std::mem::take(&mut chain.at) {
@@ -225,7 +226,7 @@ impl Engine {
                         let inner = Stack { silent: true, level: at.level.min(2), results: None, ..at.clone() };
                         self.work.push(Work::Decide { sum: sum.clone(), want: *want, at, kept: kept.clone() });
                         for f in functions.into_iter().rev() {
-                            self.push_call(f, inner.clone(), Sink::Sum(sum.clone()), None);
+                            self.push_call(f, inner.clone(), Sink::Sum(sum.clone()), None, None);
                         }
                     }
                     return;
@@ -249,8 +250,10 @@ impl Engine {
             self.leave(s, &chain.frame, false, 0);
         }
     }
-    fn push_call(&mut self, function: Arc<Compiled>, at: Stack, sink: Sink, report: Option<(String, Stack)>) {
-        let frame = Rc::new(Frame { base: self.work.len(), sink, report });
+    fn push_call(&mut self, function: Arc<Compiled>, at: Stack, sink: Sink, report: Option<(String, Stack)>, base: Option<usize>) {
+        // calls count too, or functions that do nothing but call each other would never end
+        self.done += 1;
+        let frame = Rc::new(Frame { base: base.unwrap_or(self.work.len()), sink, report });
         self.work.push(Work::Lines { function, next: 0, at, frame });
     }
 
@@ -271,6 +274,8 @@ impl Engine {
                     fail(s, &at, e);
                 }
             } else if let Then::Call(functions) = then {
+                // the calls themselves are counted
+                self.done -= 1;
                 let (frame, returns) = (chain.frame.clone(), chain.returns);
                 if !chain.at.is_empty() {
                     self.work.push(Work::Each(chain));
@@ -288,10 +293,14 @@ impl Engine {
     }
     fn functions(&mut self, functions: Vec<Arc<Compiled>>, at: Stack, frame: Rc<Frame>, returns: bool) {
         let inner = Stack { silent: true, level: at.level.min(2), results: None, ..at.clone() };
+        // set if the function ends the one around it as well: how much work there was before that
+        let mut direct = None;
         let sink = match &at.results {
             _ if returns => {
                 self.work.push(Work::NoResult(frame.clone()));
-                Sink::Outer(frame)
+                // without this, functions that return each other's results would make a chain as long as they are deep
+                direct = frame.report.is_none().then_some(frame.base);
+                if direct.is_some() { frame.sink.clone() } else { Sink::Outer(frame) }
             }
             None => Sink::Nobody,
             Some(l) if functions.len() == 1 => Sink::Listeners(l.clone()),
@@ -303,7 +312,7 @@ impl Engine {
         };
         for f in functions.into_iter().rev() {
             let report = (!at.silent).then(|| (f.id.clone(), at.clone()));
-            self.push_call(f, inner.clone(), sink.clone(), report);
+            self.push_call(f, inner.clone(), sink.clone(), report, direct);
         }
     }
 }

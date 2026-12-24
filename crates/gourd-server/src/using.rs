@@ -448,13 +448,14 @@ pub fn block_with_shield(s: &mut Server, id: EntityId, amount: f32, cause: Cause
     if !rules.is_object() || (u.ticks as f64) < delay || cause.is("bypasses_shield") {
         return false;
     }
-    let Some(source) = cause.direct.and_then(|d| s.body(d)) else { return false };
+    let Some(from) = cause.origin(s) else { return false };
     let yaw = (p.body.yaw as f64).to_radians();
-    let to = [source.pos[0] - p.body.pos[0], source.pos[2] - p.body.pos[2]];
+    let to = [from[0] - p.body.pos[0], from[2] - p.body.pos[2]];
     if -yaw.sin() * to[0] + yaw.cos() * to[1] <= 0.0 {
         return false;
     }
-    let disable = component(&source.equipment[0], "weapon")["disable_blocking_for_seconds"].as_f64().filter(|_| cause.direct == cause.attacker);
+    let source = cause.direct.filter(|_| cause.direct == cause.attacker).and_then(|d| s.body(d));
+    let disable = source.and_then(|a| component(&a.equipment[0], "weapon")["disable_blocking_for_seconds"].as_f64());
     used(s, id, shield.id);
     if amount >= 3.0 {
         s.wear_equipment(id, u.hand as usize, 1 + amount as i32);
