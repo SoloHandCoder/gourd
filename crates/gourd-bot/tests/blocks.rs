@@ -13,7 +13,17 @@ struct Builder {
 impl Builder {
     fn new(s: &TestServer) -> Self {
         let mut bot = Bot::join(s.addr, "Builder").unwrap();
-        bot.wait(s2c::LEVEL_CHUNK_WITH_LIGHT).unwrap();
+        // changes in chunks that weren't sent yet come with the chunk, and those arrive in any order
+        let mut missing = vec![(0, 0), (-1, 0), (0, -1), (-1, -1)];
+        let arrived = |id, d: &bytes::Bytes| {
+            let mut r = Reader::new(d);
+            if id == s2c::LEVEL_CHUNK_WITH_LIGHT {
+                let at = (r.i32().unwrap(), r.i32().unwrap());
+                missing.retain(|c| *c != at);
+            }
+            missing.is_empty().then_some(())
+        };
+        bot.wait_for(arrived).unwrap();
         bot.move_to([0.5, -60.0, 0.5], true);
         Self { bot, seen: HashMap::new() }
     }
@@ -22,6 +32,11 @@ impl Builder {
         self.bot.creative_set(36, ItemStack::new(id, 1));
     }
     fn sync(&mut self) {
+        // the answer to the second one comes a tick after everything before the first was handled
+        for t in 0..2 {
+            self.bot.send(Packet::new(c2s::PING_REQUEST).i64(t));
+            self.bot.wait(s2c::PONG_RESPONSE).unwrap();
+        }
         self.bot.idle(130).unwrap();
         for (id, d) in std::mem::take(&mut self.bot.log) {
             let mut r = Reader::new(&d);
@@ -107,7 +122,8 @@ fn orientation() {
 
 #[test]
 fn doubles_and_use() {
-    let s = TestServer::start(|_| {});
+    // dry farmland turns back into dirt by chance
+    let s = TestServer::with(|_| {}, |s| s.rules.random_tick_speed = 0);
     let mut b = Builder::new(&s);
     b.bot.look(0.0, 0.0);
     b.check("oak_door", 2, 2, "oak_door[facing=south,half=lower,hinge=left]");
