@@ -269,6 +269,9 @@ fn functions() {
     w("t/function/macro.mcfunction", "$scoreboard players set $(who) n $(value)\nscoreboard players add m n \\\n  1");
     w("t/function/broken.mcfunction", "say hi\nnot a command");
     w("t/function/later.mcfunction", "scoreboard players set later n 1");
+    // these call each other for ever, until the limit
+    w("t/function/loop.mcfunction", "execute if function t:loop run seed");
+    w("t/function/back.mcfunction", "scoreboard players add back n 1\nreturn run function t:back");
     w("t/predicate/yes.json", r#"{"type":"minecraft:random_chance","chance":1}"#);
     let mut c = f.start();
     c.all(
@@ -294,8 +297,18 @@ fn functions() {
         schedule function t:later 3t => Scheduled function 't:later' in 3 tick(s) at gametime 4
         scoreboard players get later n => Can't get value of n for later; none is set
         datapack list => ...
+        function t:loop => Running function t:loop
+        function t:back => Running function t:back
+        scoreboard players get back n => back has 32768 [n]
         "#,
     );
+    // functions stand still together with the world
+    let count = |c: &mut Console| c.run("scoreboard players get tick n");
+    c.run("tick freeze");
+    let before = count(&mut c);
+    (0..5).for_each(|_| c.0.tick());
+    assert_eq!(count(&mut c), before);
+    c.run("tick unfreeze");
     let before: i32 = c.run("scoreboard players get tick n").split(' ').nth(2).unwrap().parse().unwrap();
     (0..5).for_each(|_| c.0.tick());
     c.all(&format!("scoreboard players get tick n => tick has {} [n]\nscoreboard players get later n => later has 1 [n]", before + 5));
@@ -314,6 +327,46 @@ fn functions() {
         scoreboard players get later n => later has 1 [n]
         "#,
     );
+}
+
+#[test]
+fn damage_from_a_place() {
+    let mut c = Console::new();
+    for (from, east) in [("-3 100 0", true), ("~3 ~ ~", false)] {
+        c.run("summon zombie 0 100 0 {NoAI:1b,Tags:[z]}");
+        c.all(&format!("execute as @e[tag=z] at @s run damage @s 1 mob_attack at {from} => Applied 1.0 damage to Zombie"));
+        let speed = c.run("data get entity @e[tag=z,limit=1] Motion[0]");
+        let speed: f64 = speed.rsplit(' ').next().unwrap().trim_end_matches('d').parse().unwrap();
+        assert!(speed.abs() > 0.1 && (speed > 0.0) == east, "{speed}");
+        c.run("kill @e[tag=z]");
+        c.0.tick();
+    }
+}
+
+/// Numbers that once stopped the server or kept it busy for ever.
+#[test]
+fn absurd_numbers() {
+    let mut c = Console::new();
+    let huge = "9".repeat(400);
+    c.run("summon cow 0 100 0 {Tags:[c],Motion:[1e300d,-1e300d,1e9d]}");
+    c.0.tick();
+    c.run("summon cow 0 100 0 {Passengers:[{id:cow,Pos:[1e300d,1e300d,0d],Tags:[c]}]}");
+    c.0.tick();
+    c.all("execute if entity @e[tag=c] => Test passed. Count: 2");
+    c.run("give @a stone 2147483647");
+    c.all("gamerule max_block_modifications 0 => Integer must not be less than 1: found 0");
+    c.run(r#"loot spawn 0 100 0 loot {pools:[{rolls:2147483647,entries:[{type:"item",name:"stone"}]}]}"#);
+    c.0.tick();
+    c.run(&format!("spreadplayers 0 0 0 {huge} false @e[tag=c]"));
+    c.run(&format!("spreadplayers {huge} 0 {huge} {huge} false @e[tag=c]"));
+    c.0.tick();
+}
+
+#[test]
+fn tick_query_has_all_numbers() {
+    let mut c = Console::new();
+    let said = c.run("tick query");
+    assert!(said.contains("Target tick rate: 20.0 per second") && said.contains("ms (Target: 50.0ms)") && !said.contains(" ms"), "{said}");
 }
 
 #[test]
