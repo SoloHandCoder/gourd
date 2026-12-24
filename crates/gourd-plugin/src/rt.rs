@@ -3,12 +3,13 @@
 //! The server never calls a plugin while that plugin is already running, so handlers are never entered twice.
 use crate::events::{Event, dispatch};
 use crate::{Error, Player, Result};
-use gourd_plugin_types::{ArgSpec, Call, EntityRef, EventKind, PluginInfo, Request, decode, decode_part, encode};
+use gourd_plugin_types::{ArgSpec, Call, EntityRef, EventKind, Io, PluginInfo, Request, Wake, decode, decode_part, encode, encode_into};
 use serde::de::DeserializeOwned;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::panic::Location;
+use std::rc::Rc;
 
 pub use gourd_plugin_types::ABI;
 
@@ -22,7 +23,11 @@ pub struct Plugin {
     pub main: fn(&mut crate::Setup),
 }
 
-pub(crate) type EventHandler = (Box<dyn FnMut(&mut dyn Any) -> Result>, &'static Location<'static>);
+pub(crate) struct EventHandler {
+    pub id: u32,
+    pub f: Box<dyn FnMut(&mut dyn Any) -> Result>,
+    pub at: &'static Location<'static>,
+}
 pub(crate) type CommandHandler = Box<dyn FnMut(&mut crate::Ctx) -> Result>;
 pub(crate) type Action = Box<dyn FnMut() -> Result>;
 
@@ -41,6 +46,33 @@ pub(crate) struct Registered {
     pub grouped: bool,
 }
 
+/// A handler that may replace or remove itself while it runs.
+pub(crate) struct Slot<F: ?Sized>(Rc<RefCell<Option<Box<F>>>>);
+impl<F: ?Sized> Clone for Slot<F> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+impl<F: ?Sized> Default for Slot<F> {
+    fn default() -> Self {
+        Self(Rc::default())
+    }
+}
+impl<F: ?Sized> Slot<F> {
+    pub fn new(f: Box<F>) -> Self {
+        Self(Rc::new(RefCell::new(Some(f))))
+    }
+    pub fn set(&self, f: Box<F>) {
+        *self.0.borrow_mut() = Some(f);
+    }
+    pub fn run<R>(&self, call: impl FnOnce(&mut F) -> R) -> Option<R> {
+        let mut f = self.0.borrow_mut().take()?;
+        let r = call(&mut f);
+        self.0.borrow_mut().get_or_insert(f);
+        Some(r)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Runtime {
     pub events: HashMap<u8, Vec<EventHandler>>,
@@ -54,6 +86,15 @@ pub(crate) struct Runtime {
     /// Forget a player who left.
     pub forget: Vec<Box<dyn Fn(Player)>>,
     pub last_id: u32,
+    /// Event handlers and commands that were removed, maybe by themselves.
+    pub removed: HashSet<u32>,
+    /// The command that runs right now.
+    pub running: u32,
+    pub running_event: Option<u8>,
+    pub net: crate::net::Handlers,
+    pub channels: HashMap<String, Slot<dyn FnMut(Player, &[u8]) -> Result>>,
+    pub connecting: crate::channel::Handlers,
+    pub worker: crate::worker::Handlers,
 }
 thread_local! {
     pub(crate) static RT: RefCell<Runtime> = RefCell::default();
@@ -75,6 +116,29 @@ pub(crate) fn subscribe(kind: EventKind) {
         act(Request::Subscribe(kind as u8));
     }
 }
+/// Takes out a handler, also while it runs.
+pub(crate) fn unlisten(kind: EventKind, id: u32) {
+    let last = rt(|r| {
+        let running = r.running_event == Some(kind as u8);
+        let list = r.events.entry(kind as u8).or_default();
+        let before = list.len();
+        list.retain(|h| h.id != id);
+        if running && list.len() == before {
+            r.removed.insert(id);
+        }
+        // while they run, `run_event` finds out
+        !running && list.is_empty()
+    });
+    if last {
+        unsubscribe(kind);
+    }
+}
+fn unsubscribe(kind: EventKind) {
+    // needed to forget players
+    if kind != EventKind::Quit && SUBSCRIBED.with_borrow_mut(|s| s.remove(&(kind as u8))) {
+        act(Request::Unsubscribe(kind as u8));
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 fn send(bytes: &[u8]) -> Vec<u8> {
@@ -87,6 +151,59 @@ fn send(bytes: &[u8]) -> Vec<u8> {
         let r = request(bytes.as_ptr(), bytes.len());
         take((r >> 32) as usize as *mut u8, r as u32 as usize)
     }
+}
+#[cfg(target_arch = "wasm32")]
+fn raw_io(bytes: &[u8]) -> u64 {
+    #[link(wasm_import_module = "gourd")]
+    unsafe extern "C" {
+        fn io(ptr: *const u8, len: usize) -> u64;
+    }
+    // SAFETY: the server reads `bytes` during the call.
+    unsafe { io(bytes.as_ptr(), bytes.len()) }
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn raw_io(_: &[u8]) -> u64 {
+    send(&[]).len() as u64
+}
+/// The answer of [`Io::Clock`], which is only a number.
+pub(crate) fn clock() -> u64 {
+    raw_io(&encode(&Io::Clock))
+}
+/// Asks for something that works in every part of a plugin.
+pub(crate) fn io(r: &Io) -> Result<Vec<u8>, String> {
+    // the buffer is used again: this is how packets are sent
+    thread_local!(static BUFFER: Cell<Vec<u8>> = const { Cell::new(vec![]) });
+    let b = encode_into(r, BUFFER.take());
+    let out = raw_io(&b);
+    BUFFER.set(b);
+    if out == 0 {
+        return Ok(vec![]);
+    }
+    // SAFETY: an answer other than 0 is a buffer the server got from `gourd_alloc`.
+    let mut out = unsafe { take((out >> 32) as usize as *mut u8, out as u32 as usize) };
+    let failed = out.first() != Some(&0);
+    out.drain(..1.min(out.len()));
+    if failed { Err(String::from_utf8_lossy(&out).into_owned()) } else { Ok(out) }
+}
+pub(crate) fn io_as<T: DeserializeOwned>(r: &Io) -> Result<T, String> {
+    decode(&io(r)?)
+}
+
+/// A function of this plugin as a number that every copy of it understands.
+pub(crate) fn number_of(f: *const ()) -> u32 {
+    f as usize as u32
+}
+/// Starts a worker: decodes the input and runs the function behind `f`.
+pub(crate) type Entry = fn(f: u32, input: &[u8]) -> Result;
+pub(crate) fn worker_entry<I: DeserializeOwned, R: crate::Outcome>(f: u32, input: &[u8]) -> Result {
+    let input = decode::<I>(input)?;
+    // SAFETY: `f` was made by `number_of` from a function of this type, see `start_worker`; both are from the same module.
+    let f = unsafe { std::mem::transmute::<*const (), fn(crate::Worker, I) -> R>(f as usize as *const ()) };
+    f(crate::Worker::new(), input).into_result()
+}
+pub(crate) fn start_worker<I: DeserializeOwned, R: crate::Outcome>(f: fn(crate::Worker, I) -> R, input: &[u8]) -> Result<u32, String> {
+    let entry: Entry = worker_entry::<I, R>;
+    io_as(&Io::StartWorker { entry: number_of(entry as *const ()), f: number_of(f as *const ()), input })
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn send(_: &[u8]) -> Vec<u8> {
@@ -147,6 +264,13 @@ pub unsafe fn entry(plugin: &'static Plugin, ptr: *mut u8, len: usize) -> u64 {
     })
 }
 
+fn on_panic() {
+    std::panic::set_hook(Box::new(|p| {
+        let at = p.location().map_or(String::new(), |l| format!(" at {l}"));
+        log(4, &format!("panicked{at}: {}", p.payload_as_str().unwrap_or("unknown reason")));
+    }));
+}
+
 pub(crate) fn report(what: &str, r: Result) {
     if let Err(e) = r {
         log(0, &format!("{what}: {}", e.message()));
@@ -165,10 +289,7 @@ fn handle(plugin: &'static Plugin, call: Call, rest: &[u8]) -> Vec<u8> {
             });
         }
         Call::Init(seed) => {
-            std::panic::set_hook(Box::new(|p| {
-                let at = p.location().map_or(String::new(), |l| format!(" at {l}"));
-                log(4, &format!("panicked{at}: {}", p.payload_as_str().unwrap_or("unknown reason")));
-            }));
+            on_panic();
             crate::util::seed(seed);
             let mut setup = crate::Setup::default();
             (plugin.main)(&mut setup);
@@ -178,16 +299,7 @@ fn handle(plugin: &'static Plugin, call: Call, rest: &[u8]) -> Vec<u8> {
         Call::Stop => run_all(|r| &mut r.stop, "on_stop"),
         Call::Event(kind) => return dispatch(kind, rest),
         Call::Command { id, player, args } => return encode(&run_command(id, player, args).map_err(|e| e.message().to_owned())),
-        Call::Timer(id, again) => {
-            if let Some(mut f) = rt(|r| r.timers.remove(&id)) {
-                CURRENT_TIMER.set(id);
-                report("timer", f());
-                // cancelling the running timer clears it
-                if CURRENT_TIMER.replace(0) == id && again {
-                    rt(|r| r.timers.insert(id, f));
-                }
-            }
-        }
+        Call::Timer(id, again) => timer(id, again),
         Call::MenuClick { player, id, slot, button } => {
             let menu = rt(|r| r.menus.get(&player_of(player)).filter(|m| m.0 == id).map(|m| m.1.clone()));
             if let Some(m) = menu {
@@ -221,8 +333,51 @@ fn handle(plugin: &'static Plugin, call: Call, rest: &[u8]) -> Vec<u8> {
             };
             return encode(&r);
         }
+        Call::Wake => {
+            let (mut rest, mut i) = (rest, 0);
+            while !rest.is_empty() {
+                let Ok((w, after)) = decode_part::<Wake>(rest) else { break };
+                wake(w, i);
+                (rest, i) = (after, i + 1);
+            }
+        }
+        Call::InitWorker { id, seed, entry, f, translator: _ } => {
+            on_panic();
+            crate::util::seed(seed);
+            rt(|r| r.worker.id = id);
+            // SAFETY: made by `number_of` from an `Entry`, in a copy of this module.
+            let entry = unsafe { std::mem::transmute::<*const (), Entry>(entry as usize as *const ()) };
+            return encode(&entry(f, rest).map_err(|e| e.message().to_owned()));
+        }
+        Call::Payload { player, channel } => {
+            if let Some(h) = rt(|r| r.channels.get(&channel).cloned()) {
+                h.run(|f| report(&format!("channel {channel}"), f(player_of(player), rest)));
+            }
+        }
+        Call::Connecting(info) => crate::channel::connecting(info),
+        Call::ConnectingPayload { id, channel } => crate::channel::connecting_payload(id, &channel, rest),
     }
     vec![]
+}
+fn timer(id: u32, again: bool) {
+    if let Some(mut f) = rt(|r| r.timers.remove(&id)) {
+        CURRENT_TIMER.set(id);
+        report("timer", f());
+        // cancelling the running timer clears it
+        if CURRENT_TIMER.replace(0) == id && again {
+            rt(|r| r.timers.insert(id, f));
+        }
+    }
+}
+/// `i` is the position in the batch.
+fn wake(w: Wake, i: u32) {
+    match w {
+        Wake::Timer(id, again) => timer(id, again),
+        Wake::Message { from, data } => crate::worker::message(from, data),
+        Wake::Restarted(id) => crate::worker::restarted(id),
+        Wake::ClientOpen { .. } | Wake::ClientPacket { .. } | Wake::ClientClosed(_) => crate::translator::wake(w, i),
+        w => crate::net::wake(w),
+    }
 }
 pub(crate) fn player_of(e: EntityRef) -> Player {
     Player(crate::Entity(e))
@@ -238,14 +393,33 @@ fn run_all(list: fn(&mut Runtime) -> &mut Vec<Action>, what: &str) {
 pub(crate) fn run_event<E: Event>(input: &[u8]) -> Vec<u8> {
     let kind = E::KIND as u8;
     let Ok(mut e) = decode::<E>(input) else { return vec![] };
-    let mut list = rt(|r| r.events.remove(&kind)).unwrap_or_default();
-    for (f, at) in &mut list {
-        report(&format!("event handler at {at}"), f(&mut e));
+    let mut list = rt(|r| {
+        r.running_event = Some(kind);
+        r.events.remove(&kind).unwrap_or_default()
+    });
+    for h in &mut list {
+        if rt(|r| r.removed.contains(&h.id)) {
+            continue;
+        }
+        report(&format!("event handler at {}", h.at), (h.f)(&mut e));
         if e.is_cancelled() {
             break;
         }
     }
-    rt(|r| r.events.insert(kind, list));
+    let last = rt(|r| {
+        // handlers may have come and gone while these ran
+        r.running_event = None;
+        if !r.removed.is_empty() {
+            list.retain(|h| !r.removed.remove(&h.id));
+        }
+        let new = r.events.entry(kind).or_default();
+        list.append(new);
+        *new = list;
+        new.is_empty()
+    });
+    if last {
+        unsubscribe(E::KIND);
+    }
     if E::KIND == EventKind::Quit
         && let Some(q) = (&e as &dyn Any).downcast_ref::<crate::QuitEvent>()
     {
@@ -260,8 +434,14 @@ pub(crate) fn run_event<E: Event>(input: &[u8]) -> Vec<u8> {
 
 fn run_command(id: u32, player: Option<EntityRef>, args: Vec<String>) -> Result {
     let mut cmd = rt(|r| r.commands.remove(&id)).ok_or("this command is already running")?;
+    rt(|r| r.running = id);
     let result = crate::command::run(&mut cmd, player.map(player_of), args);
-    rt(|r| r.commands.insert(id, cmd));
+    rt(|r| {
+        r.running = 0;
+        if !r.removed.remove(&id) {
+            r.commands.insert(id, cmd);
+        }
+    });
     result
 }
 

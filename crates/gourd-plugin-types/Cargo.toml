@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 serde.workspace = true
+serde_bytes = "0.11"

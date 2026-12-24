@@ -33,6 +33,15 @@
 //! - [`shared`], [`per_player`]: remember things while the plugin runs
 //! - [`save`], [`load`], [`Player::save`], [`config!`]: remember things for good
 //! - [`random`], [`chance`], [`pick`]: luck
+//! - [`read_file`], [`write_file`], [`list_files`]: files in the plugin's own folder
+//! - [`listen`], [`new_command`]: events and commands that come and go while the plugin runs
+//!
+//! For big plugins:
+//! - [`start_worker`], [`Worker`]: work on another thread, with sockets
+//! - [`fetch`]: ask web servers
+//! - [`Setup::channel`], [`Player::send_payload`]: talk to client mods
+//! - [`Worker::join_player`]: let players in who don't use the Java client
+//! - [`Translator`]: let clients of other versions in
 //!
 //! # Mistakes
 //! A wrong name (`"dimond"`) is reported in the server log with the line in your code and a suggestion. An error returned
@@ -43,31 +52,45 @@
 #[path = "rt.rs"]
 pub mod __rt;
 mod bossbar;
+mod channel;
 mod command;
+mod crypto;
 mod entity;
 pub mod events;
+mod files;
 mod item;
 mod menu;
 mod names;
+mod net;
+mod packet;
 mod player;
 mod storage;
 mod text;
+mod translator;
 mod util;
+mod worker;
 mod world;
 use __rt as rt;
 
 pub use bossbar::{BossBar, boss_bar};
-pub use command::{Command, Ctx, FromArg};
+pub use channel::{Channel, Connecting};
+pub use command::{Command, CommandHandle, Ctx, FromArg, add_commands, new_command};
+pub use crypto::{aes_ctr, aes_gcm_decrypt, aes_gcm_encrypt, random_bytes};
 pub use entity::{Destination, Entity, Location};
 pub use events::*;
-pub use gourd_plugin_types::{BlockPos, GameMode, NameKind, Pos, Slot};
+pub use files::{append_file, delete_file, file_exists, list_files, read_bytes, read_file, write_file};
+pub use gourd_plugin_types::{BlockPos, FileInfo, GameMode, NameKind, Permit, Pos, Slot, VirtualPlayer};
 pub use item::{Item, find_item, item};
 pub use menu::{Click, Menu, menu};
-pub use names::names;
+pub use names::{block_states, names, registry};
+pub use net::{Fetch, PlayerConnection, Response, TcpConnection, TcpListener, UdpSocket, fetch};
+pub use packet::{PacketReader, PacketWriter, packet_id};
 pub use player::{ItemMatch, Player, find_player, players};
 pub use storage::{call_service, delete, emit, load, load_all_players, save};
 pub use text::{Text, plain, text};
+pub use translator::{Client, Packet, Translator, Wire};
 pub use util::*;
+pub use worker::{Bytes, Worker, WorkerHandle, start_worker};
 pub use world::{Block, Hit, Particles, Sound, World, nether, overworld, particles, sound, spawn_location, the_end};
 
 #[doc(hidden)]
@@ -230,8 +253,7 @@ impl Setup {
     /// # }
     /// ```
     pub fn command<R: Outcome>(&mut self, pattern: &str, f: impl FnMut(&mut Ctx) -> R + 'static) -> &mut Command {
-        let handler = command::boxed(f);
-        self.commands.push(Command { pattern: pattern.into(), description: String::new(), level: 0, permission: None, handler });
+        self.commands.push(new_command(pattern, f));
         self.commands.last_mut().expect("just added")
     }
     /// Runs when all plugins are loaded and the world is ready. Spawn holograms here, or talk to other plugins.
@@ -275,6 +297,19 @@ impl Setup {
     pub fn service<A: serde::de::DeserializeOwned, R: serde::Serialize>(&mut self, name: &str, mut f: impl FnMut(A) -> R + 'static) {
         rt::act(Request::RegisterService(name.into()));
         rt::rt(|r| r.services.insert(name.into(), Box::new(move |json| Ok(rt::to_json(&f(rt::from_json(json)?))))));
+    }
+    /// Asks for things the owner of the server has to allow, and tells whether all of them are. If not, the log shows the owner
+    /// exactly what to write in `gourd.toml`. Ask for everything at once, so that they have to do it only once.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(server: &mut Setup) {
+    /// if !server.needs([Permit::ListenUdp(24454), Permit::Connect("example.com:443".into())]) {
+    ///     return warn!("Not much works without that");
+    /// }
+    /// # }
+    /// ```
+    pub fn needs(&mut self, permits: impl IntoIterator<Item = Permit>) -> bool {
+        rt::ask::<Vec<bool>>(Request::Permits(permits.into_iter().collect())).into_iter().all(|ok| ok)
     }
     pub(crate) fn finish(self) {
         command::register(self.commands);

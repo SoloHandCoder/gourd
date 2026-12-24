@@ -1,4 +1,4 @@
-use crate::rt::{Registered, Variant, act, new_id, rt};
+use crate::rt::{Registered, Variant, act, new_id, request, rt};
 use crate::{Error, GameMode, Item, Outcome, Player, Result, World, find_item, find_player};
 use gourd_plugin_types::{ArgKind, ArgSpec, CommandSpec, Request};
 use std::fmt::Display;
@@ -9,9 +9,54 @@ pub struct Command {
     pub(crate) description: String,
     pub(crate) level: i32,
     pub(crate) permission: Option<String>,
+    pub(crate) aliases: Vec<String>,
     pub(crate) handler: crate::rt::CommandHandler,
 }
+/// Makes a command while the plugin runs, not only in `main`. It exists after [`Command::add`], and players see it at once.
+/// The pattern is the same as in [`Setup::command`](crate::Setup::command).
+/// ```no_run
+/// # use gourd_plugin::*;
+/// # fn f() -> Result {
+/// let handle = new_command("vote <number:int>", |ctx| ctx.reply("&aThank you!")).description("Vote now").alias("v").add()?;
+/// after(minutes(5), move || handle.remove());
+/// # Ok(()) }
+/// ```
+pub fn new_command<R: Outcome>(pattern: &str, f: impl FnMut(&mut Ctx) -> R + 'static) -> Command {
+    Command { pattern: pattern.into(), description: String::new(), level: 0, permission: None, aliases: vec![], handler: boxed(f) }
+}
+/// Adds several commands at once. Those that begin with the same word become one command with subcommands.
+pub fn add_commands(commands: Vec<Command>) -> Result<Vec<CommandHandle>> {
+    try_register(commands)?.into_iter().map(|r| r.map_err(Error::from)).collect()
+}
+/// A command that was added with [`Command::add`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandHandle {
+    id: u32,
+    name: String,
+}
+impl CommandHandle {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// Takes it away, with its aliases. If the server has a command of its own with this name, that works again.
+    pub fn remove(&self) {
+        let known = rt(|r| r.commands.remove(&self.id).is_some() || r.running == self.id && r.removed.insert(self.id));
+        if known {
+            act(Request::UnregisterCommand(self.name.clone()));
+        }
+    }
+}
 impl Command {
+    /// Another name for the whole command: `.alias("tp")`.
+    pub fn alias(&mut self, name: impl Display) -> &mut Self {
+        self.aliases.push(name.to_string());
+        self
+    }
+    /// Adds a command made with [`new_command`]. Fails if the name is taken or the pattern has a mistake.
+    pub fn add(&mut self) -> Result<CommandHandle> {
+        let c = std::mem::replace(self, new_command("", |_| ()));
+        add_commands(vec![c])?.pop().ok_or_else(|| "this command was added already".into())
+    }
     /// Shown in `/help`.
     pub fn description(&mut self, text: impl Display) -> &mut Self {
         self.description = text.to_string();
@@ -219,9 +264,15 @@ fn parse(pattern: &str) -> Result<(String, Vec<String>, Vec<ArgSpec>)> {
 
 /// Tells the server about all commands, one per name.
 pub(crate) fn register(commands: Vec<Command>) {
+    let all = try_register(commands).unwrap_or_else(|e| panic!("{}", e.message()));
+    all.into_iter().filter_map(std::result::Result::err).for_each(|e| crate::rt::log(0, &e));
+}
+fn try_register(commands: Vec<Command>) -> Result<Vec<Result<CommandHandle, String>>> {
     let mut roots: Vec<(CommandSpec, Vec<Variant>)> = vec![];
+    let mut aliases: Vec<(String, String)> = vec![];
     for c in commands {
-        let (name, literals, args) = parse(&c.pattern).unwrap_or_else(|e| panic!("command \"{}\": {}", c.pattern, e.message()));
+        let (name, literals, args) = parse(&c.pattern).map_err(|e| format!("command \"{}\": {}", c.pattern, e.message()))?;
+        aliases.extend(c.aliases.into_iter().map(|a| (name.clone(), a)));
         let v = Variant { pattern: c.pattern, literals, args, level: c.level, permission: c.permission.clone(), handler: c.handler };
         match roots.iter_mut().find(|r| r.0.name == name) {
             Some((spec, list)) => {
@@ -238,13 +289,21 @@ pub(crate) fn register(commands: Vec<Command>) {
             None => roots.push((CommandSpec { name, description: c.description, level: c.level, permission: c.permission, args: vec![] }, vec![v])),
         }
     }
-    for (mut spec, variants) in roots {
+    let add = |(mut spec, variants): (CommandSpec, Vec<Variant>)| {
         let grouped = variants.len() > 1;
         spec.args = merge(&variants);
-        let id = new_id();
-        rt(|r| r.commands.insert(id, Registered { variants, grouped }));
-        act(Request::RegisterCommand(id, spec));
-    }
+        let handle = CommandHandle { id: new_id(), name: spec.name.clone() };
+        request::<()>(&Request::RegisterCommand(handle.id, spec))?;
+        rt(|r| r.commands.insert(handle.id, Registered { variants, grouped }));
+        for (_, alias) in aliases.iter().filter(|a| a.0 == handle.name) {
+            // the command itself is more important
+            if let Err(e) = request::<()>(&Request::CommandAlias { name: handle.name.clone(), alias: alias.clone() }) {
+                crate::rt::log(1, &format!("/{}: {e}", handle.name));
+            }
+        }
+        Ok(handle)
+    };
+    Ok(roots.into_iter().map(add).collect())
 }
 
 /// Arguments the server should offer so that every variant fits.

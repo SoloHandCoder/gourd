@@ -1,7 +1,7 @@
 # Plugins for `../plugins.rs`, built by that test.
 [workspace]
 resolver = "2"
-members = ["probe", "other"]
+members = ["probe", "other", "host"]
 
 [profile.release]
 opt-level = "s"

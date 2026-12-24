@@ -51,3 +51,12 @@ pub(crate) fn state_matches(id: u16, pattern: &str) -> bool {
 pub fn names(kind: NameKind) -> Vec<String> {
     ask(Request::Names(kind))
 }
+/// Names of a game registry in the order of their numbers, as packets use them: `registry("item")`, `"block"`,
+/// `"entity_type"`, `"sound_event"`, ... Empty if there is no such registry.
+pub fn registry(name: &str) -> Vec<String> {
+    crate::rt::io_as(&gourd_plugin_types::Io::Registry(name)).unwrap_or_default()
+}
+/// Every state of every block, such as `oak_log[axis=y]`, in the order of the numbers that chunk packets use.
+pub fn block_states() -> Vec<String> {
+    crate::rt::io_as(&gourd_plugin_types::Io::BlockStates).unwrap_or_default()
+}

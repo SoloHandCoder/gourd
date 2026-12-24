@@ -453,7 +453,7 @@ mod tests {
     /// Hilly stone with caves and random blocks, 3x3 chunks.
     fn random_world(r: &mut Rng) -> World {
         let p = palette();
-        let mut w = World::new();
+        let mut w = World::default();
         for i in 0..9 {
             let mut c = Chunk::new(Dim::Overworld, (i % 3 - 1, i / 3 - 1));
             for xz in 0..256 {
@@ -536,7 +536,7 @@ mod tests {
         }
     }
     fn load(w: World) -> World {
-        let mut out = World::new();
+        let mut out = World::default();
         for mut c in w.into_values() {
             prepare(&mut c);
             let pos = c.pos;
@@ -603,7 +603,7 @@ mod tests {
         let mut r = Rng(3);
         let world = random_world(&mut r);
         let t = Instant::now();
-        let mut out = World::new();
+        let mut out = World::default();
         for (p, mut c) in world {
             prepare(&mut c);
             out.insert(p, c);

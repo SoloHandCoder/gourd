@@ -1,5 +1,6 @@
 //! Answers what plugins ask for. Every number and name in a request is checked here: plugins make mistakes.
-use super::{CallError, PluginId, Plugins, item, names, text, ui};
+use super::workers::Job;
+use super::{CallError, PluginId, Plugins, connections, item, names, text, ui};
 use crate::commands::Source;
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos, distance};
 use crate::player::{GameMode, Player};
@@ -82,14 +83,7 @@ pub fn has_permission(s: &Server, player: EntityId, permission: &str) -> bool {
 pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
     match r {
         Request::Log(level, m) => {
-            let name = s.plugins.slot(plugin).map_or(String::new(), |p| p.info.name.clone());
-            let m = text::parse(&m).to_plain();
-            match level {
-                0 => tracing::error!("[{name}] {m}"),
-                1 => tracing::warn!("[{name}] {m}"),
-                2 => tracing::info!("[{name}] {m}"),
-                _ => tracing::debug!("[{name}] {m}"),
-            }
+            log(s.plugins.slot(plugin).map_or("", |p| &p.info.name), level, &m);
             ok(())
         }
         Request::Subscribe(kind) => {
@@ -115,15 +109,13 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             ok(())
         }
 
-        Request::CheckName(kind, name) => names::id(kind, &name).and_then(|_| ok(())),
-        Request::Names(kind) => ok(names::all(kind)),
-        Request::StateName(state) => {
-            let s = gourd_data::state_string(state.min(gourd_data::state_count() as u16 - 1));
-            ok(gourd_data::strip_ns(&s).to_owned())
-        }
-        Request::ParseState(t) => ok(names::state(&t)?),
-        Request::StateMatches(state, pattern) => ok(names::state_matches(state.min(gourd_data::state_count() as u16 - 1), &pattern)?),
-        Request::ItemMatches(item, pattern) => ok(names::item_matches(&item, &pattern)?),
+        r @ (Request::CheckName(..)
+        | Request::Names(_)
+        | Request::StateName(_)
+        | Request::ParseState(_)
+        | Request::StateMatches(..)
+        | Request::ItemMatches(..)
+        | Request::Now) => facts(r).unwrap_or_else(|| ok(())),
 
         Request::Broadcast(m) => {
             s.broadcast_message(text::parse(&m));
@@ -161,7 +153,6 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             ok(())
         }
         Request::Tick => ok(s.tick),
-        Request::Now => ok(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64)),
         Request::SpawnPoint => {
             let (x, y, z) = s.spawn;
             ok(Place { pos: types::BlockPos::new(x, y, z).into(), ..Default::default() })
@@ -400,7 +391,68 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
                 Err(CallError::Off) => Err(format!("the plugin with the service {name} crashed")),
             }
         }
+
+        Request::Unsubscribe(kind) => {
+            if let Some(p) = s.plugins.slot(plugin) {
+                p.subscribed.remove(&kind);
+            }
+            s.plugins.refresh_listeners();
+            ok(())
+        }
+        Request::UnregisterCommand(name) => {
+            super::unregister_command(s, plugin, &name);
+            ok(())
+        }
+        Request::CommandAlias { name, alias } => super::alias_command(s, plugin, &name, alias).and_then(ok),
+        Request::Permits(wanted) => ok(s.plugins.slot(plugin).map(|p| p.shared.check(&wanted)).unwrap_or_default()),
+        Request::OpenChannel(c) => connections::open_channel(s, plugin, c).and_then(ok),
+        Request::CloseChannel(c) => {
+            connections::close_channel(s, plugin, &c);
+            ok(())
+        }
+        Request::SendPayload(to, channel, data) => match player_id(s, to) {
+            Some(id) => connections::send_payload(s, id, &channel, &data).and_then(ok),
+            None => ok(()),
+        },
+        Request::PlayerChannels(e) => ok(player_id(s, e).map(|id| s.players[&id].info.channels.clone()).unwrap_or_default()),
+        Request::PlayerBrand(e) => ok(player_id(s, e).map(|id| s.players[&id].info.brand.clone()).unwrap_or_default()),
+        Request::WatchConnecting => {
+            if let Some(p) = s.plugins.slot(plugin) {
+                p.watches = true;
+            }
+            connections::refresh(s);
+            ok(())
+        }
+        Request::Connecting(id, c) => connections::change_connecting(s, plugin, id, c).and_then(ok),
+        Request::Translate { protocols, entry, f } => {
+            let shared = s.plugins.slot(plugin).ok_or("unloaded")?.shared.clone();
+            connections::add_translator(s, &shared, protocols, Job { entry, f, input: vec![], translator: true }).and_then(ok)
+        }
     }
+}
+
+pub fn log(plugin: &str, level: u8, m: &str) {
+    let m = text::parse(m).to_plain();
+    match level {
+        0 => tracing::error!("[{plugin}] {m}"),
+        1 => tracing::warn!("[{plugin}] {m}"),
+        2 => tracing::info!("[{plugin}] {m}"),
+        _ => tracing::debug!("[{plugin}] {m}"),
+    }
+}
+/// The requests that need no server, so that workers can use them too. `None` for all others.
+pub fn facts(r: Request) -> Option<Answer> {
+    let known = |state: State| state.min(gourd_data::state_count() as u16 - 1);
+    Some(match r {
+        Request::CheckName(kind, name) => names::id(kind, &name).and_then(|_| ok(())),
+        Request::Names(kind) => ok(names::all(kind)),
+        Request::StateName(state) => ok(gourd_data::strip_ns(&gourd_data::state_string(known(state))).to_owned()),
+        Request::ParseState(t) => names::state(&t).and_then(ok),
+        Request::StateMatches(state, pattern) => names::state_matches(known(state), &pattern).and_then(ok),
+        Request::ItemMatches(item, pattern) => names::item_matches(&item, &pattern).and_then(ok),
+        Request::Now => ok(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64)),
+        _ => return None,
+    })
 }
 
 fn is_removed(s: &Server, id: EntityId) -> bool {
