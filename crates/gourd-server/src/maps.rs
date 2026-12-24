@@ -641,6 +641,8 @@ pub fn finish(s: &mut Server, id: EntityId) {
 /// Notes on an item that it is to become an explorer map, as told by an `exploration_map` loot function.
 pub fn mark_explorer(item: &mut ItemStack, how: &serde_json::Value) {
     item.set_data(component::CUSTOM_DATA, Nbt::Compound(vec![(PLAN.to_owned(), Nbt::from_json(how))]));
+    // loot tables throw away what has no number after this
+    item.set_component(component::MAP_ID, Packet::raw().varint(0));
 }
 /// Draws the explorer maps among fresh loot. Those that lead nowhere vanish.
 pub fn explore(s: &mut Server, dim: Dim, from: BlockPos, loot: &mut Vec<ItemStack>) {
