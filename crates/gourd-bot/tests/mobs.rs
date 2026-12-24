@@ -159,7 +159,7 @@ fn death_and_slimes() {
     let start = t.pos(slime);
     assert!(t.until(300, |s| distance(s.body(slime).unwrap().pos, start) > 1.0), "hops");
     let cause = Cause::by(damage_type::PLAYER_ATTACK, t.me);
-    mobs::died(&mut t.s, slime, cause);
+    mobs::died(&mut t.s, slime, cause, true);
     assert!((2..=4).contains(&(t.count(e::SLIME) - 1)));
     assert!(t.count(e::EXPERIENCE_ORB) > 0);
     t.ticks(10);
