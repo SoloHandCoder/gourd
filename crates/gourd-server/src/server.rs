@@ -4,9 +4,9 @@ use crate::entity::EntityId;
 use crate::net::{ConnId, NetEvent, NetShared};
 use crate::player::{GameMode, Player};
 use crate::world::World;
+use gourd_data::fast::HashMap;
 use gourd_protocol::{Packet, Text};
 use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator, Storage};
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -152,8 +152,8 @@ impl Server {
         });
         let mut server = Server {
             worlds: Dim::ALL.map(World::new),
-            players: HashMap::new(),
-            conns: HashMap::new(),
+            players: HashMap::default(),
+            conns: HashMap::default(),
             tick: 0,
             game_time: level.game_time,
             day_time: level.day_time,

@@ -1,7 +1,7 @@
 use crate::{BlockPos, ChunkPos, Dim};
+use gourd_data::fast::HashMap;
 use gourd_data::{State, block_in_tag, flag, info};
 use gourd_protocol::{ItemStack, Nbt, Packet, compound};
-use std::collections::HashMap;
 
 /// 4096 values, stored as one value while uniform. Indexed `y << 8 | z << 4 | x`.
 #[derive(Clone, Debug, PartialEq)]
@@ -272,7 +272,7 @@ impl Chunk {
             sections: vec![Section { states: Cells::Uniform(0), biomes: Cells::Uniform(biome) }; n],
             sky_light: vec![Light::Uniform(sky); n + 2],
             block_light: vec![Light::Uniform(0); n + 2],
-            block_entities: HashMap::new(),
+            block_entities: HashMap::default(),
             entities: vec![],
             entities_live: false,
             ticks: vec![],
@@ -349,7 +349,8 @@ impl Chunk {
     }
     /// First free y above the ground (or fluid), i.e. the vanilla MOTION_BLOCKING heightmap.
     pub fn surface(&self, x: i32, z: i32) -> i32 {
-        self.height(x, z, |s| info(s).fluid != 0 || block_in_tag(s, "blocks_motion_in_heightmap"))
+        let motion = MotionBlocking::get();
+        self.height(x, z, |s| motion.all[s as usize])
     }
 
     fn write_heightmap(&self, p: Packet, id: i32, matches: impl Fn(State) -> bool) -> Packet {

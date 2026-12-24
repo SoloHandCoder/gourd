@@ -1,10 +1,11 @@
 //! A* over the block grid for things that walk.
 use crate::world::World;
+use gourd_data::fast::HashMap;
 use gourd_data::{State, block_in_tag, block_of, flag, info, shape};
 use gourd_world::{BlockPos, Chunk, ChunkPos};
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::BinaryHeap;
 use std::sync::LazyLock;
 
 /// What a block means to someone walking through or on it.
@@ -185,7 +186,7 @@ pub fn find(v: &View, w: &Walker, from: BlockPos, to: BlockPos, near: f64, budge
     }
     let mut open = BinaryHeap::new();
     // position -> (cost so far, came from)
-    let mut seen: HashMap<BlockPos, (f64, BlockPos)> = HashMap::new();
+    let mut seen: HashMap<BlockPos, (f64, BlockPos)> = HashMap::default();
     let key = |f: f64| Reverse((f * 1024.0) as u64);
     open.push((key(estimate(start, to)), start));
     seen.insert(start, (0.0, start));

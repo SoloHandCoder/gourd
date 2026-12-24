@@ -6,11 +6,11 @@ use crate::projectile::{Pickup, Projectile, living_near};
 use crate::server::Server;
 use crate::stats::{Hit, attribute, component, enchant, enchant_bonus};
 use crate::survival::{Cause, exhaust, hurt, ignite, knockback, submerged};
+use gourd_data::fast::HashSet;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{Aabb, attribute as attr, block_of, damage_type, effect, enchantment, entity, info, item, metadata, particle, sound, state};
 use gourd_protocol::{ItemStack, Packet};
 use gourd_world::{BlockPos, Dim};
-use std::collections::HashSet;
 
 /// Strength of an attack `ticks` after the last one, 0-1.
 fn charge(ticks: u32, attack_speed: f64) -> f32 {
@@ -343,7 +343,7 @@ pub fn gust(s: &mut Server, dim: Dim, pos: Vec3, power: f32, source: Option<Enti
 /// With `soft` almost everything gives way.
 fn blasted(s: &Server, dim: Dim, pos: Vec3, power: f32, soft: bool) -> Vec<BlockPos> {
     let w = s.world(dim);
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     for (x, y, z) in (0..16).flat_map(|x| (0..16).flat_map(move |y| (0..16).map(move |z| (x, y, z)))) {
         if ![x, y, z].iter().any(|c| matches!(c, 0 | 15)) {
             continue;

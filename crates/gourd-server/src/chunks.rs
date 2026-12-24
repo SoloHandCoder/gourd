@@ -1,9 +1,10 @@
 //! Loading, generating, saving and streaming chunks.
 use crate::server::Server;
+use gourd_data::fast::{HashMap, HashSet};
 use gourd_data::packet::play_s2c as s2c;
 use gourd_protocol::{Nbt, Packet, compound};
 use gourd_world::{Chunk, ChunkPos, Dim};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -94,6 +95,7 @@ impl Server {
         let flows = std::mem::take(&mut c.flows);
         let w = self.world_mut(dim);
         w.pending.remove(&pos);
+        w.updates.forget(pos);
         w.portals.insert(pos, crate::portals::scan(&c));
         w.chunks.insert(pos, c);
         let relit = gourd_world::light::join(&mut w.chunks, pos);
@@ -208,7 +210,7 @@ impl Server {
     /// Sends everything that changed this tick to players that have the chunk.
     fn send_block_changes(&mut self) {
         for w in &mut self.worlds {
-            let mut by_section: HashMap<(i32, i32, i32), Vec<(i32, i32, i32)>> = HashMap::new();
+            let mut by_section: HashMap<(i32, i32, i32), Vec<(i32, i32, i32)>> = HashMap::default();
             for p in w.changed.drain() {
                 by_section.entry((p.0 >> 4, p.1 >> 4, p.2 >> 4)).or_default().push(p);
             }

@@ -5,11 +5,11 @@ use crate::events::Event;
 use crate::inventory::Inventory;
 use crate::net::{ClientInfo, Conn, write_profile};
 use crate::server::Server;
+use gourd_data::fast::HashSet;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{entity, metadata};
 use gourd_protocol::{ItemStack, Packet, Text};
 use gourd_world::{ChunkPos, Dim};
-use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -193,7 +193,7 @@ impl Server {
             warnings: Default::default(),
             saved: gourd_protocol::Nbt::Compound(vec![]),
             view_distance: self.config.view_distance,
-            chunks: HashSet::new(),
+            chunks: HashSet::default(),
             wanted: vec![],
             chunk_center: None,
             batches_in_flight: 0,

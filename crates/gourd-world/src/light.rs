@@ -6,8 +6,8 @@
 //! it and remembers brighter cells at the rim, which then spread again.
 use crate::chunk::{Cells, Light};
 use crate::{BlockPos, Chunk, ChunkPos};
+use gourd_data::fast::HashMap;
 use gourd_data::{State, flag, info, shape};
-use std::collections::HashMap;
 use std::sync::LazyLock;
 
 /// What light needs to know about a block state.
@@ -30,7 +30,7 @@ struct Tables {
 
 static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     let mut t = Tables { states: vec![], faces: vec![[[0; 4]; 6]] };
-    let mut seen = HashMap::from([(0, 0)]);
+    let mut seen: HashMap<u16, u16> = [(0, 0)].into_iter().collect();
     for s in 0..gourd_data::state_count() as State {
         let i = info(s);
         let mut index = 0;
@@ -492,7 +492,7 @@ mod tests {
             let grid = (0..64).map(|i| ((i % 8) as f64 / 8.0 + 0.03, (i / 8) as f64 / 8.0 + 0.03));
             grid.into_iter().all(|(u, v)| covered(a, face, u, v) || covered(b, face ^ 1, u, v))
         };
-        let mut light: HashMap<BlockPos, u8> = HashMap::new();
+        let mut light: HashMap<BlockPos, u8> = HashMap::default();
         let mut todo = vec![];
         for c in w.values() {
             for xz in 0..256 {
@@ -555,7 +555,7 @@ mod tests {
             check(&w);
             for batch in [1, 5, 200, 2000] {
                 // all blocks are set before any light is updated, as in a tick
-                let mut changed: HashMap<ChunkPos, Vec<Change>> = HashMap::new();
+                let mut changed: HashMap<ChunkPos, Vec<Change>> = HashMap::default();
                 for _ in 0..batch {
                     let b = (r.next(48) - 16, -63 + r.next(36), r.next(48) - 16);
                     let c = w.get_mut(&(b.0 >> 4, b.2 >> 4)).unwrap();

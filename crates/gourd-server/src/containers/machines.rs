@@ -7,10 +7,10 @@ use crate::components::ItemExt;
 use crate::crafting;
 use crate::entity::{EntityId, Kind as EntityKind};
 use crate::server::Server;
+use gourd_data::fast::HashMap;
 use gourd_data::{State, block_in_tag, component, flag, in_tag, info, item, metadata, prop, prop_on, with};
 use gourd_protocol::{ItemStack, Nbt};
 use gourd_world::{BlockPos, ChunkPos, Dim};
-use std::collections::HashMap;
 
 const HOPPER_DELAY: i32 = 8;
 const BREW_TICKS: i32 = 400;
@@ -305,7 +305,7 @@ fn pull(s: &mut Server, dim: Dim, pos: BlockPos, items: &mut Option<ItemMap>) ->
     let lid = s.block(dim, above);
     let covered = info(lid).is(flag::FULL_COLLISION) && !block_in_tag(lid, "does_not_block_hoppers");
     let map = items.get_or_insert_with(|| {
-        let mut m = ItemMap::new();
+        let mut m = ItemMap::default();
         for (id, e) in s.world(dim).entities.iter().filter(|(_, e)| matches!(e.kind, EntityKind::Item(_)) && !e.removed) {
             m.entry(e.body.block_pos()).or_default().push(*id);
         }

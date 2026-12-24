@@ -13,11 +13,11 @@ use crate::entity::{Body, EntityId, Vec3};
 use crate::player::GameMode;
 use crate::server::Server;
 use crate::world::World;
+use gourd_data::fast::{HashMap, HashSet};
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{State, block, entity, info};
 use gourd_protocol::Packet;
 use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, chunk::Cells};
-use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, mpsc};
 
 /// How long the area around a used portal stays loaded.
@@ -93,7 +93,7 @@ pub struct Portals {
 impl Default for Portals {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel();
-        Self { scanning: HashSet::new(), asking: HashSet::new(), resting: HashMap::new(), tx, rx }
+        Self { scanning: HashSet::default(), asking: HashSet::default(), resting: HashMap::default(), tx, rx }
     }
 }
 

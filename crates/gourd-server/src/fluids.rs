@@ -4,9 +4,10 @@ use crate::blocks::shape::*;
 use crate::blocks::{offset, roll};
 use crate::server::Server;
 use crate::world::World;
+use gourd_data::fast::HashSet;
 use gourd_data::{State, block, flag, info, prop, prop_int, shape, state};
 use gourd_world::{BlockPos, Dim};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 /// Fluid ticks processed per dimension and game tick; the rest waits.

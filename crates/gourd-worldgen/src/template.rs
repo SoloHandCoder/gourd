@@ -5,12 +5,12 @@ use crate::features::Rule;
 use crate::providers::{IntP, float};
 use crate::region::{DOWN, Dir, EAST, NAMES, NORTH, Region, SOUTH, STEP, UP, WEST, add, clockwise, dir_of};
 use crate::rng::{Rng, position_seed};
+use gourd_data::fast::HashMap;
 use gourd_data::{State, block_of, flag, info, prop, state, strip_ns, with};
 use gourd_protocol::{ItemStack, Nbt};
 use gourd_world::BlockPos;
 use gourd_world::chunk::BlockEntity;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::io::Read;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -283,7 +283,7 @@ static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
         Nbt::Compound(c) => c.into_iter().find(|e| e.0 == "templates"),
         _ => None,
     };
-    let raw = if let Some((_, Nbt::Compound(c))) = raw { c.into_iter().collect() } else { HashMap::new() };
+    let raw = if let Some((_, Nbt::Compound(c))) = raw { c.into_iter().collect() } else { HashMap::default() };
     Library { states, raw }
 });
 
@@ -318,7 +318,7 @@ impl Template {
             .map(|p| if let Nbt::IntArray(p) = p { p.iter().map(|s| LIBRARY.states[*s as usize]).collect() } else { vec![] })
             .collect();
         let place = |i: i32| (i / size[2] % size[0], i / size[2] / size[0], i % size[2]);
-        let (mut extra, mut joints, mut marks, mut spots) = (vec![], vec![], vec![], HashMap::new());
+        let (mut extra, mut joints, mut marks, mut spots) = (vec![], vec![], vec![], HashMap::default());
         for e in j.get("extra").map_or(&[][..], |e| e.as_list()) {
             let nbt = e.get("nbt")?;
             let text = |k: &str| strip_ns(nbt.str(k).unwrap_or("empty")).to_string();
@@ -442,7 +442,7 @@ impl Template {
                 }
             }
         }
-        let mut turned: HashMap<State, State> = HashMap::new();
+        let mut turned: HashMap<State, State> = HashMap::default();
         let (mut dry, mut locked) = (vec![], vec![]);
         for (_, i) in items {
             if !o.clip.has(i.at) {

@@ -3,12 +3,13 @@ use crate::region::Height;
 use crate::structure::Site;
 use crate::template::{Bounds, Place};
 use crate::terrain::{Base, Terrain};
+use gourd_data::fast::HashMap;
 use gourd_data::{State, state};
 use gourd_protocol::Nbt;
 use gourd_world::chunk::BlockEntity;
 use gourd_world::{BlockPos, ChunkPos};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 pub struct Sketch<'a> {

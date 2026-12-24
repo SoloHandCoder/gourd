@@ -1,9 +1,9 @@
 //! Decides what fills the space that is not solid: air, water or lava, with separate water tables underground.
 use crate::density::{Graph, Id, Scratch, Vol};
 use crate::rng::Positional;
+use gourd_data::fast::HashMap;
 use gourd_data::{State, state};
 use serde_json::Value;
-use std::collections::HashMap;
 
 /// Marks terrain that the surface rules turn into a block.
 pub const SOLID: State = State::MAX;
@@ -94,7 +94,7 @@ impl<'a> Aquifer<'a> {
         let size = [0, 1, 2].map(|a| max[a] - min[a] + 1);
         let n = if c.is_some() { size.iter().product::<i32>() as usize } else { 0 };
         let mut a =
-            Self { g, c, sea, min, size, centers: vec![None; n], fluids: vec![None; n], surface: HashMap::new(), top: i32::MIN, flowing: false };
+            Self { g, c, sea, min, size, centers: vec![None; n], fluids: vec![None; n], surface: HashMap::default(), top: i32::MIN, flowing: false };
         if let Some(c) = c {
             let (x0, z0) = ((min[0] * 16) >> 2, (min[2] * 16) >> 2);
             let (x1, z1) = ((max[0] * 16 + 9) >> 2, (max[2] * 16 + 9) >> 2);

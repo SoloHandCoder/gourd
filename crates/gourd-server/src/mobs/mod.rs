@@ -30,6 +30,7 @@ use crate::server::Server;
 use gourd_data::{entity_type, metadata as md};
 use gourd_protocol::Text;
 use gourd_world::Dim;
+use rayon::prelude::*;
 use senses::Senses;
 use uuid::Uuid;
 
@@ -174,26 +175,37 @@ pub fn spawn_with(s: &mut Server, dim: Dim, pos: Vec3, kind: u16, change: impl F
     Some(s.spawn(b, Kind::Mob(Box::new(m))))
 }
 
+/// Mobs that think on one thread.
+const BATCH: usize = 64;
+
 pub fn tick(s: &mut Server) {
     let mut acts = vec![];
     let darkness = sky_darkness(s.day_time);
     let (difficulty, reach) = (s.difficulty(), s.config.simulation_distance);
     for i in 0..s.worlds.len() {
         let senses = Senses::new(s, i, reach);
-        if senses.players.is_empty() {
+        if senses.active.is_empty() {
             continue;
         }
-        // enough for a few dozen searches; whoever finds it empty tries again next tick
-        let mut budget = 6000;
         let w = &mut s.worlds[i];
-        for &id in &senses.active {
-            // Taken out so it can change while looking at the world around it.
-            let Some(mut e) = w.entities.remove(&id) else { continue };
-            if !crate::bosses::is_boss(e.body.kind) {
-                ai::tick(w, &senses, &mut e, &mut acts, &mut budget, (difficulty, darkness));
+        // taken out so they can change while looking at the world around them, but not at each other
+        let mut entities = std::mem::take(&mut w.entities);
+        let mut mobs: Vec<&mut Entity> = entities.values_mut().filter(|e| senses.active.contains(&e.body.id)).collect();
+        let batches = mobs.len().div_ceil(BATCH);
+        let run = |mobs: &mut [&mut Entity]| {
+            // enough for a few dozen searches; whoever finds it empty tries again next tick
+            let (mut acts, mut budget) = (vec![], (6000 / batches).max(1500));
+            for e in mobs.iter_mut().filter(|e| !crate::bosses::is_boss(e.body.kind)) {
+                ai::tick(w, &senses, e, &mut acts, &mut budget, (difficulty, darkness));
             }
-            w.entities.insert(id, e);
+            acts
+        };
+        if batches == 1 {
+            acts.extend(run(&mut mobs));
+        } else {
+            mobs.par_chunks_mut(BATCH).map(run).collect::<Vec<_>>().into_iter().for_each(|a| acts.extend(a));
         }
+        w.entities = entities;
     }
     acts::run(s, acts);
     vehicle::tick(s);

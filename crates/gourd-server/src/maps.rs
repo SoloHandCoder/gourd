@@ -8,11 +8,11 @@ use crate::entity::EntityId;
 use crate::level::{read_data, write_data};
 use crate::server::Server;
 use draw::SIZE;
+use gourd_data::fast::HashMap;
 use gourd_data::packet::play_s2c;
 use gourd_data::{component, id_of, in_tag, item, name_of, sound};
 use gourd_protocol::{ItemStack, Nbt, Packet, compound};
 use gourd_world::{BlockPos, Dim, Storage};
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// Time for drawing per tick. What does not fit is drawn by one of the next ticks.
@@ -129,7 +129,7 @@ impl Map {
             banners: vec![],
             frames: vec![],
             marks: vec![],
-            viewers: HashMap::new(),
+            viewers: HashMap::default(),
             unsaved: true,
         }
     }
@@ -137,7 +137,7 @@ impl Map {
         Self::around(self.dim, (self.x, self.z), self.scale + 1, self.tracking, self.unlimited)
     }
     fn locked(&self) -> Self {
-        Self { locked: true, frames: vec![], viewers: HashMap::new(), unsaved: true, ..self.clone() }
+        Self { locked: true, frames: vec![], viewers: HashMap::default(), unsaved: true, ..self.clone() }
     }
 
     fn to_nbt(&self) -> Nbt {

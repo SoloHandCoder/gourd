@@ -30,6 +30,7 @@ pub mod loot;
 pub mod maps;
 pub mod mining;
 pub mod mobs;
+pub mod near;
 pub mod net;
 pub mod physics;
 pub mod play;

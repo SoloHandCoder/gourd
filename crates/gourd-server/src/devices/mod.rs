@@ -27,11 +27,11 @@ use crate::player::{GameMode, Player};
 use crate::projectile::Projectile;
 use crate::server::Server;
 use crate::survival::Cause;
+use gourd_data::fast::{HashMap, HashSet};
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{State, block, block_entity as be, block_of, entity as e, flag, game_event as g, id_of, in_tag, info, prop_on, sound, with};
 use gourd_protocol::{ItemStack, Packet};
 use gourd_world::{BlockEntity, BlockPos, ChunkPos, Dim};
-use std::collections::{HashMap, HashSet};
 
 /// Part of a [`crate::world::World`].
 #[derive(Default)]
@@ -223,7 +223,7 @@ pub fn spawned(s: &mut Server, b: &Body) {
     }
     if b.kind == e::WARDEN {
         vibration::listen(s, b.dim, b.id, 16.0, "warden_can_listen");
-        s.world_mut(b.dim).devices.wardens.insert(b.id, HashMap::new());
+        s.world_mut(b.dim).devices.wardens.insert(b.id, HashMap::default());
     }
     let d = &mut s.world_mut(b.dim).devices;
     match b.kind {

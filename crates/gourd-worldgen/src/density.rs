@@ -5,8 +5,8 @@
 use crate::data::WG;
 use crate::noise::{Blended, Simplex, Stack};
 use crate::rng::{Positional, Rng};
+use gourd_data::fast::HashMap;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -198,7 +198,7 @@ fn num(j: &Value) -> f32 {
 impl Graph {
     pub fn new(seed: i64, legacy: bool) -> Self {
         let random = if legacy { Rng::legacy(seed) } else { Rng::xoro(seed) }.positional();
-        Self { nodes: vec![], ids: HashMap::new(), noises: HashMap::new(), random, seed, legacy }
+        Self { nodes: vec![], ids: HashMap::default(), noises: HashMap::default(), random, seed, legacy }
     }
     pub fn noise(&mut self, name: &str) -> Arc<Stack> {
         if let Some(n) = self.noises.get(name) {

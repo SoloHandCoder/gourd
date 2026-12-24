@@ -5,12 +5,12 @@ use crate::placement::{Loader, Placed};
 use crate::providers::{IntP, float};
 use crate::region::*;
 use crate::rng::{Rng, cos, sin};
+use gourd_data::fast::HashSet;
 use gourd_data::{State, block_entity, flag, info, prop, prop_int, prop_on, state, with};
 use gourd_protocol::Nbt;
 use gourd_world::BlockPos;
 use gourd_world::chunk::BlockEntity;
 use serde_json::Value;
-use std::collections::HashSet;
 use std::sync::Arc;
 
 pub fn parse(j: &Value, l: &Loader) -> Made {
@@ -1124,7 +1124,7 @@ impl Decorator {
                 }
             }
             Self::OnLeaves { chance, xz, y, block, room, dirs } => {
-                let mut taken: HashSet<BlockPos> = HashSet::new();
+                let mut taken: HashSet<BlockPos> = HashSet::default();
                 for p in shuffled(&g.leaves, r) {
                     let d = dirs[r.int(dirs.len() as i32) as usize];
                     let q = step(p, d, 1);

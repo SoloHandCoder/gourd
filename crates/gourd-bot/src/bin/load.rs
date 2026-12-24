@@ -8,8 +8,8 @@ use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// What the bots do besides looking around and chatting.
@@ -170,7 +170,15 @@ fn scenarios() -> Vec<Scenario> {
         Scenario { name: "hoppers", about: "180 chains of 9 hoppers", setup: hoppers, ..BASE },
         Scenario { name: "fluids", about: "lakes of water and lava pour down and dry up", setup: pour, repeat: Some((15, pour_again)), ..BASE },
         Scenario { name: "tnt", about: "2268 TNT, one lit", setup: tnt, repeat: Some((15, tnt_again)), ..BASE },
-        Scenario { name: "devices", about: "hives, bees, sculk sensors, 400 item frames", play: Play::Build, speed: 3.0, players: 3, setup: hives, ..BASE },
+        Scenario {
+            name: "devices",
+            about: "hives, bees, sculk sensors, 400 item frames",
+            play: Play::Build,
+            speed: 3.0,
+            players: 3,
+            setup: hives,
+            ..BASE
+        },
         Scenario { name: "items", about: "1024 dropped items", setup: items, ..BASE },
         Scenario {
             name: "save",
@@ -458,7 +466,11 @@ fn run(o: &Options, s: &Scenario, keep: Option<&Path>) -> Result<()> {
         if !kept.exists() {
             println!("{}: making the world, this happens only once", s.name);
             let first = Scenario { name: "prepare", setup: Vec::new, repeat: None, play: Play::Watch, speed: 0.0, mobs: false, about: "", ..*s };
-            run(&Options { seconds: 1, server: o.server.clone(), dir: o.dir.clone(), plugins: String::new(), players: None, phases: false, ..*o }, &first, Some(&kept))?;
+            run(
+                &Options { seconds: 1, server: o.server.clone(), dir: o.dir.clone(), plugins: String::new(), players: None, phases: false, ..*o },
+                &first,
+                Some(&kept),
+            )?;
         }
         copy(&kept, &dir.join("world"))?;
     }
@@ -468,10 +480,12 @@ fn run(o: &Options, s: &Scenario, keep: Option<&Path>) -> Result<()> {
     let barrier = Barrier::new(s.players + 1);
     let mut line = String::new();
     std::thread::scope(|scope| -> Result<()> {
-        let bots: Vec<_> = (0..s.players).map(|i| {
-            let (addr, shared, barrier) = (g.addr, &shared, &barrier);
-            scope.spawn(move || play(o, s, i, addr, shared, barrier))
-        }).collect();
+        let bots: Vec<_> = (0..s.players)
+            .map(|i| {
+                let (addr, shared, barrier) = (g.addr, &shared, &barrier);
+                scope.spawn(move || play(o, s, i, addr, shared, barrier))
+            })
+            .collect();
         // every way out must let the bots go
         let mut work = || -> Result<()> {
             let began = Instant::now();
@@ -558,7 +572,10 @@ fn run(o: &Options, s: &Scenario, keep: Option<&Path>) -> Result<()> {
         }
         r?;
         let ([j50, _, _, jmax], [v50, _, _, vmax]) = (percentiles(joins), percentiles(views));
-        print!("{line}\n    start {} ms, join {j50:.0} ms (worst {jmax:.0}), first view complete after {v50:.1} s (worst {vmax:.1})", start.as_millis());
+        print!(
+            "{line}\n    start {} ms, join {j50:.0} ms (worst {jmax:.0}), first view complete after {v50:.1} s (worst {vmax:.1})",
+            start.as_millis()
+        );
         errors.first().into_iter().for_each(|e| print!(", {} errors: {e}", errors.len()));
         Ok(())
     })?;
@@ -632,13 +649,17 @@ fn main() -> Result<()> {
     if names.is_empty() {
         println!("load [options] all | scenario...\n");
         all.iter().for_each(|s| println!("  {:<10} {:>3} players: {}", s.name, s.players, s.about));
-        println!("  roam       players come and go; shows memory\n\nOptions: --server FILE --dir DIR --seed N --view CHUNKS --seconds N --pause MS --players N --plugins DIR --disk --short\nSee docs/SPEED.md.");
+        println!(
+            "  roam       players come and go; shows memory\n\nOptions: --server FILE --dir DIR --seed N --view CHUNKS --seconds N --pause MS --players N --plugins DIR --disk --short\nSee docs/SPEED.md."
+        );
         return Ok(());
     }
     if names == ["all"] {
         names = all.iter().map(|s| s.name.into()).chain(["roam".into()]).collect();
     }
-    println!("scenario  players | tick ms: median 95% 99% worst, cpu median 99% | while chunks load: tick 99% worst, seconds | server CPU | memory | network");
+    println!(
+        "scenario  players | tick ms: median 95% 99% worst, cpu median 99% | while chunks load: tick 99% worst, seconds | server CPU | memory | network"
+    );
     for n in names {
         if n == "roam" {
             roam(&o, 8)?;
@@ -652,4 +673,3 @@ fn main() -> Result<()> {
     }
     Ok(())
 }
-

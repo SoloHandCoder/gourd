@@ -5,6 +5,7 @@ use crate::events::Event;
 use crate::server::Server;
 use crate::stats::{Hit, attribute, enchant, enchant_bonus, max_health};
 use crate::world::World;
+use gourd_data::fast::HashMap;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{
     DAMAGE_TYPES, State, attribute as attr, block, block_in_tag, block_of, damage_type, effect, enchantment, flag, id_of, in_tag, info, item,
@@ -12,7 +13,6 @@ use gourd_data::{
 };
 use gourd_protocol::{ItemStack, Packet, Text};
 use gourd_world::{BlockPos, Dim};
-use std::collections::HashMap;
 
 /// A personal spawn point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,7 +79,7 @@ impl Default for Vitals {
             respawn: None,
             sleeping: None,
             using: None,
-            cooldowns: HashMap::new(),
+            cooldowns: HashMap::default(),
             swing: 100,
             gliding: None,
             fishing: None,

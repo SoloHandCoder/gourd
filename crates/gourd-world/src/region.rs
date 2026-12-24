@@ -6,7 +6,7 @@ use crate::ChunkPos;
 use anyhow::{Context, Result, bail, ensure};
 use flate2::Compression;
 use flate2::read::{GzDecoder, ZlibDecoder, ZlibEncoder};
-use std::collections::HashSet;
+use gourd_data::fast::HashSet;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -86,7 +86,7 @@ impl Region {
             used.resize(used.len().max(start + n), 0);
             used[start..start + n].iter_mut().for_each(|u| *u = u.saturating_add(1));
         }
-        Ok(Some(Region { file, path: path.to_owned(), header, used, freed: vec![], obsolete: HashSet::new(), dirty: false }))
+        Ok(Some(Region { file, path: path.to_owned(), header, used, freed: vec![], obsolete: HashSet::default(), dirty: false }))
     }
 
     fn external(&self, (x, z): ChunkPos) -> PathBuf {
@@ -245,7 +245,7 @@ mod tests {
         let path = temp("rewrite");
         assert!(Region::open(&path, false).unwrap().is_none());
         let mut r = Region::open(&path, true).unwrap().unwrap();
-        let mut want = std::collections::HashMap::new();
+        let mut want = gourd_data::fast::HashMap::default();
         for round in 0..300u64 {
             let p = ((round * 7 % 13) as i32, (round * 5 % 3) as i32);
             let d = noise(round, (round * 977 % 30000) as usize + 1);

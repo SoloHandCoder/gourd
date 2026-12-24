@@ -3,10 +3,10 @@
 use crate::entity::{Body, EntityId, distance};
 use crate::player::{GameMode, Player};
 use crate::server::Server;
+use gourd_data::fast::HashMap;
 use gourd_data::packet::play_s2c as s2c;
 use gourd_protocol::{Nbt, Packet, Text};
 use gourd_world::{BlockPos, ChunkPos};
-use std::collections::HashMap;
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -22,7 +22,7 @@ pub struct Viewer {
 }
 impl Default for Viewer {
     fn default() -> Self {
-        Self { effects: vec![], camera: None, waypoints: HashMap::new(), last_action: Instant::now(), stood: Default::default() }
+        Self { effects: vec![], camera: None, waypoints: HashMap::default(), last_action: Instant::now(), stood: Default::default() }
     }
 }
 impl Viewer {
@@ -116,7 +116,7 @@ fn update_waypoints(s: &mut Server) {
         for id in &viewers {
             let p = &s.players[id];
             let reach = crate::stats::attribute(&p.body, gourd_data::attribute::WAYPOINT_RECEIVE_RANGE);
-            let mut now = HashMap::new();
+            let mut now = HashMap::default();
             for (b, range, icon) in sources.iter().filter(|w| w.0.id != *id) {
                 let far = distance(b.pos, p.body.pos);
                 let ignored = b.passengers.contains(id) || far >= range.min(reach);

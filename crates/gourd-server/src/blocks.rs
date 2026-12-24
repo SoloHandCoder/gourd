@@ -20,10 +20,11 @@ pub mod usage;
 use crate::server::Server;
 use crate::world::World;
 use family::{Family, family, tagged};
+use gourd_data::fast::HashMap;
 use gourd_data::{State, block, flag, info, prop_int, prop_on, sound, state};
 use gourd_world::{BlockPos, ChunkPos, Dim, chunk::Cells};
 use shape::*;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 /// Offsets of the six faces: down up north south west east.
 pub const FACES: [BlockPos; 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
@@ -60,6 +61,10 @@ pub struct Updates {
     random: HashMap<ChunkPos, (u64, Vec<u16>)>,
 }
 impl Updates {
+    /// The blocks of a chunk are not the ones that were counted.
+    pub fn forget(&mut self, c: ChunkPos) {
+        self.random.remove(&c);
+    }
     pub fn count_random(&mut self, p: BlockPos, dim: Dim, old: State, new: State) {
         let (a, b) = (info(old).is(flag::RANDOM_TICKS), info(new).is(flag::RANDOM_TICKS));
         if a != b
@@ -246,7 +251,7 @@ fn appeared(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
 /// A sponge takes up to 64 blocks of water within 6 steps.
 fn soak(s: &mut Server, dim: Dim, p: BlockPos) {
     let mut queue = VecDeque::from([(p, 0)]);
-    let mut seen = std::collections::HashSet::from([p]);
+    let mut seen: gourd_data::fast::HashSet<BlockPos> = [p].into_iter().collect();
     let mut taken = 0;
     while let Some((q, depth)) = queue.pop_front() {
         for f in 0..6 {
@@ -368,16 +373,10 @@ pub fn melt(s: &mut Server, dim: Dim, p: BlockPos) {
 /// Picks random blocks in the chunks around players and lets them grow, spread, melt...
 fn random_ticks(s: &mut Server, dim: Dim) {
     let range = s.config.simulation_distance;
-    let mut near: Vec<ChunkPos> = vec![];
-    for p in s.players.values().filter(|p| p.body.dim == dim) {
-        let (cx, cz) = p.body.chunk();
-        near.extend((-range..=range).flat_map(|x| (-range..=range).map(move |z| (cx + x, cz + z))));
-    }
-    if near.is_empty() {
-        return;
-    }
-    near.sort_unstable();
-    near.dedup();
+    let centers = s.players.values().filter(|p| p.body.dim == dim).map(|p| p.body.chunk());
+    let near = &mut s.worlds[dim as usize].near[0];
+    near.update(centers, range);
+    let near = near.chunks();
     tick_chunks(s, dim, &near);
 }
 fn tick_chunks(s: &mut Server, dim: Dim, near: &[ChunkPos]) {
@@ -409,7 +408,9 @@ fn tick_chunks(s: &mut Server, dim: Dim, near: &[ChunkPos]) {
             }
         }
     }
-    updates.random.retain(|_, (used, _)| *used == now);
+    if now.is_multiple_of(100) {
+        updates.random.retain(|_, (used, _)| *used == now);
+    }
     for (p, st) in picked {
         if s.block(dim, p) == st {
             random_tick(s, dim, p, st);

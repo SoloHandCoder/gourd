@@ -2,6 +2,7 @@
 use super::path::{Space, space};
 use super::{spawn_with, table};
 use crate::entity::{Vec3, distance};
+use crate::near::Crowd;
 use crate::physics;
 use crate::server::Server;
 use crate::world::World;
@@ -10,7 +11,7 @@ use gourd_data::{
 };
 use gourd_protocol::{Nbt, compound};
 use gourd_world::{BlockEntity, BlockPos, Chunk, ChunkPos, Dim, Spawn as Entry};
-use rand::{Rng, SeedableRng, rngs::SmallRng};
+use rand::{Rng, SeedableRng, rngs::SmallRng, seq::IteratorRandom};
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -184,13 +185,13 @@ pub fn tick(s: &mut Server) {
 }
 
 fn natural(s: &mut Server, i: usize) {
-    let (w, dim, peaceful) = (&s.worlds[i], s.worlds[i].dim, s.difficulty() == 0);
+    let dim = s.worlds[i].dim;
     let watching = s.players.values().filter(|p| p.body.dim == dim && p.gamemode != crate::player::GameMode::Spectator);
-    let players: Vec<(Vec3, ChunkPos)> = watching.map(|p| (p.body.pos, p.body.chunk())).collect();
-    let reach = s.config.simulation_distance.min(8);
-    let mut near: Vec<ChunkPos> = players.iter().flat_map(|p| crate::chunks::area(p.1, reach)).filter(|c| w.chunks.contains_key(c)).collect();
-    near.sort_unstable();
-    near.dedup();
+    let players = Crowd::new(watching.clone().map(|p| p.body.pos));
+    s.worlds[i].near[1].update(watching.map(|p| p.body.chunk()), s.config.simulation_distance.min(8));
+    let (w, peaceful) = (&s.worlds[i], s.difficulty() == 0);
+    let mut near = w.near[1].chunks();
+    near.retain(|c| w.chunks.contains_key(c));
     if near.is_empty() {
         return;
     }
@@ -239,7 +240,7 @@ fn pack(
     (mut x, y, mut z): BlockPos,
     category: usize,
     darkness: i32,
-    players: &[(Vec3, ChunkPos)],
+    players: &Crowd,
     home: Option<Vec3>,
     rng: &mut SmallRng,
     born: &mut Vec<(u16, Vec3)>,
@@ -252,7 +253,7 @@ fn pack(
         z += rng.random_range(0..6) - rng.random_range(0..6);
         let at = [x as f64 + 0.5, y as f64, z as f64 + 0.5];
         let Some(c) = w.chunk_at((x, y, z)) else { continue };
-        let d = players.iter().map(|p| distance(p.0, at)).fold(f64::INFINITY, f64::min);
+        let d = players.distance(at);
         if !(24.0..128.0).contains(&d) || home.is_some_and(|h| distance(h, at) < 24.0) {
             continue;
         }
@@ -315,8 +316,8 @@ pub fn populate(c: &mut Chunk) {
 
 /// Now and then a trader with two llamas visits someone.
 fn wandering_trader(s: &mut Server) {
-    let Some(p) = s.players.values().find(|p| p.body.dim == Dim::Overworld) else { return };
     let mut rng = SmallRng::from_rng(&mut rand::rng());
+    let Some(p) = s.players.values().filter(|p| p.body.dim == Dim::Overworld).choose(&mut rng) else { return };
     let here = p.body.block_pos();
     if rng.random_range(0..10) > 0 || s.worlds[0].entities.values().any(|e| e.body.kind == e::WANDERING_TRADER) {
         return;

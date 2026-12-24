@@ -4,10 +4,10 @@ use crate::events::Event;
 use crate::progress::{Facts, Stat};
 use crate::server::Server;
 use crate::stats::component;
+use gourd_data::fast::HashMap;
 use gourd_data::{block_of, entity, in_tag, info, metadata, packet::play_s2c as s2c};
 use gourd_protocol::{ItemStack, Packet};
 use gourd_world::Dim;
-use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub struct ItemEntity {
@@ -66,7 +66,7 @@ pub fn tick(s: &mut Server) {
             move_item(s, d, *id);
         }
         // by block, so that merging and picking up only look at what is close
-        let mut cells: HashMap<(i32, i32, i32), Vec<EntityId>> = HashMap::new();
+        let mut cells: HashMap<(i32, i32, i32), Vec<EntityId>> = HashMap::default();
         for id in &ids {
             let e = &s.world(d).entities[id];
             if !e.removed {

@@ -22,13 +22,14 @@ use crate::stronghold::Stronghold;
 use crate::template::Bounds;
 use crate::temples::Temple;
 use crate::terrain::{Base, Terrain};
+use gourd_data::fast::HashMap;
 use gourd_data::{State, state};
 use gourd_protocol::Nbt;
 use gourd_world::chunk::{BlockEntity, Cells};
 use gourd_world::{BlockPos, ChunkPos, Spawn, StructureArea};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 /// How far a structure can reach from its chunk, in chunks.
@@ -319,7 +320,7 @@ impl Structures {
         let pools = Arc::new(Pools::new(Loader { heights: t.heights, seed: t.seed, biomes: None }));
         let mut counts = [0; STEPS.len()];
         let names: BTreeMap<&String, &Value> = WG["structure"].as_object().into_iter().flatten().collect();
-        let mut kinds: HashMap<&str, Arc<Kind>> = HashMap::new();
+        let mut kinds: HashMap<&str, Arc<Kind>> = HashMap::default();
         for (name, j) in names {
             let step = STEPS.iter().position(|s| j["step"] == *s).unwrap_or(4);
             let index = counts[step];
