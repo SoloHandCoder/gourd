@@ -218,11 +218,10 @@ fn well_fed_villagers_with_a_free_bed_have_a_child() {
     assert!(t.until(1500, |s| ids.iter().all(|i| s.mob(*i).unwrap().villager.as_ref().unwrap().life.bed.is_some())));
     // three each, and one on the ground for whoever comes first
     ids.iter().for_each(|i| t.change(*i, |v| v.life.bag = vec![ItemStack::new(item::BREAD, 3)]));
-    let p = t.pos(ids[0]);
+    let p = [me[0] + 6.0, FLOOR, me[2] - 2.0]; // out of the player's reach
     let loaf = t.s.drop_item(D, p, [0.0; 3], ItemStack::new(item::BREAD, 1), 0).unwrap();
     for _ in 0..20 {
-        let p = t.pos(ids[0]);
-        t.s.body_mut(loaf).into_iter().for_each(|b| b.pos = p);
+        [ids[0], loaf].into_iter().filter_map(|i| Some(t.s.body_mut(i)?.pos = p)).for_each(drop);
         t.ticks(1);
     }
     assert_eq!(carried(&t.s), 7, "they pick it up");
