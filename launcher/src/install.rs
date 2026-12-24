@@ -252,11 +252,13 @@ pub fn install_server(folder: &Folder, source: &Source, release: &Release, cance
         }
     };
     let line = |l: &str| {
-        if let Some(percent) = l.strip_suffix(" %").and_then(|p| p.parse::<f32>().ok()) {
+        // says nothing of the kind if the files are there already
+        if l.starts_with("Downloading") {
+            report(Step::Files, 0.0);
+        } else if let Some(percent) = l.strip_suffix(" %").and_then(|p| p.parse::<f32>().ok()) {
             report(Step::Files, percent.min(99.0) / 100.0);
         }
     };
-    report(Step::Files, 0.0);
     process::follow(&new, &folder.path, &["setup"], cancel, &line).inspect_err(|_| clean())?;
     report(Step::Files, 1.0);
     let done = put_in_place(folder, &new, report);

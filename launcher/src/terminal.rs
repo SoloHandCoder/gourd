@@ -119,12 +119,14 @@ fn server(folder: &Folder, source: &Source, release: &Release) -> Result<()> {
         if *last == (Some(step), percent) {
             return;
         }
+        let first = last.0 != Some(step);
         *last = (Some(step), percent);
         match step {
             Step::Download => print!("\r  Downloading ... {percent} %"),
             Step::Verify if percent == 0 => print!("\n  Checking the download ..."),
             Step::Verify => println!(" fine"),
             Step::Files if part < 1.0 => print!("\r  Downloading Minecraft's own files from Mojang ... {percent} %"),
+            Step::Files if first => println!("  Minecraft's own files are there already"),
             Step::Files => println!("\r  Downloading Minecraft's own files from Mojang ... done"),
             Step::Place => println!("  Server put in place"),
             Step::Settings => println!("  Plugins folder and settings are ready"),

@@ -269,6 +269,10 @@ fn a_server_that_does_not_run_is_replaced() {
     let Next::Update { release, from: None, server: true, .. } = folder.next(&Installed::Broken, &releases.source()) else { panic!() };
     install(&folder, &releases.source(), &release).unwrap();
     assert_eq!(folder.installed(), Installed::Yes(v("0.1.0")));
+    // once more, now with Minecraft's files in place
+    fs::write(folder.server(), "half a file").unwrap();
+    let said = terminal(&folder, &releases.url, "y\nn\n");
+    assert!(said.contains("files are there already") && !said.contains("from Mojang"), "{said}");
 }
 
 #[test]

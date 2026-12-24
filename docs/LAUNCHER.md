@@ -75,7 +75,7 @@ A release has these files. The launcher depends on their names:
 The launcher is a separate workspace in `launcher/`, so the server builds without it. It shares no code with the server and relies on this:
 
 - `gourd --version` prints `gourd <version> for Minecraft <version>`
-- `gourd setup` gets Minecraft's own files if they are missing, without touching those of other versions in `minecraft-data`. It prints its progress in lines like `40 %`. If it fails, it says why in one line that starts with `Error: Minecraft's own files`
+- `gourd setup` gets Minecraft's own files if they are missing, without touching those of other versions in `minecraft-data`. It prints a line that starts with `Downloading` if it has to download, and then its progress in lines like `40 %`. If it fails, it says why in one line that starts with `Error: Minecraft's own files`
 - `gourd init` writes `gourd.toml` if it is missing, and fails if the file can't be read
 - the console lines `Done! Online in <n> ms`, `Stopping`, `<name> joined from <address>`, `<name> left`, and the answer to `list`
 - with `GOURD_LAUNCHER` set, the server stops when its input ends, so it doesn't outlive a launcher that crashed
