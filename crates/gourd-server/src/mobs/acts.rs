@@ -12,12 +12,14 @@ use gourd_protocol::{ItemStack, Packet};
 use gourd_world::BlockPos;
 use rand::random_range;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     /// Melee hit.
     Hit(EntityId),
     /// The environment hurts the mob itself.
     Hurt(u16, f32),
+    /// Too many press against it: these.
+    Crush(Vec<EntityId>),
     /// Catches fire for some ticks.
     Burn(i32),
     Shoot(Shot, EntityId),
@@ -59,6 +61,13 @@ fn act(s: &mut Server, id: EntityId, a: Act) {
     match a {
         Act::Hit(t) => hit(s, id, t),
         Act::Hurt(kind, amount) => drop(hurt(s, id, amount, Cause::new(kind))),
+        Act::Crush(mut crowd) => {
+            // others of the crowd may have been crushed in this tick, which makes room
+            crowd.retain(|c| s.entity(*c).is_none_or(|e| !e.removed && e.mob().is_none_or(super::Mob::alive)));
+            if crowd.len() >= s.rules.max_entity_cramming.max(1) as usize {
+                hurt(s, id, 6.0, Cause::new(gourd_data::damage_type::CRAMMING));
+            }
+        }
         Act::Burn(ticks) => survival::ignite(s, id, ticks),
         Act::Shoot(shot, t) => shoot(s, id, shot, t),
         Act::Explode(power) => {

@@ -159,8 +159,8 @@ fn crowd(k: &mut Brain) {
     if !k.each(2) || k.b.kind == e::BAT {
         return;
     }
-    if k.s.crammed(k.b) {
-        k.act(super::Act::Hurt(gourd_data::damage_type::CRAMMING, 6.0));
+    if let Some(crowd) = k.s.crammed(k.b) {
+        k.act(super::Act::Crush(crowd));
     }
     if k.b.vehicle.is_some() || !k.b.passengers.is_empty() {
         return;

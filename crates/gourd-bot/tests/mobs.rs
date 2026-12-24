@@ -373,7 +373,8 @@ fn crowds_crush() {
     t.s.rules.max_entity_cramming = 24;
     t.ticks(400);
     let left = t.count(e::CHICKEN);
-    assert!((18..=24).contains(&left), "{left}");
+    // it stops as soon as there is room, not everybody touches everybody else
+    assert!((24..=34).contains(&left), "{left}");
 }
 
 #[test]
@@ -512,6 +513,41 @@ fn sleepers_leave_a_stopped_clock_alone() {
         t.s.players.get_mut(&me).unwrap().vitals.sleeping = Some(((2, -60, 1), 100));
         gourd_server::sleep::tick(&mut t.s);
         assert_eq!((t.s.day_time, t.s.players[&me].vitals.sleeping), (after, None));
+    }
+}
+
+#[test]
+fn hazards_hurt_near_players_and_in_forced_chunks() {
+    let mut t = Sim::new(|_| {});
+    let far = (60, 60);
+    t.s.world_mut(D).forced.insert(far);
+    t.s.load_chunk_now(D, far);
+    for (x, z) in [(0, 0), (far.0 * 16, far.1 * 16)] {
+        let pit = |t: &mut Sim, at: i32, block| {
+            for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+                // walls keep the cow and the fluids where they are
+                let st = if (dx, dz) == (0, 0) { block } else { state::GLASS };
+                (0..3).for_each(|y| _ = t.s.world_mut(D).set_raw((x + at + dx, -60 + y, z + 8 + dz), st));
+            }
+        };
+        let mut cows = vec![];
+        for (i, block) in [state::DIRT, state::LAVA, state::FIRE, state::CACTUS, state::WATER].into_iter().enumerate() {
+            let at = 1 + 3 * i as i32;
+            pit(&mut t, at, block);
+            cows.push((block, t.spawn(e::COW, (x + at) as f64 + 0.5, z as f64 + 8.5)));
+        }
+        let void = t.spawn(e::COW, x as f64 + 1.5, z as f64 + 1.5);
+        t.s.entity_mut(void).unwrap().body.pos[1] = -140.0;
+        cows.push((state::AIR, void));
+        // cows that think swim up to breathe
+        cows.iter().for_each(|c| t.s.entity_mut(c.1).unwrap().body.marks |= gourd_server::entity::mark::NO_AI);
+        let mut unhurt: std::collections::HashSet<_> = cows.iter().map(|c| c.1).collect();
+        for _ in 0..25 {
+            t.ticks(20);
+            unhurt.retain(|id| t.s.mob(*id).is_some_and(|m| m.health >= 10.0));
+        }
+        let unhurt: Vec<_> = cows.iter().filter(|c| unhurt.contains(&c.1)).map(|c| gourd_data::block_of(c.0).name).collect();
+        assert!(unhurt.is_empty(), "at {x} {z}: {unhurt:?}");
     }
 }
 

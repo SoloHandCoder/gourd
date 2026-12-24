@@ -122,14 +122,18 @@ impl Senses {
         }
         out
     }
-    /// Is somebody being crushed by the crowd right now? To be asked every other tick: it hurts one time in two.
-    pub fn crammed(&self, b: &Body) -> bool {
+    /// The crowd that crushes somebody right now. To be asked every other tick: it hurts one time in two.
+    pub fn crammed(&self, b: &Body) -> Option<Vec<EntityId>> {
         let (half, height) = (b.ty().width * b.scale / 2.0, b.ty().height * b.scale);
         let touches = |s: &&Snap| {
             let gap = (s.pos[0] - b.pos[0]).abs().max((s.pos[2] - b.pos[2]).abs());
             s.id != b.id && !s.riding && gap < half + s.half && b.pos[1] < s.pos[1] + s.height && s.pos[1] < b.pos[1] + height
         };
-        self.cramming > 0 && self.near(b.pos, half + 1.5).filter(touches).take(self.cramming).count() == self.cramming && rand::random()
+        if self.cramming == 0 || rand::random() {
+            return None;
+        }
+        let crowd: Vec<_> = self.near(b.pos, half + 1.5).filter(touches).map(|s| s.id).collect();
+        (crowd.len() >= self.cramming).then_some(crowd)
     }
     pub fn get(&self, id: EntityId) -> Option<&Snap> {
         self.by_id.get(&id).map(|i| &self.all[*i as usize])

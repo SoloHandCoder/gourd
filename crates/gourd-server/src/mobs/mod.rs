@@ -195,8 +195,8 @@ pub fn tick(s: &mut Server) {
         }
         let w = &mut s.worlds[i];
         if s.tick.is_multiple_of(2) {
-            let crushed = s.players.values().filter(|p| p.body.dim == w.dim && !p.dead && p.can_be_hurt() && senses.crammed(&p.body));
-            acts.extend(crushed.map(|p| (p.body.id, Act::Hurt(gourd_data::damage_type::CRAMMING, 6.0))));
+            let there = s.players.values().filter(|p| p.body.dim == w.dim && !p.dead && p.can_be_hurt());
+            acts.extend(there.filter_map(|p| Some((p.body.id, Act::Crush(senses.crammed(&p.body)?)))));
         }
         // taken out so they can change while looking at the world around them, but not at each other
         let mut entities = std::mem::take(&mut w.entities);
