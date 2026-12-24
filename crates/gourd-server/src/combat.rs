@@ -34,7 +34,8 @@ pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
     if let Some((part, _)) = part {
         crate::bosses::aim(s, target, part);
     }
-    if crate::bosses::crystal::strike(s, target, Cause::by(damage_type::PLAYER_ATTACK, attacker)) {
+    let cause = Cause::by(damage_type::PLAYER_ATTACK, attacker);
+    if crate::devices::hurt(s, target, 1.0, cause).is_some() || crate::bosses::crystal::strike(s, target, cause) {
         return;
     }
     if deflect(s, attacker, target) || !crate::survival::is_living(s, target) {
@@ -218,6 +219,7 @@ pub fn prime_tnt(s: &mut Server, dim: Dim, pos: BlockPos, fuse: i32, owner: Opti
     b.meta.set(metadata::PRIMED_TNT_DATA_FUSE_ID, |m| m.varint(fuse));
     b.meta.set(metadata::PRIMED_TNT_DATA_BLOCK_STATE_ID, |m| m.varint(state::TNT as i32));
     s.sound(dim, at, sound::ENTITY_TNT_PRIMED, 4, 1.0, 1.0, None);
+    crate::devices::vibration::emit(s, dim, gourd_data::game_event::PRIME_FUSE, at, owner);
     s.spawn(b, Kind::Tnt { fuse, owner })
 }
 
@@ -275,6 +277,7 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
     let blocks = if by_mob && !s.rules.mob_griefing { Default::default() } else { blasted(s, dim, pos, power, soft) };
     let cause = Cause { kind: damage, attacker: blame(s, dim, source), direct: source };
     push_entities(s, dim, pos, power as f64, source, Some(cause), 1.0);
+    crate::devices::vibration::emit(s, dim, gourd_data::game_event::EXPLODE, pos, cause.attacker);
 
     let mut drops: Vec<(BlockPos, ItemStack)> = vec![];
     for &p in &blocks {
@@ -288,9 +291,9 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
             prime_tnt(s, dim, p, rand::random_range(10..30), cause.attacker);
             continue;
         }
-        let ctx = crate::loot::Context { block: state, explosion: (!tnt).then_some(power), ..Default::default() };
-        let mut dropped = if b.loot.is_empty() { vec![] } else { crate::loot::roll(b.loot, ctx) };
-        dropped.iter_mut().for_each(|i| crate::containers::keep_contents(s, dim, p, i));
+        let ctx =
+            crate::loot::Context { block: state, explosion: (!tnt).then_some(power), data: crate::devices::entity(s, dim, p), ..Default::default() };
+        let dropped = if b.loot.is_empty() { vec![] } else { crate::loot::roll(b.loot, ctx) };
         s.set_block(dim, p, 0);
         for mut i in dropped {
             // few big stacks instead of hundreds of single items
@@ -411,7 +414,7 @@ fn push_entities(s: &mut Server, dim: Dim, pos: Vec3, power: f64, source: Option
     for (id, impact, push) in list {
         if let Some(cause) = cause {
             let damage = damage_at(impact);
-            if crate::bosses::crystal::strike(s, id, cause) {
+            if crate::devices::hurt(s, id, damage as f32, cause).is_some() || crate::bosses::crystal::strike(s, id, cause) {
                 continue;
             }
             if crate::survival::is_living(s, id) {
@@ -426,7 +429,7 @@ fn push_entities(s: &mut Server, dim: Dim, pos: Vec3, power: f64, source: Option
         if s.players.get(&id).is_some_and(|p| p.flying || p.dead) {
             continue;
         }
-        if let Some(b) = s.body_mut(id) {
+        if let Some(b) = s.body_mut(id).filter(|b| b.block.is_none()) {
             (0..3).for_each(|i| b.vel[i] += push[i]);
             b.push = true;
         }

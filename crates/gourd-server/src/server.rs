@@ -30,6 +30,8 @@ pub struct Server {
     /// Changed chunks still to be written by the running autosave.
     pub(crate) save_queue: Vec<(Dim, ChunkPos)>,
     pub weather: crate::weather::Weather,
+    /// The player whose packet is being handled: whoever makes the noise that `devices/vibration.rs` reports.
+    pub(crate) actor: Option<EntityId>,
     pub generator: Arc<dyn Generator>,
     pub storage: Arc<dyn Storage>,
     /// Spawner blocks near players, looked up once a second.
@@ -135,6 +137,7 @@ impl Server {
             weather: level.weather,
             spawners: vec![],
             commands: Default::default(),
+            actor: None,
             captured: Default::default(),
             access: crate::access::Access::load(&config),
             rules: crate::rules::Rules { pvp: config.pvp, ..crate::rules::Rules::load(&config) },
@@ -210,10 +213,12 @@ impl Server {
                     let _ = reply.send(self.run_captured(line.trim().trim_start_matches('/')));
                 }
                 NetEvent::Packet { conn, data } => {
-                    if let Some(id) = self.conns.get(&conn).copied()
-                        && let Err(e) = self.handle_packet(id, &data)
-                    {
-                        self.kick(id, Text::plain(format!("Bad packet: {e}")));
+                    if let Some(id) = self.conns.get(&conn).copied() {
+                        self.actor = Some(id);
+                        if let Err(e) = self.handle_packet(id, &data) {
+                            self.kick(id, Text::plain(format!("Bad packet: {e}")));
+                        }
+                        self.actor = None;
                     }
                 }
             }
@@ -233,6 +238,7 @@ impl Server {
         crate::bosses::tick(self);
         crate::combat::tick(self);
         crate::survival::tick(self);
+        crate::devices::tick(self);
         crate::containers::tick(self);
         crate::portals::tick(self);
         crate::plugins::tick(self);

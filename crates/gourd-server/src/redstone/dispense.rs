@@ -164,7 +164,12 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             let slots = match block_of(st).class {
                 "FurnaceBlock" | "SmokerBlock" | "BlastFurnaceBlock" if src.dir == DOWN => 0..1,
                 "FurnaceBlock" | "SmokerBlock" | "BlastFurnaceBlock" => 1..2,
-                "JukeboxBlock" | "LecternBlock" | "CampfireBlock" => return Pass,
+                "LecternBlock" | "CampfireBlock" => return Pass,
+                "JukeboxBlock" | "ChiseledBookShelfBlock" => {
+                    let one = stack.take(1);
+                    let rest = crate::containers::insert(s, dim, target, src.dir ^ 1, one);
+                    return if rest.is_empty() { Done(stack) } else { Stop };
+                }
                 _ => 0..size,
             };
             let one = stack.take(1);
@@ -201,6 +206,7 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
         "fill_bottle" => {
             if prop_int(st, "honey_level") >= 5 {
                 s.set_block(dim, target, with(st, "honey_level", "0"));
+                crate::devices::hive::harvested(s, dim, target, None);
                 exchange(s, src, stack, ItemStack::new(item::HONEY_BOTTLE, 1))
             } else if info(st).fluid_kind() == 1 {
                 exchange(s, src, stack, water_bottle())
@@ -278,6 +284,23 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             let Some(waxed) = gourd_data::parse_state(&format!("waxed_{}", gourd_data::strip_ns(&text))) else { return Pass };
             s.set_block(dim, target, waxed);
             s.level_event(dim, target, 3003, 0, None);
+            less(stack)
+        }
+        "spawn_golem_from_carved_pumpkin" => {
+            if st != 0 || !crate::golems::wants_head(s, dim, target) {
+                return Pass;
+            }
+            s.set_block(dim, target, state::CARVED_PUMPKIN);
+            less(stack)
+        }
+        "spawn_wither_from_wither_skeleton_skull" => {
+            if st != 0 || !crate::bosses::wants_skull(s, dim, target) {
+                return Pass;
+            }
+            // looks where the dispenser points
+            let turn = [0, 0, 0, 8, 4, 12][src.dir];
+            s.set_block(dim, target, with(state::WITHER_SKELETON_SKULL, "rotation", &turn.to_string()));
+            crate::bosses::skull_placed(s, dim, target);
             less(stack)
         }
         "equip" => {

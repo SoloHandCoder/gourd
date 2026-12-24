@@ -101,6 +101,7 @@ impl Server {
         if self.players[&id].creative() {
             crate::containers::creative_break(self, dim, pos, state);
         }
+        let state = crate::devices::crack(self, id, dim, pos, state);
         crate::loot::block_broken(self, id, dim, pos, state);
         // in creative mode the other half of a door or bed must not drop anything
         let half = shape::other_half(state).map(|f| offset(pos, f)).filter(|q| shape::same_block(self.block(dim, *q), state));
@@ -113,6 +114,7 @@ impl Server {
             self.set_block(dim, pos, shape::fluid_of(state));
         }
         self.level_event(dim, pos, 2001, state as i32, Some(id));
+        crate::devices::vibration::emit_on(self, dim, gourd_data::game_event::BLOCK_DESTROY, crate::blocks::center(pos), Some(id), state);
         true
     }
 
@@ -132,11 +134,13 @@ impl Server {
         }
         let p = &self.players[&id];
         let holds = (0..2).any(|h| !p.inventory.slots[p.inventory.hand_slot(h)].is_empty());
+        let before = self.block(dim, pos);
         let held = p.inventory.slots[p.inventory.hand_slot(hand)].clone();
         let block_did = !(p.sneaking && holds) && usage::use_on(self, id, hand, dim, pos, face, cursor);
         let item_did = !block_did
             && (usage::item_on_block(self, id, hand, dim, pos, face)
                 || crate::maps::use_on(self, id, hand, pos)
+                || crate::devices::use_entity_item(self, id, hand, pos, face)
                 || crate::mobs::use_item_on_block(self, id, hand, pos, face)
                 || crate::bosses::crystal::place(self, id, hand, pos)
                 || self.place_block(id, hand, pos, face, cursor)
@@ -147,6 +151,8 @@ impl Server {
         if !block_did && !item_did {
             self.resend(id, pos);
             self.resend(id, target);
+        } else if self.block(dim, pos) != before {
+            crate::devices::vibration::emit(self, dim, gourd_data::game_event::BLOCK_CHANGE, crate::blocks::center(pos), Some(id));
         }
     }
 
@@ -162,6 +168,7 @@ impl Server {
         }
         let Some(block) = gourd_data::block_for_item(item.id) else { return false };
         let Some((pos, state)) = usage::placement(self, id, block, clicked, face, cursor) else { return false };
+        let state = crate::devices::with_item_state(state, &item);
         if self.blocked_by_entity(dim, pos, state) {
             return false;
         }
@@ -179,7 +186,8 @@ impl Server {
         }
         usage::put(self, dim, pos, state);
         usage::placed(self, id, dim, pos, state);
-        crate::containers::placed(self, dim, pos, &item);
+        crate::devices::placed(self, dim, pos, &item);
+        crate::devices::vibration::emit_on(self, dim, gourd_data::game_event::BLOCK_PLACE, crate::blocks::center(pos), Some(id), state);
         crate::progress::placed(self, id, &item, pos);
         crate::bosses::skull_placed(self, dim, pos);
         true
@@ -210,13 +218,16 @@ impl Server {
             crate::survival::use_item(self, id, hand);
         }
     }
-    pub fn interact_entity(&mut self, id: EntityId, target: EntityId, hand: i32) {
+    /// `height` is where the target was clicked, above its feet.
+    pub fn interact_entity(&mut self, id: EntityId, target: EntityId, hand: i32, height: f64) {
         let (Some(p), Some(t)) = (self.players.get(&id), self.body(target)) else { return };
         if crate::entity::distance(p.body.eye(), t.pos) > REACH + 2.0 {
             return;
         }
         let held = p.inventory.slots[p.inventory.hand_slot(hand)].clone();
-        if self.allowed(Event::InteractEntity { player: id, target, cancelled: false }) && crate::mobs::interact(self, id, target, hand) {
+        if self.allowed(Event::InteractEntity { player: id, target, cancelled: false })
+            && (crate::devices::interact(self, id, target, hand, height) || crate::mobs::interact(self, id, target, hand))
+        {
             let facts = crate::progress::Facts { item: Some(&held), entity: Some(target), ..Default::default() };
             crate::progress::trigger(self, id, "player_interacted_with_entity", facts);
         }

@@ -28,6 +28,7 @@ pub struct World {
     /// Chunks being loaded or generated.
     pub pending: HashSet<ChunkPos>,
     pub redstone: crate::redstone::Data,
+    pub devices: crate::devices::Data,
     /// Nether portal blocks by chunk, also of chunks that were unloaded since. Missing chunks were never looked at.
     pub portals: HashMap<ChunkPos, Vec<BlockPos>>,
     /// Chunks to keep loaded until a tick, see `Server::hold_chunks`.
@@ -55,6 +56,7 @@ impl World {
             sign_editors: HashMap::new(),
             pending: HashSet::new(),
             redstone: Default::default(),
+            devices: Default::default(),
             portals: HashMap::new(),
             held: HashMap::new(),
             unknown_entities: HashMap::new(),

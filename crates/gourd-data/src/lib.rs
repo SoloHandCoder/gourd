@@ -60,6 +60,11 @@ json!(
     "variants.json"
 );
 json!(DIMENSION_TYPES, "dimension_types.json");
+json!(
+    /// Details of jukebox songs, goat horn instruments, paintings and trial spawners, by registry and name.
+    DEVICES,
+    "devices.json"
+);
 json!(REGISTRIES_JSON, "registries.json");
 
 #[derive(Clone, Copy, Debug, PartialEq)]

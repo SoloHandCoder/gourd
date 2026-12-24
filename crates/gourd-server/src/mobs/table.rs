@@ -521,7 +521,8 @@ fn define(t: &Entity) -> Def {
         "zoglin" => d.targets = vec![Revenge(false), Players, Any(ZOMBIE_PREY)],
         "warden" => {
             d.goals = vec![Melee(1.2), Wander(0.5, 120)];
-            d.targets = vec![Revenge(false), Players];
+            // blind: `devices/sculk.rs` gives it targets by what it hears
+            d.targets = vec![Revenge(false)];
             d.keeps = true;
         }
         "creaking" => {

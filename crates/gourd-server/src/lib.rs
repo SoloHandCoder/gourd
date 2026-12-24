@@ -13,6 +13,7 @@ pub mod config;
 pub mod containers;
 pub mod crafting;
 pub mod crypto;
+pub mod devices;
 pub mod effects;
 pub mod entity;
 pub mod events;
