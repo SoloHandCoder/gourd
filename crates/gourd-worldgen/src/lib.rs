@@ -6,28 +6,45 @@ mod biome;
 mod blocks;
 mod carver;
 mod caves;
+mod city;
+mod connect;
 mod data;
 mod decorate;
 mod density;
 mod features;
+mod fortress;
+mod jigsaw;
+mod kit;
+mod mansion;
 mod material;
+mod mineshaft;
+mod monument;
 mod noise;
 mod placement;
+mod portal;
 mod providers;
 mod region;
 mod rng;
+mod ruins;
 mod sculk;
 mod shapes;
+mod sketch;
+mod stronghold;
+mod structure;
+mod template;
+mod temples;
 mod terrain;
 mod tree;
 
+use data::WG;
 use decorate::{AROUND, Decorations};
 use density::{Scratch, Vol};
-use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator};
+use gourd_world::{BlockPos, Chunk, ChunkPos, Dim, Generator, StructureArea};
 use region::Diff;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use structure::{Beard, Structures};
 use terrain::{Base, Terrain};
 
 /// A seed as typed by a user: a number, or any text. `None` when empty, meaning a random one.
@@ -47,6 +64,7 @@ pub struct NormalGenerator {
 struct World {
     terrain: Terrain,
     decorations: OnceLock<Decorations>,
+    structures: OnceLock<Structures>,
     bases: Cache<Base>,
     diffs: Cache<[Diff; 9]>,
 }
@@ -83,7 +101,16 @@ impl<T> Cache<T> {
 
 impl World {
     fn base(&self, pos: ChunkPos) -> Arc<Base> {
-        self.bases.get(pos, || self.terrain.base(pos))
+        self.bases.get(pos, || {
+            let structures = self.structures();
+            let around = structures.around(&self.terrain, pos);
+            let mut b = self.terrain.base(pos, Beard::new(&around, pos).as_ref());
+            structures.build(&self.terrain, &around, &mut b);
+            b
+        })
+    }
+    fn structures(&self) -> &Structures {
+        self.structures.get_or_init(|| Structures::new(&self.terrain))
     }
     fn decorations(&self) -> &Decorations {
         self.decorations.get_or_init(|| Decorations::new(&self.terrain))
@@ -97,14 +124,44 @@ impl World {
     fn chunk(&self, (x, z): ChunkPos) -> Chunk {
         let own = self.diff((x, z));
         let others = AROUND.map(|(dx, dz)| (self.diff((x + dx, z + dz)), ((1 - dz) * 3 + 1 - dx) as usize));
-        decorate::finish(&self.terrain, &self.base((x, z)), &own[4], std::array::from_fn(|i| &others[i].0[others[i].1]))
+        let base = self.base((x, z));
+        let mut c = decorate::finish(&self.terrain, &base, &own[4], std::array::from_fn(|i| &others[i].0[others[i].1]));
+        self.connect(&mut c, &base.extras.joints);
+        c
+    }
+    /// Joins fences and the like of structures with what is next to them, also in other chunks.
+    fn connect(&self, c: &mut Chunk, joints: &[BlockPos]) {
+        for &p in joints {
+            let get = |(x, y, z): BlockPos| {
+                let (pos, y_in) = ((x >> 4, z >> 4), y - self.terrain.dim.min_y());
+                if pos == c.pos {
+                    c.get(x, y, z)
+                } else if (0..self.terrain.dim.height()).contains(&y_in) {
+                    self.base(pos).states[(y_in >> 4) as usize].get(((y_in & 15) << 8 | (z & 15) << 4 | x & 15) as usize)
+                } else {
+                    gourd_data::state::AIR
+                }
+            };
+            let old = get(p);
+            if connect::connects(old) {
+                let new = connect::settle(old, p, &get);
+                if new != old {
+                    c.set(p.0, p.1, p.2, new);
+                }
+            }
+        }
     }
 }
 
 impl NormalGenerator {
     pub fn new(seed: i64) -> Self {
-        let dims =
-            Dim::ALL.map(|d| World { terrain: Terrain::new(d, seed), decorations: OnceLock::new(), bases: Cache::new(400), diffs: Cache::new(600) });
+        let dims = Dim::ALL.map(|d| World {
+            terrain: Terrain::new(d, seed),
+            decorations: OnceLock::new(),
+            structures: OnceLock::new(),
+            bases: Cache::new(400),
+            diffs: Cache::new(600),
+        });
         Self { dims }
     }
 
@@ -125,6 +182,23 @@ impl NormalGenerator {
 impl Generator for NormalGenerator {
     fn generate(&self, dim: Dim, pos: ChunkPos) -> Chunk {
         self.dims[dim as usize].chunk(pos)
+    }
+    fn locate(&self, dim: Dim, what: &str, from: BlockPos, radius: i32) -> Option<BlockPos> {
+        self.locate_except(dim, what, from, radius, &|_| false)
+    }
+    fn locate_except(&self, dim: Dim, what: &str, from: BlockPos, radius: i32, skip: &dyn Fn(BlockPos) -> bool) -> Option<BlockPos> {
+        let w = &self.dims[dim as usize];
+        let what = gourd_data::strip_ns(what);
+        let tag = what.strip_prefix('#').map(|t| &WG["structure_tag"][gourd_data::strip_ns(t)]);
+        let wanted = |name: &str| match tag {
+            Some(t) => t.as_array().is_some_and(|t| t.iter().any(|n| n == name)),
+            None => name == what,
+        };
+        w.structures().locate(&w.terrain, &wanted, from, radius, skip)
+    }
+    fn structures(&self, dim: Dim, pos: ChunkPos) -> Vec<StructureArea> {
+        let w = &self.dims[dim as usize];
+        w.structures().areas(&w.terrain, pos)
     }
     fn biome_map(&self, dim: Dim, (x, y, z): BlockPos, step: i32, size: usize) -> Option<Vec<u16>> {
         let v = Vol { size: [size, 1, size], min: [x, y & !3, z], step: [step; 3] };
@@ -171,7 +245,7 @@ mod tests {
     fn features_are_known() {
         let g = NormalGenerator::new(1);
         let missing: Vec<_> = g.dims.iter().flat_map(|w| w.decorations().missing(&w.terrain)).collect();
-        assert_eq!(missing, ["rooted_sulfur_spring", "fossil_upper", "fossil_lower", "desert_well"]);
+        assert!(missing.is_empty(), "{missing:?}");
     }
 
     #[test]
@@ -224,7 +298,7 @@ mod tests {
             let pos = ((i % 60 - 30) * 50, (i / 60 - 30) * 50);
             *s = Scratch::default();
             if t.climate(pos.0 * 16, pos.1 * 16, s)[0] > 0.5 && t.biomes(pos, s)[8..14].iter().any(has) {
-                (-1..=1).for_each(|d| drop(t.base((pos.0 + d, pos.1))));
+                (-1..=1).for_each(|d| drop(t.base((pos.0 + d, pos.1), None)));
                 found += 1;
             }
         }

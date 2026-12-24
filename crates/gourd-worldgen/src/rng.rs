@@ -96,6 +96,10 @@ impl Rng {
             Kind::Xoro(lo, hi) | Kind::XoroBits(lo, hi) => (step(lo, hi) >> (64 - n)) as i32,
         }
     }
+    /// Any number at all.
+    pub fn next_int(&mut self) -> i32 {
+        self.bits(32)
+    }
     pub fn long(&mut self) -> i64 {
         match &mut self.kind {
             Kind::Xoro(lo, hi) => step(lo, hi) as i64,

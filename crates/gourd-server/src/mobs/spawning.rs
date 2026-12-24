@@ -9,7 +9,7 @@ use gourd_data::{
     Aabb, BIOMES, State, block, block_entity, block_in_tag, entity as e, entity_type, flag, id_of, in_tag, info, registry, state, strip_ns,
 };
 use gourd_protocol::{Nbt, compound};
-use gourd_world::{BlockEntity, BlockPos, Chunk, ChunkPos, Dim};
+use gourd_world::{BlockEntity, BlockPos, Chunk, ChunkPos, Dim, Spawn as Entry};
 use rand::{Rng, SeedableRng, rngs::SmallRng};
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -26,13 +26,6 @@ const CATEGORIES: [(&str, usize, u64); 7] = [
 ];
 const CREATURE: usize = 1;
 
-#[derive(Debug)]
-struct Entry {
-    kind: u16,
-    weight: u32,
-    min: i32,
-    max: i32,
-}
 struct Biome {
     lists: [Vec<Entry>; CATEGORIES.len()],
     /// Chance for each further pack when a chunk is generated.
@@ -264,7 +257,8 @@ fn pack(
             continue;
         }
         let biome = c.biome(x, y, z);
-        let list = &LISTS[biome as usize].lists[category];
+        let own = c.structures.iter().find_map(|a| a.spawns(CATEGORIES[category].0, (x, y, z), c.get(x, y - 1, z)));
+        let list = own.unwrap_or(&LISTS[biome as usize].lists[category]);
         let (e, left) = match entry {
             Some(e) => e,
             None => {
@@ -393,6 +387,7 @@ fn run_spawners(s: &mut Server) {
             let Some(c) = w.chunk_at(p) else { continue };
             let (sky, block) = c.light(p.0, p.1, p.2);
             let dark = (sky as i32 - sky_darkness(s.day_time)).max(block as i32) <= 7;
+            let dark = dark || matches!(kind, e::BLAZE | e::MAGMA_CUBE | e::SILVERFISH); // they do not mind light
             if room(w, kind, at) && (dark || entity_type(kind).category != "monster") {
                 spawn_with(s, dim, at, kind, |_, _| {});
                 s.level_event(dim, pos, 2004, 0, None);

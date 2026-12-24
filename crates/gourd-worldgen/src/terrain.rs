@@ -8,6 +8,7 @@ use crate::material::{Material, Painter};
 use crate::noise::Stack;
 use crate::providers::Heights;
 use crate::rng::{Positional, Rng};
+use crate::structure::{Beard, Extras};
 use gourd_data::{BIOMES, State, info, state, strip_ns};
 use gourd_world::chunk::Cells;
 use gourd_world::{ChunkPos, Dim};
@@ -56,6 +57,8 @@ pub struct Base {
     pub kinds: Vec<u16>,
     /// Fluids that should start flowing.
     pub flows: Vec<(i32, i32, i32)>,
+    /// What came with structures; the heights above don't know about them.
+    pub extras: Extras,
 }
 
 /// Whether a block counts for the ocean floor height.
@@ -117,6 +120,10 @@ impl Terrain {
         }
     }
 
+    /// Random numbers that don't belong to a feature, for a chunk that is being decorated.
+    pub fn region_random(&self, chunk: ChunkPos) -> Rng {
+        self.graph.random.id("worldgen_region_random").positional().at(chunk.0 * 16, 0, chunk.1 * 16)
+    }
     /// Biomes the dimension can have, in the order their features are numbered.
     pub fn possible_biomes(&self) -> Vec<u16> {
         match &self.biomes {
@@ -127,6 +134,32 @@ impl Terrain {
     /// The climate of a column: temperature, vegetation, continents, erosion, ridges.
     pub fn climate(&self, x: i32, z: i32, s: &mut Scratch) -> [f32; 5] {
         self.climate.map(|c| self.graph.at(c, [x, 0, z], s))
+    }
+
+    /// Biome of the 4x4x4 cell a block is in.
+    pub fn biome_at(&self, (x, y, z): (i32, i32, i32)) -> u16 {
+        self.cells(&Vol { size: [1; 3], min: [x & !3, y & !3, z & !3], step: [4; 3] }, &mut Scratch::default())[0]
+    }
+    /// Biomes of a square of 4x4 cells at height 0, by z, then x.
+    pub fn biome_map(&self, [x, z]: [i32; 2], size: usize) -> Vec<u16> {
+        let v = Vol { size: [size, 1, size], min: [x * 4, 0, z * 4], step: [4; 3] };
+        let cells = self.cells(&v, &mut Scratch::default());
+        (0..size * size).map(|i| cells[(i % size) * size + i / size]).collect()
+    }
+    /// What fills a column that nothing has been built on; `SOLID` for all kinds of ground.
+    pub fn column_at(&self, x: i32, z: i32, s: &mut Scratch) -> Vec<State> {
+        let min = self.heights.min;
+        let height = (self.heights.max - min + 1) as usize;
+        let v = Vol::blocks([1, height, 1], [x, min, z]);
+        let density = self.graph.sample(self.density, &v, s);
+        let mut aquifer = Aquifer::new(&self.graph, self.aquifer.as_ref(), self.sea, &v, s);
+        density.iter().enumerate().map(|(y, d)| aquifer.at(x, min + y as i32, z, *d as f64, s)).collect()
+    }
+    /// First free y above such a column, and above its ground.
+    pub fn tops_at(&self, x: i32, z: i32, s: &mut Scratch) -> [i32; 2] {
+        let c = self.column_at(x, z, s);
+        let top = |test: fn(State) -> bool| c.iter().rposition(|b| test(*b)).map_or(self.heights.min, |y| self.heights.min + y as i32 + 1);
+        [top(|b| b != state::AIR), top(|b| b == SOLID)]
     }
 
     /// Biomes of 4x4x4 cells ordered x, z, y.
@@ -236,7 +269,7 @@ impl Terrain {
         m
     }
 
-    pub fn base(&self, pos: ChunkPos) -> Base {
+    pub fn base(&self, pos: ChunkPos, beard: Option<&Beard>) -> Base {
         let s = &mut Scratch::default();
         let biomes = self.biomes(pos, s);
         let mut kinds: Vec<u16> = vec![];
@@ -252,7 +285,18 @@ impl Terrain {
         let min = self.heights.min;
         let height = (self.heights.max - min + 1) as usize;
         let v = Vol::blocks([16, height, 16], [x0, min, z0]);
-        let density = self.graph.sample(self.density, &v, s);
+        let mut density = self.graph.sample(self.density, &v, s);
+        if let Some(b) = beard {
+            let d = std::rc::Rc::make_mut(&mut density);
+            for x in 0..16 {
+                for z in 0..16 {
+                    let (bx, bz) = (x0 + x as i32, z0 + z as i32);
+                    for y in b.reach.min[1].max(min)..=b.reach.max[1].min(self.heights.max) {
+                        d[v.index(x, (y - min) as usize, z)] += b.at(bx, y, bz);
+                    }
+                }
+            }
+        }
         let mut aquifer = Aquifer::new(&self.graph, self.aquifer.as_ref(), self.sea, &v, s);
         let mask = self.mask(pos);
 
@@ -392,7 +436,7 @@ impl Terrain {
             .chunks_exact(4096)
             .map(|c| Arc::new(if c.iter().all(|b| *b == c[0]) { Cells::Uniform(c[0]) } else { Cells::Dense(Box::new(c.try_into().unwrap())) }))
             .collect();
-        Base { pos, states, biomes, surface, floor, motion, kinds, flows }
+        Base { pos, states, biomes, surface, floor, motion, kinds, flows, extras: Extras::default() }
     }
 
     /// Hoodoos: thin pillars standing on eroded badlands. Returns the new top.

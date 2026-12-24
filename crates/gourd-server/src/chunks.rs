@@ -57,6 +57,8 @@ impl Server {
                 Chunk::new(dim, pos)
             });
             gourd_world::light::prepare(&mut c);
+            let structures = std::panic::AssertUnwindSafe(|| generator.structures(dim, pos));
+            c.structures = std::panic::catch_unwind(structures).unwrap_or_default();
             let _ = tx.send(c);
         });
     }

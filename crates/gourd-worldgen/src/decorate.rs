@@ -119,14 +119,22 @@ impl Decorations {
     pub fn run(&self, t: &Terrain, bases: &[Arc<Base>; 9]) -> [Diff; 9] {
         let center = bases[4].pos;
         let origin = (center.0 * 16, t.heights.min, center.1 * 16);
-        let random = t.graph.random.id("worldgen_region_random").positional().at(origin.0, 0, origin.2);
+        let random = t.region_random(center);
         let mut w = Region::new(center, t.heights, t.dim.min_y(), bases, random);
         let mut r = Rng::decoration();
         let seed = r.set_decoration_seed(t.seed, origin.0, origin.2);
         let mut kinds: Vec<u16> = bases.iter().flat_map(|b| b.kinds.iter().copied()).collect();
         kinds.sort_unstable();
         kinds.dedup();
+        let built = &bases[4].extras.features;
         for (step, features) in self.steps.iter().enumerate() {
+            w.spare_structures = step < 3;
+            for (_, index, features) in built.iter().filter(|b| b.0 == step) {
+                r.set_feature_seed(seed, *index, step);
+                for (f, p) in features {
+                    f.place(&mut w, &mut r, *p);
+                }
+            }
             let mut wanted = vec![false; features.len()];
             for b in &kinds {
                 if let Some(s) = self.biomes.get(b).and_then(|b| b.get(step)) {
@@ -176,6 +184,13 @@ pub fn finish(t: &Terrain, base: &Base, own: &Diff, others: [&Diff; 8]) -> Chunk
     for at in touched {
         repair(&mut c, place(at));
     }
+    for (p, be) in &base.extras.entities {
+        let i = |c: &Cells| c.get(((p.1 & 15) << 8 | (p.2 & 15) << 4 | p.0 & 15) as usize);
+        let section = ((p.1 - min) >> 4) as usize;
+        if i(&c.sections[section].states) == i(&base.states[section]) {
+            c.block_entities.insert(*p, be.clone());
+        }
+    }
     for d in std::iter::once(own).chain(others) {
         for ((x, y, z), be) in &d.entities {
             // a neighbour may have built over it
@@ -184,7 +199,7 @@ pub fn finish(t: &Terrain, base: &Base, own: &Diff, others: [&Diff; 8]) -> Chunk
             }
         }
     }
-    c.entities = own.mobs.clone();
+    c.entities = base.extras.mobs.iter().chain(&own.mobs).cloned().collect();
     let flows = std::iter::once(own).chain(others).flat_map(|d| &d.flows);
     c.flows = base.flows.iter().chain(flows).copied().filter(|(x, y, z)| info(c.get(*x, *y, *z)).fluid_source()).collect();
     if t.dim == gourd_world::Dim::Overworld {
@@ -194,14 +209,13 @@ pub fn finish(t: &Terrain, base: &Base, own: &Diff, others: [&Diff; 8]) -> Chunk
 }
 
 fn block_entity_fits(s: State, kind: u16) -> bool {
-    use gourd_data::block_entity as be;
-    match block_of(s).name {
-        "chest" => kind == be::CHEST,
-        "spawner" => kind == be::MOB_SPAWNER,
-        "bee_nest" => kind == be::BEEHIVE,
-        "end_gateway" => kind == be::END_GATEWAY,
-        _ => false,
-    }
+    let name = match block_of(s).name {
+        "spawner" => "mob_spawner",
+        "bee_nest" => "beehive",
+        "suspicious_sand" | "suspicious_gravel" => "brushable_block",
+        n => n,
+    };
+    gourd_data::name_of("block_entity_type", kind) == name
 }
 
 /// Removes plants that lost their ground or their other half where the work of two chunks met.
