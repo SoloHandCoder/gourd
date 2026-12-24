@@ -344,7 +344,7 @@ pub fn update_daylight(s: &mut Server, dim: Dim, p: BlockPos) {
     if facts(st).kind != Kind::Daylight {
         return;
     }
-    let mut light = c.light(p.0, p.1, p.2).0.saturating_sub(sky_darken(s.day_time)) as i32;
+    let mut light = c.light(p.0, p.1, p.2).0.saturating_sub(s.sky_darken()) as i32;
     if prop_on(st, "inverted") {
         light = 15 - light;
     } else {

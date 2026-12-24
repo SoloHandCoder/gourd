@@ -371,6 +371,13 @@ fn save_mob(b: &Body, m: &Mob, n: &mut Nbt) {
             n.set("powered", m.powered);
             n.set("ignited", m.ignited);
         }
+        e::ZOMBIE_VILLAGER => {
+            n.set("ConversionTime", m.cure.map_or(-1, |c| c.0));
+            match m.cure.and_then(|c| c.1) {
+                Some(by) => n.set("ConversionPlayer", from_uuid(by)),
+                None => n.remove("ConversionPlayer"),
+            }
+        }
         _ => {}
     }
     if let Some(b) = &m.boss {
@@ -384,6 +391,7 @@ fn save_mob(b: &Body, m: &Mob, n: &mut Nbt) {
         };
         n.set("VillagerData", data);
         n.set("Xp", v.xp);
+        n.set("LastRestock", v.restocked as i64);
         if !v.offers.is_empty() {
             n.set("Offers", compound! { "Recipes" => v.offers.iter().map(Offer::to_nbt).collect::<Vec<_>>() });
         }
@@ -416,6 +424,7 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
     m.egg = int("EggLayTime").unwrap_or(m.egg);
     m.powered = flag(n, "powered");
     m.ignited = flag(n, "ignited");
+    m.cure = int("ConversionTime").filter(|t| *t >= 0).map(|t| (t, n.get("ConversionPlayer").and_then(uuid)));
     crate::stats::load_attributes(b, n);
     let entry = |list: &str, key: &str| n.str(key).and_then(|v| id_of(list, v)).map(|v| v as i32);
     if let Some(v) = variant_registry(b.kind).and_then(|(list, _)| entry(list, "variant")) {
@@ -441,6 +450,7 @@ fn load_mob(b: &mut Body, m: &mut Mob, n: &Nbt) {
             level: data.i64("level").unwrap_or(1).clamp(1, 5) as i32,
             xp: int("Xp").unwrap_or(0),
             offers: vec![],
+            restocked: n.i64("LastRestock").unwrap_or(0).max(0) as u64,
         };
     }
     if let (Some(v), Some(o)) = (&mut m.villager, n.get("Offers").and_then(|o| o.get("Recipes"))) {

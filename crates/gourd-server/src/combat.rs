@@ -14,7 +14,7 @@ use gourd_protocol::{ItemStack, Packet};
 use gourd_world::{BlockPos, Dim};
 
 /// Strength of an attack `ticks` after the last one, 0-1.
-fn charge(ticks: u32, attack_speed: f64) -> f32 {
+pub fn charge(ticks: u32, attack_speed: f64) -> f32 {
     ((ticks as f64 + 0.5) * attack_speed / 20.0).clamp(0.0, 1.0) as f32
 }
 
@@ -55,22 +55,23 @@ pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
     let hit = Hit { damage_type: Some(kind), target: Some(t.kind), direct: Some(entity::PLAYER) };
     let (dim, pos, yaw) = (b.dim, b.pos, (b.yaw as f64).to_radians());
     let base = attribute(b, attr::ATTACK_DAMAGE).max(0.0) as f32 * (0.2 + scale * scale * 0.8);
-    let mut extra = enchant_bonus(&weapon, 0, "damage", hit) as f32 * scale;
+    let extra = enchant_bonus(&weapon, 0, "damage", hit) as f32 * scale;
     let full = scale > 0.9;
     let falling = b.fall_distance > 0.0 && !b.on_ground && b.vehicle.is_none() && !p.flying && !submerged(s.world(dim), b.pos, 1);
     let climbing = gourd_data::block_in_tag(s.block(dim, b.block_pos()), "climbable");
     let (sprinting, on_ground) = (p.sprinting, b.on_ground);
     let crit = full && falling && !climbing && !sprinting && !crate::effects::has(b, effect::BLINDNESS);
     let smash = weapon.id == item::MACE && falling && b.fall_distance > 1.5;
-    if smash {
-        extra += smash_damage(b.fall_distance as f32) + enchant(&weapon, enchantment::DENSITY) as f32 * 0.5 * b.fall_distance as f32;
-    }
+    let fallen = b.fall_distance as f32;
+    let dive = if smash { smash_damage(fallen) + enchant(&weapon, enchantment::DENSITY) as f32 * 0.5 * fallen } else { 0.0 };
     let slow = p.vitals.last_step[0].hypot(p.vitals.last_step[2]) < attribute(b, attr::MOVEMENT_SPEED) * 2.5;
     let sweep = full && !crit && !sprinting && on_ground && slow && gourd_data::in_tag("item", "swords", weapon.id);
     let ratio = attribute(b, attr::SWEEPING_DAMAGE_RATIO) as f32;
     let push = enchant_bonus(&weapon, 0, "knockback", hit) + if sprinting && full { 1.0 } else { 0.0 };
-    let amount = base * if crit { 1.5 } else { 1.0 } + extra;
+    let amount = (base + dive) * if crit { 1.5 } else { 1.0 } + extra;
     let before = crate::survival::health(s, target).unwrap_or(0.0);
+    let mut reach = body_box(t);
+    (0..3).for_each(|i| (reach.min[i], reach.max[i]) = (reach.min[i] - [1.0, 0.25, 1.0][i], reach.max[i] + [1.0, 0.25, 1.0][i]));
     let noise = |s: &Server, n: u16| s.sound(dim, pos, n, 7, 1.0, 1.0, None);
     s.players.get_mut(&attacker).unwrap().vitals.swing = 0;
 
@@ -88,11 +89,15 @@ pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
         noise(s, sound::ENTITY_PLAYER_ATTACK_KNOCKBACK);
     }
     if sweep {
-        for (other, at) in living_near(s, dim, s.body(target).map_or(pos, |b| b.pos), 3.0) {
-            let near = (0..3).all(|i| (at[i] - closest[i]).abs() < [1.8, 2.0, 1.8][i]);
-            if other != attacker && other != target && near && distance(at, pos) < 3.0 {
-                hurt(s, other, 1.0 + ratio * amount, Cause::by(kind, attacker));
+        for (other, at) in living_near(s, dim, pos, 3.0) {
+            let Some(b) = s.body(other).filter(|_| other != attacker && other != target && distance(at, pos) < 3.0) else { continue };
+            let a = body_box(b);
+            let near = (0..3).all(|i| a.min[i] < reach.max[i] && a.max[i] > reach.min[i]);
+            let hit = Hit { target: Some(b.kind), ..hit };
+            let damage = (1.0 + ratio * base + enchant_bonus(&weapon, 0, "damage", hit) as f32) * scale;
+            if near && hurt(s, other, damage, Cause::by(kind, attacker)) {
                 knockback(s, other, 0.4, -yaw.sin(), yaw.cos());
+                burden(s, other, &weapon);
             }
         }
         noise(s, sound::ENTITY_PLAYER_ATTACK_SWEEP);
@@ -117,14 +122,7 @@ pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
             b.push = true;
         }
     }
-    let fire = enchant(&weapon, enchantment::FIRE_ASPECT);
-    if fire > 0 {
-        ignite(s, target, fire * 80);
-    }
-    if enchant(&weapon, enchantment::BANE_OF_ARTHROPODS) > 0 && s.body(target).is_some_and(|b| gourd_data::in_tag("entity_type", "arthropod", b.kind))
-    {
-        crate::survival::add_effect(s, target, effect::SLOWNESS, 3, rand::random_range(20..30));
-    }
+    burden(s, target, &weapon);
     let dealt = before - crate::survival::health(s, target).unwrap_or(0.0);
     if dealt > 2.0
         && let Some(b) = s.body(target)
@@ -138,6 +136,17 @@ pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
         s.wear_equipment(attacker, 0, wear["item_damage_per_attack"].as_i64().unwrap_or(1) as i32);
     }
     exhaust(s, attacker, 0.1);
+}
+/// What the enchantments of a weapon do to somebody it hit: Fire Aspect and Bane of Arthropods.
+pub fn burden(s: &mut Server, target: EntityId, weapon: &ItemStack) {
+    let fire = enchant(weapon, enchantment::FIRE_ASPECT);
+    if fire > 0 {
+        ignite(s, target, fire * 80);
+    }
+    let bane = enchant(weapon, enchantment::BANE_OF_ARTHROPODS);
+    if bane > 0 && s.body(target).is_some_and(|b| gourd_data::in_tag("entity_type", "arthropod", b.kind)) {
+        crate::survival::add_effect(s, target, effect::SLOWNESS, 3, rand::random_range(30..=20 + bane * 10));
+    }
 }
 /// Thrust with a spear: hits whatever is in line.
 pub fn stab(s: &mut Server, attacker: EntityId) {
@@ -427,8 +436,14 @@ fn push_entities(s: &mut Server, dim: Dim, pos: Vec3, power: f64, source: Option
             }
             if crate::survival::is_living(s, id) {
                 hurt(s, id, damage as f32, cause);
+            } else if crate::mobs::is_vehicle(s, id) {
+                crate::mobs::hurt_vehicle(s, id, damage as f32, false);
             } else if let Some(e) = s.world_mut(dim).entities.get_mut(&id)
-                && matches!(e.kind, Kind::Item(_) | Kind::Xp { .. })
+                && match &e.kind {
+                    Kind::Item(i) => !component(&i.item, "damage_resistant")["types"].as_str().is_some_and(|t| cause.is(t)),
+                    Kind::Xp { .. } => true,
+                    _ => false,
+                }
                 && damage >= 5.0
             {
                 e.removed = true;

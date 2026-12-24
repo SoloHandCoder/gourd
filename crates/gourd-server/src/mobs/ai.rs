@@ -112,7 +112,15 @@ impl Brain<'_> {
         if self.def.hostile && self.difficulty == 0 && !matches!(self.b.kind, e::ENDER_DRAGON | e::SHULKER) {
             return true;
         }
-        if self.def.keeps || self.m.persistent || self.m.name.is_some() || self.m.tame || self.b.vehicle.is_some() || !self.b.passengers.is_empty() {
+        let curing = self.m.cure.is_some() || self.b.kind == e::ZOMBIE_VILLAGER && self.m.villager.as_ref().is_some_and(|v| v.xp > 0);
+        if curing
+            || self.def.keeps
+            || self.m.persistent
+            || self.m.name.is_some()
+            || self.m.tame
+            || self.b.vehicle.is_some()
+            || !self.b.passengers.is_empty()
+        {
             return false;
         }
         let far = if self.b.ty().category == "water_ambient" { 64.0 } else { 128.0 };
@@ -165,6 +173,8 @@ impl Brain<'_> {
         self.m.anger = (self.m.anger - 1).max(0);
         self.m.ai.panic = (self.m.ai.panic - 1).max(0);
         let (now_10, now_20, now_100) = (self.each(10), self.each(20), self.each(100));
+        let hates_water = matches!(self.b.kind, e::ENDERMAN | e::BLAZE | e::SNOW_GOLEM | e::STRIDER);
+        let soaked = hates_water && now_10 && self.wet();
         let m = &mut *self.m;
         match self.b.kind {
             e::CHICKEN if !m.baby() && self.b.passengers.is_empty() => {
@@ -182,9 +192,12 @@ impl Brain<'_> {
                 }
             }
             e::BEE if m.ai.stung > 0 && self.b.age > m.ai.stung => self.act(Act::Hurt(gourd_data::damage_type::GENERIC, 1000.0)),
-            e::ENDERMAN if self.medium.water > 0.0 && now_10 => {
+            e::ZOMBIE_VILLAGER if m.cure.is_some() => self.heal_villager(),
+            _ if soaked => {
                 self.act(Act::Hurt(gourd_data::damage_type::DROWN, 1.0));
-                self.teleport(self.b.pos, 32);
+                if self.b.kind == e::ENDERMAN {
+                    self.teleport(self.b.pos, 32);
+                }
             }
             e::VILLAGER if now_100 => self.find_job(),
             _ if self.def.motion == Motion::Swim || self.b.kind == e::AXOLOTL => {
@@ -196,11 +209,33 @@ impl Brain<'_> {
             }
             _ => {}
         }
-        if self.def.burns && self.darkness < 4 && self.each(4) && self.b.equipment[5].is_empty() && self.medium.water == 0.0 {
+        if self.def.burns && self.darkness < 4 && self.each(4) && self.b.equipment[5].is_empty() && !self.wet() {
             let p = block_pos(self.b.eye());
             if self.w.dim.has_sky() && self.sees_sky(p) && random_range(0..8) == 0 {
                 self.act(Act::Burn(160));
             }
+        }
+    }
+    /// In water or rain?
+    fn wet(&self) -> bool {
+        self.medium.water > 0.0 || self.s.raining && crate::weather::open_to_rain(self.w, self.b.block_pos())
+    }
+    /// The cure works a bit faster next to beds and iron bars.
+    fn heal_villager(&mut self) {
+        let mut done = 1;
+        if random_range(0..100) == 0 {
+            let ((x, y, z), view) = (self.b.block_pos(), View::new(self.w));
+            let around = (x - 4..x + 4).flat_map(|x| (y - 4..y + 4).flat_map(move |y| (z - 4..z + 4).map(move |z| (x, y, z))));
+            let homely = |p: &BlockPos| {
+                let st = view.state(*p);
+                gourd_data::block_in_tag(st, "beds") || gourd_data::block_of(st).id == gourd_data::block::IRON_BARS
+            };
+            done += around.filter(homely).take(14).filter(|_| random_range(0..10) < 3).count() as i32;
+        }
+        let Some((left, _)) = &mut self.m.cure else { return };
+        *left -= done;
+        if *left <= 0 {
+            self.act(Act::Convert(e::VILLAGER));
         }
     }
     pub fn sees_sky(&self, p: BlockPos) -> bool {

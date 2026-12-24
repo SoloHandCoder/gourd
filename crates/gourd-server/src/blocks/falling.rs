@@ -76,9 +76,15 @@ pub fn tick(s: &mut Server) {
             if landed {
                 land(s, dim, p, f, fell);
             } else if lost {
-                crate::loot::drop_block(s, dim, p, state);
+                drop(s, dim, p, state);
             }
         }
+    }
+}
+/// It couldn't become a block again. It drops itself, never flint and the like.
+fn drop(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
+    if let Some(i) = gourd_data::id_of("item", gourd_data::block_of(st).name).filter(|_| s.rules.entity_drops) {
+        s.pop_item(dim, p, gourd_protocol::ItemStack::new(i, 1));
     }
 }
 
@@ -110,7 +116,7 @@ fn land(s: &mut Server, dim: Dim, p: BlockPos, f: FallingBlock, fell: f64) {
         if brittle {
             return s.level_event(dim, p, 2001, st as i32, None);
         }
-        return crate::loot::drop_block(s, dim, p, st);
+        return drop(s, dim, p, st);
     }
     if water_source(here) {
         st = with(st, "waterlogged", "true");

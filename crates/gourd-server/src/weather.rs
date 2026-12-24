@@ -24,6 +24,12 @@ impl Weather {
     pub fn thundering(&self) -> bool {
         self.rain_level * self.thunder_level > 0.9
     }
+    /// What clouds leave of the light of the sky.
+    pub fn dim(&self, light: f32) -> f32 {
+        let thunder = self.rain_level * self.thunder_level;
+        let veil = 0.3125 * (self.rain_level - thunder) + 0.52734375 * thunder;
+        light + (4.0 - light) * veil
+    }
 }
 
 impl Weather {
@@ -135,13 +141,14 @@ pub fn lightning(s: &mut Server, dim: Dim, pos: Vec3) -> Vec<EntityId> {
 impl Server {
     /// Does rain fall on this block right now?
     pub fn rains_on(&self, dim: Dim, p: BlockPos) -> bool {
-        if dim != Dim::Overworld || !self.weather.raining() {
-            return false;
-        }
-        let Some(c) = self.world(dim).chunk_at(p) else { return false };
-        let biome = &gourd_data::BIOMES[gourd_data::name_of("worldgen/biome", c.biome(p.0, p.1, p.2))];
-        biome["has_precipitation"] != false && biome["temperature"].as_f64().is_none_or(|t| t >= 0.15) && p.1 >= c.surface(p.0, p.2)
+        dim == Dim::Overworld && self.weather.raining() && open_to_rain(self.world(dim), p)
     }
+}
+/// Would rain fall on this block if the weather was bad?
+pub fn open_to_rain(w: &crate::world::World, p: BlockPos) -> bool {
+    let Some(c) = w.chunk_at(p) else { return false };
+    let biome = &gourd_data::BIOMES[gourd_data::name_of("worldgen/biome", c.biome(p.0, p.1, p.2))];
+    biome["has_precipitation"] != false && biome["temperature"].as_f64().is_none_or(|t| t >= 0.15) && p.1 >= c.surface(p.0, p.2)
 }
 
 #[cfg(test)]

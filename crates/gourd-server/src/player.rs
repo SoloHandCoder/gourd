@@ -211,6 +211,9 @@ impl Server {
             profile,
         };
         self.load_player(&mut p);
+        if p.saved.get("Pos").is_none() {
+            p.body.pos = crate::survival::spawn_place(self);
+        }
         crate::progress::load(self, &mut p);
         p.view_distance = p.info.view_distance.clamp(2, self.config.view_distance);
         let name = p.profile.name.clone();

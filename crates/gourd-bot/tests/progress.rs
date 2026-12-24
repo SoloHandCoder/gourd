@@ -42,6 +42,7 @@ struct Rig {
 impl Rig {
     fn new(config: Config) -> Rig {
         let mut s = Server::start(config).unwrap();
+        s.rules.respawn_radius = 0; // the tests build around the spawn
         let addr = s.addr;
         let t = std::thread::spawn(move || Bot::join(addr, "Ann").unwrap());
         while !t.is_finished() {

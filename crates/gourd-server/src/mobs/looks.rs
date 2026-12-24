@@ -273,7 +273,10 @@ pub fn sync(b: &mut Body, m: &mut Mob) {
     if let Some(v) = &m.villager {
         let field = match b.kind {
             e::VILLAGER => md::VILLAGER_DATA_VILLAGER_DATA,
-            e::ZOMBIE_VILLAGER => md::ZOMBIE_VILLAGER_DATA_VILLAGER_DATA,
+            e::ZOMBIE_VILLAGER => {
+                k.set(md::ZOMBIE_VILLAGER_DATA_CONVERTING_ID, |p| p.bool(m.cure.is_some()));
+                md::ZOMBIE_VILLAGER_DATA_VILLAGER_DATA
+            }
             _ => return,
         };
         k.set(field, |p| p.varint(v.home as i32).varint(v.profession as i32).varint(v.level));
