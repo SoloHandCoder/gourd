@@ -165,7 +165,7 @@ fn villagers_restock_by_their_own_clock() {
     let v = s.mob_mut(id).unwrap().villager.as_mut().unwrap();
     let goods = |n| ItemStack::new(n, 1);
     let (wants, gives) = (goods(item::EMERALD), goods(item::BREAD));
-    v.offers.push(trade::Offer { wants, also: ItemStack::EMPTY, gives, uses: 3, max_uses: 4, xp: 1, factor: 0.0 });
+    v.offers.push(trade::Offer { wants, also: ItemStack::EMPTY, gives, uses: 3, max_uses: 4, xp: 1, factor: 0.0, stored: Default::default() });
     (v.restocked, s.game_time, s.tick) = (1000, 5000, 100);
     let uses = |s: &Server| s.mob(id).unwrap().villager.as_ref().unwrap().offers[0].uses;
     trade::tick(&mut s);
