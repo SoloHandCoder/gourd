@@ -385,6 +385,9 @@ fn set_pets(s: &mut Server, dim: gourd_world::Dim, pos: Vec3, owner: uuid::Uuid,
 
 /// A mob ran out of health: animation, loot and experience. It disappears a second later.
 pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
+    if crate::bosses::died(s, id) {
+        return;
+    }
     let by_player = cause.attacker.is_some_and(|a| s.players.contains_key(&a));
     let Some(entity) = s.entity_mut(id) else { return };
     let (b, Kind::Mob(m)) = (&mut entity.body, &mut entity.kind) else { return };
@@ -446,6 +449,9 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
         // the table asks for the colour, which loot contexts don't know
         loot.retain(|i| !gourd_data::in_tag("item", "wool", i.id));
         loot.push(ItemStack::new(super::interact::wool(look.color), 1));
+    }
+    if kind == e::WITHER && s.rules.mob_drops {
+        loot.push(ItemStack::new(item::NETHER_STAR, 1));
     }
     loot.extend(gear);
     loot.extend(worn);

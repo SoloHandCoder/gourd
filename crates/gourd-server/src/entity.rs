@@ -87,6 +87,7 @@ pub struct Body {
     pub living: crate::stats::Living,
     pub vehicle: Option<EntityId>,
     pub passengers: Vec<EntityId>,
+    pub portal: crate::portals::Contact,
     /// Players that currently see this entity.
     pub seen_by: HashSet<EntityId>,
     sent: Sent,
@@ -117,7 +118,8 @@ impl Body {
     pub fn new(kind: u16, dim: Dim, pos: Vec3) -> Self {
         static NEXT: AtomicI32 = AtomicI32::new(1);
         Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            // the parts of a dragon have ids of their own
+            id: NEXT.fetch_add(if kind == gourd_data::entity::ENDER_DRAGON { crate::bosses::IDS } else { 1 }, Ordering::Relaxed),
             uuid: Uuid::new_v4(),
             kind,
             dim,
@@ -140,6 +142,7 @@ impl Body {
             living: Default::default(),
             vehicle: None,
             passengers: vec![],
+            portal: Default::default(),
             seen_by: HashSet::new(),
             sent: Sent { pos, ..Default::default() },
         }
@@ -316,6 +319,8 @@ pub enum Kind {
     Mob(Box<crate::mobs::Mob>),
     Falling(crate::blocks::falling::FallingBlock),
     Projectile(Box<crate::projectile::Projectile>),
+    /// Eye of ender on its way.
+    Eye(crate::portals::Eye),
     /// Primed TNT, see `combat::prime_tnt`.
     Tnt {
         fuse: i32,
@@ -330,6 +335,9 @@ pub enum Kind {
     Vehicle(crate::mobs::Vehicle),
     /// Evoker fangs and who cast them.
     Fangs(EntityId),
+    Crystal(crate::bosses::crystal::Crystal),
+    /// Dragon breath.
+    Cloud(crate::bosses::breath::Cloud),
     Other,
 }
 
@@ -425,7 +433,7 @@ impl Server {
         };
         for p in players.values_mut() {
             // the body stays for the falling over animation
-            let hidden = p.dead && p.vitals.death_time > 20;
+            let hidden = p.dead && p.vitals.death_time > 20 || p.credits;
             update(&mut p.body, hidden, false);
         }
         for w in &mut self.worlds {

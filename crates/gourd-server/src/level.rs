@@ -4,7 +4,7 @@ use crate::server::Server;
 use anyhow::{Context, Result, bail, ensure};
 use gourd_data::{DATA_VERSION, VERSION};
 use gourd_protocol::{Nbt, compound};
-use gourd_world::{Anvil, BlockPos, Flat, Generator, NoStorage, Storage};
+use gourd_world::{Anvil, BlockPos, Dim, Flat, Generator, NoStorage, Storage};
 use std::sync::Arc;
 
 /// What is known about the world before the server runs.
@@ -26,6 +26,16 @@ pub fn read_data(storage: &dyn Storage, name: &str) -> Result<Option<Nbt>> {
 }
 pub fn write_data(storage: &dyn Storage, name: &str, data: Nbt) -> Result<()> {
     storage.write_file(&data_path(name), compound! { "data" => data, "DataVersion" => DATA_VERSION })
+}
+/// The same for data that belongs to a dimension.
+pub fn read_dim_data(storage: &dyn Storage, dim: Dim, name: &str) -> Result<Option<Nbt>> {
+    Ok(storage.read_file(&dim_path(dim, name))?.and_then(|n| n.get("data").cloned()))
+}
+pub fn write_dim_data(storage: &dyn Storage, dim: Dim, name: &str, data: Nbt) -> Result<()> {
+    storage.write_file(&dim_path(dim, name), compound! { "data" => data, "DataVersion" => DATA_VERSION })
+}
+fn dim_path(dim: Dim, name: &str) -> String {
+    format!("dimensions/minecraft/{}/data/minecraft/{name}.dat", dim.name())
 }
 fn data_path(name: &str) -> String {
     format!("data/minecraft/{name}.dat")
@@ -126,6 +136,12 @@ fn create(config: &Config, storage: Arc<dyn Storage>) -> Result<Level> {
 }
 
 impl Server {
+    /// Reads how the fight against the dragon stands.
+    pub(crate) fn load_fight(&mut self) {
+        let saved = read_dim_data(&*self.storage, Dim::End, "ender_dragon_fight");
+        let saved = saved.inspect_err(|e| tracing::error!("could not read the dragon fight: {e:#}")).ok().flatten();
+        self.bosses.fight = crate::bosses::Fight::load(saved, self.seed);
+    }
     pub fn save_level(&mut self) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let (x, y, z) = self.spawn;
@@ -160,7 +176,8 @@ impl Server {
             own.set("total_ticks", self.day_time as i64);
             c.set("minecraft:overworld", own);
             write_data(&*self.storage, "world_clocks", c)?;
-            write_data(&*self.storage, "weather", self.weather.to_nbt())
+            write_data(&*self.storage, "weather", self.weather.to_nbt())?;
+            write_dim_data(&*self.storage, Dim::End, "ender_dragon_fight", self.bosses.fight.save())
         };
         if let Err(e) = self.storage.write_file("level.dat", file).and_then(|_| clocks()) {
             tracing::error!("could not save level.dat: {e:#}");

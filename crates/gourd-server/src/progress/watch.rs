@@ -244,6 +244,19 @@ pub fn changed_dim(s: &mut Server, id: EntityId, from: Dim, to: Dim, left: Vec3)
     }
 }
 
+/// Something was built or called into the world; whoever is within `range` of it did that.
+pub fn summoned(s: &mut Server, new: EntityId, range: f64) {
+    let Some((dim, area)) = s.body(new).map(|b| (b.dim, crate::physics::body_box(b))) else { return };
+    let near = |b: &Body| {
+        let own = crate::physics::body_box(b);
+        b.dim == dim && (0..3).all(|i| own.min[i] < area.max[i] + range && own.max[i] > area.min[i] - range)
+    };
+    let players: Vec<_> = s.players.iter().filter(|(_, p)| near(&p.body)).map(|(id, _)| *id).collect();
+    for p in players {
+        trigger(s, p, "summoned_entity", Facts { entity: Some(new), ..Default::default() });
+    }
+}
+
 /// An item did something to a block. `held` is what it was before.
 pub fn used_on(s: &mut Server, id: EntityId, held: &ItemStack, at: BlockPos) {
     if held.is_empty() {

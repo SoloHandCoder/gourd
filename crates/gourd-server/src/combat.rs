@@ -7,7 +7,7 @@ use crate::server::Server;
 use crate::stats::{Hit, attribute, component, enchant, enchant_bonus};
 use crate::survival::{Cause, exhaust, hurt, ignite, knockback, submerged};
 use gourd_data::packet::play_s2c as s2c;
-use gourd_data::{attribute as attr, block_of, damage_type, effect, enchantment, entity, info, item, metadata, particle, sound, state};
+use gourd_data::{Aabb, attribute as attr, block_of, damage_type, effect, enchantment, entity, info, item, metadata, particle, sound, state};
 use gourd_protocol::{ItemStack, Packet};
 use gourd_world::{BlockPos, Dim};
 use std::collections::HashSet;
@@ -20,14 +20,21 @@ fn charge(ticks: u32, attack_speed: f64) -> f32 {
 /// Left click on an entity.
 pub fn player_attack(s: &mut Server, attacker: EntityId, target: EntityId) {
     let Some(p) = s.players.get(&attacker) else { return };
+    let (target, part) = crate::bosses::target_of(s, target);
     let Some(t) = s.body(target) else { return };
     if p.dead || p.gamemode == crate::player::GameMode::Spectator || attacker == target || t.dim != p.body.dim {
         return;
     }
     // distance from the eyes to the closest point of the target
-    let (eye, area) = (p.body.eye(), body_box(t));
+    let (eye, area) = (p.body.eye(), part.map_or_else(|| body_box(t), |p| p.1));
     let closest: Vec3 = std::array::from_fn(|i| eye[i].clamp(area.min[i], area.max[i]));
     if distance(eye, closest) > attribute(&p.body, attr::ENTITY_INTERACTION_RANGE) + if p.creative() { 5.0 } else { 3.0 } {
+        return;
+    }
+    if let Some((part, _)) = part {
+        crate::bosses::aim(s, target, part);
+    }
+    if crate::bosses::crystal::strike(s, target, Cause::by(damage_type::PLAYER_ATTACK, attacker)) {
         return;
     }
     if deflect(s, attacker, target) || !crate::survival::is_living(s, target) {
@@ -253,6 +260,7 @@ fn blame(s: &Server, dim: Dim, source: Option<EntityId>) -> Option<EntityId> {
     match s.world(dim).entities.get(&id).map(|e| &e.kind) {
         Some(Kind::Projectile(p)) => p.owner,
         Some(Kind::Tnt { owner, .. }) => *owner,
+        Some(Kind::Crystal(c)) => c.by,
         _ => Some(id),
     }
 }
@@ -263,7 +271,8 @@ pub fn explode_as(s: &mut Server, dim: Dim, pos: Vec3, power: f32, fire: bool, s
     let Event::Explode { power, cancelled: false, .. } = e else { return };
     let tnt = source.and_then(|i| s.world(dim).entities.get(&i)).is_some_and(|e| matches!(e.kind, Kind::Tnt { .. }));
     let by_mob = blame(s, dim, source).is_some_and(|b| s.mob(b).is_some());
-    let blocks = if by_mob && !s.rules.mob_griefing { Default::default() } else { blasted(s, dim, pos, power) };
+    let soft = source.and_then(|i| s.body(i)).is_some_and(crate::bosses::dangerous);
+    let blocks = if by_mob && !s.rules.mob_griefing { Default::default() } else { blasted(s, dim, pos, power, soft) };
     let cause = Cause { kind: damage, attacker: blame(s, dim, source), direct: source };
     push_entities(s, dim, pos, power as f64, source, Some(cause), 1.0);
 
@@ -316,6 +325,11 @@ fn show_explosion(s: &Server, dim: Dim, pos: Vec3, power: f32, blocks: i32, boom
     let k = k.varint(2).varint(particle::POOF as i32).f32(0.5).f32(1.0).varint(1);
     s.broadcast_near(dim, pos, 64.0, k.varint(particle::SMOKE as i32).f32(1.0).f32(1.0).varint(1), None);
 }
+/// An explosion that hurts but leaves blocks alone.
+pub fn blast(s: &mut Server, dim: Dim, pos: Vec3, power: f32, source: EntityId) {
+    push_entities(s, dim, pos, power as f64, Some(source), Some(Cause::new(damage_type::EXPLOSION)), 1.0);
+    show_explosion(s, dim, pos, power, 0, particle::EXPLOSION, sound::ENTITY_GENERIC_EXPLODE);
+}
 /// A wind charge: pushes, hurts nobody and leaves blocks alone.
 pub fn gust(s: &mut Server, dim: Dim, pos: Vec3, power: f32, source: Option<EntityId>) {
     push_entities(s, dim, pos, power as f64, source, None, 1.22);
@@ -323,7 +337,8 @@ pub fn gust(s: &mut Server, dim: Dim, pos: Vec3, power: f32, source: Option<Enti
 }
 
 /// Blocks destroyed by an explosion: rays from the centre lose strength in whatever they pass.
-fn blasted(s: &Server, dim: Dim, pos: Vec3, power: f32) -> Vec<BlockPos> {
+/// With `soft` almost everything gives way.
+fn blasted(s: &Server, dim: Dim, pos: Vec3, power: f32, soft: bool) -> Vec<BlockPos> {
     let w = s.world(dim);
     let mut out = HashSet::new();
     for (x, y, z) in (0..16).flat_map(|x| (0..16).flat_map(move |y| (0..16).map(move |z| (x, y, z)))) {
@@ -342,7 +357,9 @@ fn blasted(s: &Server, dim: Dim, pos: Vec3, power: f32) -> Vec<BlockPos> {
             let state = w.get(p);
             if state != 0 {
                 let fluid = if info(state).fluid_kind() != 0 { 100.0 } else { 0.0 };
-                left -= (block_of(state).resistance.max(fluid) + 0.3) * 0.3;
+                let resistance = block_of(state).resistance.max(fluid);
+                let weak = soft && !gourd_data::block_in_tag(state, "wither_immune");
+                left -= (if weak { resistance.min(0.8) } else { resistance } + 0.3) * 0.3;
             }
             if left > 0.0 && state != 0 {
                 out.insert(p);
@@ -354,8 +371,7 @@ fn blasted(s: &Server, dim: Dim, pos: Vec3, power: f32) -> Vec<BlockPos> {
     out.into_iter().collect()
 }
 /// Share of a body with a clear line to a point.
-fn exposure(s: &Server, dim: Dim, from: Vec3, b: &Body) -> f64 {
-    let a = body_box(b);
+fn exposure(s: &Server, dim: Dim, from: Vec3, a: &Aabb) -> f64 {
     let step: Vec3 = std::array::from_fn(|i| 1.0 / ((a.max[i] - a.min[i]) * 2.0 + 1.0));
     let (mut seen, mut all) = (0, 0);
     let count = step.map(|s| (1.0 / s) as i32);
@@ -369,21 +385,35 @@ fn exposure(s: &Server, dim: Dim, from: Vec3, b: &Body) -> f64 {
 fn push_entities(s: &mut Server, dim: Dim, pos: Vec3, power: f64, source: Option<EntityId>, cause: Option<Cause>, strength: f64) {
     let reach = power * 2.0;
     let players = s.players.values().filter(|p| !p.dead && p.gamemode != crate::player::GameMode::Spectator).map(|p| &p.body);
-    let others = s.world(dim).entities.values().filter(|e| !e.removed).map(|e| &e.body);
+    let others = s.world(dim).entities.values().filter(|e| !e.removed && e.body.kind != entity::ENDER_DRAGON).map(|e| &e.body);
     let near = players.chain(others).filter(|b| b.dim == dim && Some(b.id) != source && distance(b.pos, pos) <= reach);
     let list: Vec<(EntityId, f64, Vec3)> = near
         .map(|b| {
             let eye = if b.kind == entity::TNT { b.pos } else { b.eye() };
-            let impact = (1.0 - distance(b.pos, pos) / reach) * exposure(s, dim, pos, b);
+            let impact = (1.0 - distance(b.pos, pos) / reach) * exposure(s, dim, pos, &body_box(b));
             let resist = attribute(b, attr::EXPLOSION_KNOCKBACK_RESISTANCE).clamp(0.0, 1.0);
             let to: Vec3 = std::array::from_fn(|i| eye[i] - pos[i]);
             let len = distance(to, [0.0; 3]).max(1e-6);
             (b.id, impact, to.map(|c| c / len * impact * (1.0 - resist) * strength))
         })
         .collect();
+    let damage_at = |impact: f64| (impact * impact + impact) / 2.0 * 7.0 * reach + 1.0;
+    if let Some(cause) = cause {
+        // a dragon is hit at each of its parts
+        let mid = |a: &Aabb| [(a.min[0] + a.max[0]) / 2.0, a.min[1], (a.min[2] + a.max[2]) / 2.0];
+        let parts = crate::bosses::parts(s, dim).filter(|p| distance(mid(&p.2), pos) <= reach);
+        let hits: Vec<_> = parts.map(|(id, part, a)| (id, part, (1.0 - distance(mid(&a), pos) / reach) * exposure(s, dim, pos, &a))).collect();
+        for (id, part, impact) in hits {
+            crate::bosses::aim(s, id, part);
+            hurt(s, id, damage_at(impact) as f32, cause);
+        }
+    }
     for (id, impact, push) in list {
         if let Some(cause) = cause {
-            let damage = (impact * impact + impact) / 2.0 * 7.0 * reach + 1.0;
+            let damage = damage_at(impact);
+            if crate::bosses::crystal::strike(s, id, cause) {
+                continue;
+            }
             if crate::survival::is_living(s, id) {
                 hurt(s, id, damage as f32, cause);
             } else if let Some(e) = s.world_mut(dim).entities.get_mut(&id)

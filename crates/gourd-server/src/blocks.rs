@@ -212,6 +212,9 @@ fn appeared(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
     if info(st).fluid != 0 {
         crate::fluids::schedule(s, dim, p);
     }
+    if matches!(info(st).block, block::CARVED_PUMPKIN | block::JACK_O_LANTERN) {
+        crate::golems::pumpkin_placed(s, dim, p);
+    }
     match family(st) {
         Family::Falling => s.schedule_tick(dim, p, if is(st, block::DRAGON_EGG) { 5 } else { 2 }),
         Family::ConcretePowder => s.schedule_tick(dim, p, 2),
@@ -327,6 +330,7 @@ fn scheduled_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
                 s.set_block(dim, p, set_bool(with_properties_of(b.default, st), "waterlogged", false));
             }
         }
+        Family::Plain if is(st, block::END_GATEWAY) => crate::portals::gateway_tick(s, dim, p),
         Family::CrackingIce => crack(s, dim, p, st),
         Family::Frogspawn | Family::SnifferEgg => grow::hatch(s, dim, p, st),
         Family::Plain if tagged!(st, "campfires") => usage::campfire_tick(s, dim, p, st),
@@ -442,6 +446,7 @@ fn random_tick(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
             }
         }
         Family::Plain if prop_on(st, "lit") && tagged!(st, "redstone_ores") => _ = s.set_block(dim, p, set_bool(st, "lit", false)),
+        Family::Portal => crate::portals::random_tick(s, dim, p),
         _ => grow::random_tick(s, dim, p, st),
     }
 }
