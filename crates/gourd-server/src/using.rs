@@ -187,7 +187,10 @@ pub fn tick(s: &mut Server, id: EntityId) {
 /// Food or drink is gone: nutrition, effects, the empty bottle.
 fn finish(s: &mut Server, id: EntityId, hand: i32) {
     stop(s, id);
-    let Some(i) = hand_item(s, id, hand).cloned() else { return };
+    if !s.allowed(crate::events::Event::Consume { player: id, hand, cancelled: false }) {
+        return s.send_inventory(id);
+    }
+    let Some(i) = hand_item(s, id, hand).cloned().filter(|i| component(i, "consumable").is_object()) else { return };
     let (eat, food) = (component(&i, "consumable"), component(&i, "food"));
     if food.is_object() {
         crate::survival::eat(s, id, food["nutrition"].as_i64().unwrap_or(0) as i32, food["saturation"].as_f64().unwrap_or(0.0) as f32);

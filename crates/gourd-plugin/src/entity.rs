@@ -1,5 +1,5 @@
 use crate::rt::{act, ask};
-use crate::{Block, Item, Player, Pos, World};
+use crate::{Block, Item, Player, Pos, Ticks, World};
 use gourd_plugin_types::{BlockPos, EntityChange, EntityInfo, EntityRef, Request, Slot};
 use serde::{Deserialize, Serialize};
 
@@ -221,6 +221,16 @@ impl Entity {
     #[track_caller]
     pub fn set_gravity(&self, on: bool) {
         self.change(EntityChange::Gravity(on));
+    }
+    /// Sets it on fire. A time of 0 puts it out.
+    #[track_caller]
+    pub fn set_on_fire(&self, time: Ticks) {
+        self.change(EntityChange::Fire(time.0 as i32));
+    }
+    /// Changes how much health it can have, in half hearts: 20 is normal for players. Items and effects come on top.
+    #[track_caller]
+    pub fn set_max_health(&self, half_hearts: f32) {
+        self.change(EntityChange::MaxHealth(half_hearts));
     }
     /// Makes no sounds.
     #[track_caller]

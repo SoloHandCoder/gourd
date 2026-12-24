@@ -440,7 +440,8 @@ fn set_pets(s: &mut Server, dim: gourd_world::Dim, pos: Vec3, owner: uuid::Uuid,
 }
 
 /// A mob ran out of health: animation, loot and experience. It disappears a second later.
-pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
+/// `drops`: whether it leaves items and experience.
+pub fn died(s: &mut Server, id: EntityId, cause: Cause, drops: bool) {
     if crate::bosses::died(s, id) {
         return;
     }
@@ -537,11 +538,11 @@ pub fn died(s: &mut Server, id: EntityId, cause: Cause) {
         loot.extend(gear);
         loot.extend(worn);
     }
-    for i in loot {
+    for i in loot.into_iter().filter(|_| drops) {
         let r = || random_range(-0.1..0.1);
         s.drop_item(dim, pos, [r(), 0.2, r()], i, 10);
     }
-    if by_player && s.rules.mob_drops && !taken {
+    if by_player && s.rules.mob_drops && !taken && drops {
         drop_xp(s, dim, pos, worth);
     }
 }

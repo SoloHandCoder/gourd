@@ -369,6 +369,10 @@ pub enum EntityChange {
     /// Text of a hologram.
     Text(String),
     Remove,
+    /// Burns for this many ticks; 0 puts it out.
+    Fire(i32),
+    /// Without changes by items and effects.
+    MaxHealth(f32),
 }
 
 /// Changes only players have.
@@ -695,6 +699,27 @@ pub enum Request {
         entry: u32,
         f: u32,
     },
+
+    /// `String`: clear, rain or thunder.
+    Weather,
+    // while a damage or death event is handled
+    /// `String`: name of the damage type, empty at other times.
+    HarmCause,
+    /// `Option<String>`
+    DeathMessage,
+    SetDeathMessage(Option<String>),
+    SetDeathDrops(DeathDrops),
+}
+
+/// What happens to the items of someone who dies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeathDrops {
+    #[default]
+    Drop,
+    /// Players keep items and experience.
+    Keep,
+    /// Everything is gone.
+    Nothing,
 }
 
 /// What can be done with someone who is joining, before they are a player.
@@ -850,6 +875,8 @@ macro_rules! for_each_event {
             ProjectileHit on_projectile_hit ProjectileHitEvent [] { projectile: Entity, shooter: Option<Entity>, location: Location, target: Option<Entity> } {}
             /// 20 times per second. Prefer timers for things that don't need every tick.
             Tick on_tick TickEvent [] { tick: u64 } {}
+            /// A player is about to finish eating or drinking something.
+            Consume on_consume ConsumeEvent [cancel] { player: Player, item: Item } {}
         }
     };
 }

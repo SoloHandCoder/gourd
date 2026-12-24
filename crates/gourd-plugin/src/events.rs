@@ -5,9 +5,9 @@
 //!
 //! If your own plugin causes an event (say `entity.damage(5.0)` inside a handler), other plugins see it at once, but your
 //! own handlers run after the current one has finished, when it's too late to cancel.
-use crate::rt::{new_id, rt, run_event, subscribe};
+use crate::rt::{act, ask, new_id, rt, run_event, subscribe};
 use crate::{Block, Entity, Item, Location, Outcome, Player, Pos, Setup};
-use gourd_plugin_types::EventKind;
+use gourd_plugin_types::{DeathDrops, EventKind, Request};
 use serde::{Deserialize, Serialize};
 use std::panic::Location as CodeLocation;
 
@@ -105,7 +105,40 @@ impl DamageEvent {
         self.target.as_player()
     }
 }
+impl DamageEvent {
+    /// What hurts: a damage type such as `"fall"`, `"lava"`, `"arrow"` or `"player_attack"`. Only while the event is handled.
+    pub fn cause(&self) -> String {
+        ask(Request::HarmCause)
+    }
+}
+impl ConsumeEvent {
+    /// Is it something to drink?
+    pub fn is_drink(&self) -> bool {
+        ["potion", "milk_bucket", "honey_bottle", "ominous_bottle"].contains(&self.item.kind())
+    }
+}
 impl DeathEvent {
+    /// What killed them, see [`DamageEvent::cause`]. This and the functions below work only while the event is handled.
+    /// If the plugin killed them itself, the event comes when that is over, so there is no cause and nothing to change.
+    pub fn cause(&self) -> String {
+        ask(Request::HarmCause)
+    }
+    /// What everyone sees in chat when a player dies.
+    pub fn message(&self) -> Option<String> {
+        ask(Request::DeathMessage)
+    }
+    /// Changes the message; `None` hides it.
+    pub fn set_message(&self, text: Option<String>) {
+        act(Request::SetDeathMessage(text));
+    }
+    /// Players keep their items and experience.
+    pub fn keep_inventory(&self) {
+        act(Request::SetDeathDrops(DeathDrops::Keep));
+    }
+    /// All items are gone, for mobs and players.
+    pub fn no_drops(&self) {
+        act(Request::SetDeathDrops(DeathDrops::Nothing));
+    }
     /// The player who died, if it was a player.
     pub fn player(&self) -> Option<Player> {
         self.entity.as_player()
