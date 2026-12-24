@@ -1,12 +1,9 @@
-//! Golems made of blocks, and copper golems that become blocks again.
+//! Copper golems get old, become statues and wake up again. `golems.rs` builds them.
 use super::{center, entity_mut, take_one};
 use crate::blocks::usage;
 use crate::entity::{Body, EntityId};
 use crate::server::Server;
-use gourd_data::{
-    State, block, block_by_name, block_entity as be, block_in_tag, block_of, entity as e, in_tag, info, item, metadata as md, prop, sound, state,
-    with,
-};
+use gourd_data::{State, block, block_entity as be, block_of, entity as e, in_tag, info, item, metadata as md, prop, sound, state, with};
 use gourd_world::{BlockPos, Dim};
 use rand::random_range;
 
@@ -18,72 +15,20 @@ const WAXED: i64 = -2;
 /// Ticks between looks at copper golems.
 const TURN: u64 = 20;
 
-/// A pumpkin was put on something: does it get up?
-pub fn pumpkin_placed(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
-    let down = |n: i32| (p.0, p.1 - n, p.2);
-    let is = |s: &Server, p, b: u16| info(s.block(dim, p)).block == b;
-    let air = |s: &Server, p| s.block(dim, p) == 0;
-    if is(s, down(1), block::SNOW_BLOCK) && is(s, down(2), block::SNOW_BLOCK) {
-        rise(s, dim, &[p, down(1), down(2)], down(2), e::SNOW_GOLEM);
-        return;
-    }
-    if is(s, down(1), block::IRON_BLOCK) && is(s, down(2), block::IRON_BLOCK) {
-        for (x, z) in [(1, 0), (0, 1)] {
-            let side = |n: i32, y: i32| (p.0 + x * n, p.1 - y, p.2 + z * n);
-            let arms = [side(-1, 1), side(1, 1)];
-            let around = [side(-1, 0), side(1, 0), side(-1, 2), side(1, 2)];
-            if arms.iter().all(|a| is(s, *a, block::IRON_BLOCK)) && around.iter().all(|a| air(s, *a)) {
-                if let Some(id) = rise(s, dim, &[p, down(1), down(2), arms[0], arms[1]], down(2), e::IRON_GOLEM)
-                    && let Some(b) = s.body_mut(id)
-                {
-                    b.nbt.set("PlayerCreated", true);
-                    b.meta.set(md::IRON_GOLEM_DATA_FLAGS_ID, |k| k.u8(1));
-                }
-                return;
-            }
-        }
-    }
-    let copper = s.block(dim, down(1));
-    if block_in_tag(copper, "copper") {
-        let name = block_of(copper).name;
-        let plain = name.trim_start_matches("waxed_").trim_end_matches("_block");
-        let age = AGES.iter().position(|a| plain.starts_with(a)).unwrap_or(0);
-        let chest = block_by_name(&format!("{}_chest", name.trim_end_matches("_block")))
-            .map(|b| with(b.default, "facing", prop(st, "facing").unwrap_or("north")));
-        let Some(id) = rise(s, dim, &[p], p, e::COPPER_GOLEM) else { return };
-        if let Some(chest) = chest {
-            s.level_event(dim, down(1), 2001, copper as i32, None);
-            s.set_block(dim, down(1), chest);
-        }
-        if let Some(b) = s.body_mut(id) {
-            b.nbt.set(AGE, AGES[age]);
-            show_age(b);
-        }
-        s.sound(dim, center(p), sound::ENTITY_COPPER_GOLEM_SPAWN, 6, 1.0, 1.0, None);
-    }
-}
-fn rise(s: &mut Server, dim: Dim, parts: &[BlockPos], feet: BlockPos, kind: u16) -> Option<EntityId> {
-    for p in parts {
-        let old = s.block(dim, *p);
-        s.level_event(dim, *p, 2001, old as i32, None);
-        s.set_block(dim, *p, 0);
-    }
-    let at = [feet.0 as f64 + 0.5, feet.1 as f64 + 0.05, feet.2 as f64 + 0.5];
-    let id = crate::mobs::spawn_mob(s, dim, at, kind)?;
-    let f = crate::progress::Facts { entity: Some(id), ..Default::default() };
-    super::trigger_near(s, dim, at.map(|c| c - 5.5), [at[0] + 5.5, at[1] + 7.5, at[2] + 5.5], "summoned_entity", f);
-    Some(id)
-}
-
 fn age(b: &Body) -> usize {
     b.nbt.str(AGE).and_then(|a| AGES.iter().position(|n| *n == a)).unwrap_or(0)
+}
+/// How old a block of copper looks, 0 to 3.
+pub fn age_of(copper: State) -> usize {
+    let name = block_of(copper).name.trim_start_matches("waxed_");
+    AGES.iter().position(|a| name.starts_with(a)).unwrap_or(0)
 }
 /// Tells clients how green a copper golem is.
 pub fn show_age(b: &mut Body) {
     let age = age(b) as i32;
     b.meta.set(md::COPPER_GOLEM_DATA_WEATHER_STATE, |k| k.varint(age));
 }
-fn set_age(b: &mut Body, age: usize) {
+pub fn set_age(b: &mut Body, age: usize) {
     b.nbt.set(AGE, AGES[age.min(3)]);
     show_age(b);
 }

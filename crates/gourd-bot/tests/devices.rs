@@ -765,6 +765,8 @@ fn golems_and_statues() {
     r.set((5, -59, 2), "carved_pumpkin", &[("facing", "east")]);
     assert_eq!(r.all(entity::COPPER_GOLEM).len(), 1);
     assert_eq!((gourd_data::block_of(r.at((5, -60, 2))).name, prop(r.at((5, -60, 2)), "facing")), ("exposed_copper_chest", Some("east")));
+    let green = r.all(entity::COPPER_GOLEM)[0];
+    assert_eq!(r.s.body(green).unwrap().nbt.str("weather_state"), Some("exposed"));
     // an old one freezes, an axe wakes the statue again
     let golem = r.all(entity::COPPER_GOLEM)[0];
     let b = r.s.body_mut(golem).unwrap();
@@ -850,4 +852,33 @@ fn advancements_and_maps() {
     });
     let green = gourd_data::id_of("map_decoration_type", "frame").unwrap() as i32;
     assert_eq!(marks.last(), Some((1, green)), "only the frame is marked");
+}
+
+#[test]
+fn dispensers_build() {
+    let mut r = Rig::new("survival");
+    let fire = |r: &mut Rig, p: BlockPos, item: u16| {
+        r.set(p, "dispenser", &[("facing", "down")]);
+        containers::slots(&mut r.s, W, p);
+        containers::set_item(&mut r.s, W, (p, 0), ItemStack::new(item, 1));
+        r.set((p.0, p.1 + 1, p.2), "redstone_block", &[]);
+        r.ticks(6);
+        r.set((p.0, p.1 + 1, p.2), "air", &[]);
+        r.ticks(6);
+    };
+    r.set((6, -60, 6), "snow_block", &[]);
+    r.set((6, -59, 6), "snow_block", &[]);
+    fire(&mut r, (6, -57, 6), CARVED_PUMPKIN);
+    assert_eq!((r.all(entity::SNOW_GOLEM).len(), r.at((6, -59, 6))), (1, 0));
+    // without a body the pumpkin stays inside
+    fire(&mut r, (9, -57, 9), CARVED_PUMPKIN);
+    assert_eq!((r.stored((9, -57, 9), 0), r.at((9, -58, 9))), ((CARVED_PUMPKIN, 1), 0));
+    for p in [(2, -60, 8), (1, -59, 8), (2, -59, 8), (3, -59, 8)] {
+        r.set(p, "soul_sand", &[]);
+    }
+    for x in 1..=3 {
+        assert!(r.all(entity::WITHER).is_empty());
+        fire(&mut r, (x, -57, 8), WITHER_SKELETON_SKULL);
+    }
+    assert_eq!(r.all(entity::WITHER).len(), 1);
 }

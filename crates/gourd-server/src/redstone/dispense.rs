@@ -286,6 +286,23 @@ fn run(s: &mut Server, src: &Source, kind: &str, how: &Value, mut stack: ItemSta
             s.level_event(dim, target, 3003, 0, None);
             less(stack)
         }
+        "spawn_golem_from_carved_pumpkin" => {
+            if st != 0 || !crate::golems::wants_head(s, dim, target) {
+                return Pass;
+            }
+            s.set_block(dim, target, state::CARVED_PUMPKIN);
+            less(stack)
+        }
+        "spawn_wither_from_wither_skeleton_skull" => {
+            if st != 0 || !crate::bosses::wants_skull(s, dim, target) {
+                return Pass;
+            }
+            // looks where the dispenser points
+            let turn = [0, 0, 0, 8, 4, 12][src.dir];
+            s.set_block(dim, target, with(state::WITHER_SKELETON_SKULL, "rotation", &turn.to_string()));
+            crate::bosses::skull_placed(s, dim, target);
+            less(stack)
+        }
         "equip" => {
             let slot = match gourd_data::item_components(stack.id)["equippable"]["slot"].as_str() {
                 Some("head") => 5,

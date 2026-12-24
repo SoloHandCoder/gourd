@@ -142,6 +142,7 @@ impl Server {
                 || crate::maps::use_on(self, id, hand, pos)
                 || crate::devices::use_entity_item(self, id, hand, pos, face)
                 || crate::mobs::use_item_on_block(self, id, hand, pos, face)
+                || crate::bosses::crystal::place(self, id, hand, pos)
                 || self.place_block(id, hand, pos, face, cursor)
                 || crate::using::use_on(self, id, hand, pos, face, cursor));
         if item_did {
@@ -188,6 +189,7 @@ impl Server {
         crate::devices::placed(self, dim, pos, &item);
         crate::devices::vibration::emit_on(self, dim, gourd_data::game_event::BLOCK_PLACE, crate::blocks::center(pos), Some(id), state);
         crate::progress::placed(self, id, &item, pos);
+        crate::bosses::skull_placed(self, dim, pos);
         true
     }
 

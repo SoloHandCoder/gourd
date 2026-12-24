@@ -156,6 +156,7 @@ impl Server {
             c2s::CONTAINER_CLICK if p.trade.is_some() => crate::mobs::trade::click(self, id, &mut r)?,
             c2s::CONTAINER_CLOSE if p.trade.is_some() => crate::mobs::trade::close(self, id),
             c2s::CLIENT_COMMAND => match r.varint()? {
+                0 if self.players[&id].credits => crate::portals::credits_done(self, id),
                 0 => crate::survival::respawn(self, id),
                 1 => crate::progress::send_stats(self, id),
                 _ => {}
@@ -187,7 +188,7 @@ impl Server {
 
     fn player_moved(&mut self, id: EntityId, pos: Option<[f64; 3]>, rot: Option<(f32, f32)>, on_ground: bool) -> Result<()> {
         let Some(p) = self.players.get(&id) else { return Ok(()) };
-        if p.teleport.is_some() || p.dead {
+        if p.teleport.is_some() || p.dead || p.credits {
             return Ok(());
         }
         let from = p.body.pos;

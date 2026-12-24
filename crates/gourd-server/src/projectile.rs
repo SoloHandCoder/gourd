@@ -163,12 +163,10 @@ fn ray_box(from: Vec3, dir: Vec3, b: &Aabb) -> Option<f64> {
 /// First living entity (or other projectile target) on a path.
 pub fn first_hit(s: &Server, dim: Dim, from: Vec3, step: Vec3, skip: impl Fn(EntityId) -> bool) -> Option<(f64, EntityId)> {
     let players = s.players.values().filter(|p| !p.dead && p.gamemode != crate::player::GameMode::Spectator).map(|p| &p.body);
-    let others = s
-        .world(dim)
-        .entities
-        .values()
-        .filter(|e| !e.removed && (matches!(e.kind, Kind::Mob(_)) || crate::devices::hanging::breakable(&e.kind)))
-        .map(|e| &e.body);
+    let target = |e: &&crate::entity::Entity| {
+        (matches!(e.kind, Kind::Mob(_) | Kind::Crystal(_)) || crate::devices::hanging::breakable(&e.kind)) && e.body.kind != entity::ENDER_DRAGON
+    };
+    let others = s.world(dim).entities.values().filter(|e| !e.removed).filter(target).map(|e| &e.body);
     let mut best: Option<(f64, EntityId)> = None;
     let len = distance(step, [0.0; 3]);
     for b in players.chain(others) {
@@ -179,6 +177,11 @@ pub fn first_hit(s: &Server, dim: Dim, from: Vec3, step: Vec3, skip: impl Fn(Ent
         let a = Aabb { min: a.min.map(|c| c - 0.3), max: a.max.map(|c| c + 0.3) };
         if let Some(t) = ray_box(from, step, &a).filter(|t| best.is_none_or(|b| *t < b.0)) {
             best = Some((t, b.id));
+        }
+    }
+    for (id, _, a) in crate::bosses::parts(s, dim).filter(|p| !skip(p.0)) {
+        if let Some(t) = ray_box(from, step, &a).filter(|t| best.is_none_or(|b| *t < b.0)) {
+            best = Some((t, id));
         }
     }
     best
@@ -209,7 +212,7 @@ fn tick_one(s: &mut Server, dim: Dim, id: EntityId) {
     let Some(e) = s.world(dim).entities.get(&id) else { return };
     let Kind::Projectile(p) = &e.kind else { return };
     let mut p = (**p).clone();
-    let kind = e.body.kind;
+    let (kind, blue) = (e.body.kind, crate::bosses::dangerous(&e.body));
     if e.body.pos[1] < (dim.min_y() - 64) as f64 || e.body.age > 6000 || !s.world(dim).loaded(e.body.block_pos()) {
         return remove(s, dim, id);
     }
@@ -244,7 +247,16 @@ fn tick_one(s: &mut Server, dim: Dim, id: EntityId) {
         entity::LLAMA_SPIT => (0.06, 0.99),
         k if is_arrow(k) => (0.05, 0.99),
         entity::SHULKER_BULLET => (0.0, 1.0),
-        k if is_fireball(k) => (0.0, if p.accel == [0.0; 3] { 1.0 } else { 0.95 }),
+        k if is_fireball(k) => (
+            0.0,
+            if p.accel == [0.0; 3] {
+                1.0
+            } else if blue {
+                0.73
+            } else {
+                0.95
+            },
+        ),
         _ => (0.03, 0.99),
     };
     let w = s.world(dim);
@@ -265,7 +277,7 @@ fn tick_one(s: &mut Server, dim: Dim, id: EntityId) {
     let block = raycast_solid(w, from, vel);
     let reach = block.map_or(1.0, |(_, _, at)| distance(at, from) / distance(vel, [0.0; 3]).max(1e-9));
     // the shooter can only be hit by what comes back
-    let skip = |e: EntityId| p.hit.contains(&e) || p.spent || p.owner == Some(e) && age < 5;
+    let skip = |e: EntityId| p.hit.contains(&e) || p.spent || p.owner == Some(e) && (age < 5 || kind == entity::DRAGON_FIREBALL);
     let target = first_hit(s, dim, from, vel, skip).filter(|t| t.0 <= reach);
     let share = target.map_or(reach, |t| t.0);
     let b = s.body_mut(id).unwrap();
@@ -306,6 +318,10 @@ fn hit_entity(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, target
     let (kind, pos, vel) = (b.kind, b.pos, b.vel);
     let Some(victim) = s.body(target).map(|b| b.kind) else { return true };
     let cause = |k: u16| Cause { kind: k, attacker: p.owner, direct: Some(id) };
+    let blows_up = is_fireball(kind) || kind == entity::FIREWORK_ROCKET;
+    if !blows_up && crate::bosses::crystal::strike(s, target, cause(damage_type::ARROW)) {
+        return false;
+    }
     match kind {
         entity::ARROW | entity::SPECTRAL_ARROW | entity::TRIDENT => {
             let trident = kind == entity::TRIDENT;
@@ -385,6 +401,10 @@ fn hit_entity(s: &mut Server, dim: Dim, id: EntityId, p: &mut Projectile, target
             hurt(s, target, if p.damage > 0.0 { p.damage } else { 8.0 }, cause(damage_type::WITHER_SKULL));
             let seconds = [0, 0, 10, 40][s.difficulty() as usize & 3];
             add_effect(s, target, effect::WITHER, 1, seconds * 20);
+            // killing feeds the wither
+            if crate::survival::health(s, target).is_some_and(|h| h <= 0.0) {
+                p.owner.into_iter().for_each(|o| crate::survival::heal(s, o, 5.0));
+            }
             burst(s, dim, id, p, pos)
         }
         entity::FIREBALL => {
@@ -485,9 +505,13 @@ fn burst(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile, pos: Vec3) -> b
             }
         }
         entity::ENDER_PEARL => {
-            if let Some(o) = p.owner.filter(|o| s.players.get(o).is_some_and(|o| o.body.dim == dim && !o.dead)) {
+            if let Some(o) = p.owner.filter(|o| s.players.get(o).is_some_and(|o| !o.dead && !o.credits)) {
                 crate::sleep::wake(s, o);
-                s.move_entity(o, pos);
+                if s.players[&o].body.dim == dim {
+                    s.move_entity(o, pos);
+                } else {
+                    s.change_dim(o, dim, pos);
+                }
                 hurt(s, o, 5.0, Cause::new(damage_type::ENDER_PEARL));
                 s.sound(dim, pos, sound::ENTITY_PLAYER_TELEPORT, 7, 1.0, 1.0, None);
             }
@@ -498,6 +522,7 @@ fn burst(s: &mut Server, dim: Dim, id: EntityId, p: &Projectile, pos: Vec3) -> b
         }
         entity::SPLASH_POTION | entity::LINGERING_POTION => splash(s, dim, p, pos),
         entity::FIREBALL => crate::combat::explode(s, dim, pos, 1.0, true, Some(id)),
+        entity::DRAGON_FIREBALL => crate::bosses::breath::splash(s, dim, pos, p.owner),
         entity::WITHER_SKULL => crate::combat::explode(s, dim, pos, 1.0, false, Some(id)),
         entity::WIND_CHARGE | entity::BREEZE_WIND_CHARGE => {
             crate::combat::gust(s, dim, pos, if kind == entity::WIND_CHARGE { 1.2 } else { 3.0 }, Some(id));

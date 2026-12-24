@@ -168,9 +168,6 @@ pub fn tick(s: &mut Server) {
 
 /// A block of another kind is at `p`, with its block entity.
 pub fn appeared(s: &mut Server, dim: Dim, p: BlockPos, st: State) {
-    if matches!(info(st).block, block::CARVED_PUMPKIN | block::JACK_O_LANTERN) {
-        golem::pumpkin_placed(s, dim, p, st);
-    }
     if info(st).is(flag::BLOCK_ENTITY) {
         watch(s, dim, p);
         neighbour_changed(s, dim, p, st);

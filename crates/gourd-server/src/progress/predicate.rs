@@ -148,7 +148,7 @@ pub fn met(s: &Server, player: EntityId, conditions: &Value, f: &Facts) -> bool 
         "blocks" => listed("block", v, block_of(f.block).id),
         "state" => properties(v, f.block),
         "start_position" => f.from.is_some_and(|at| location(v, p.body.dim, at, &scene)),
-        "distance" => f.from.is_some_and(|at| apart(v, at, p.body.pos)),
+        "distance" => f.from.map_or(within(v, f.number as f64), |at| apart(v, at, p.body.pos)),
         "from" | "to" => f.dims.is_some_and(|d| named(v, if key == "from" { d.0 } else { d.1 }.name())),
         "level" | "levels" | "count" | "signal_strength" | "num_bees_inside" | "duration" | "durability" => within(v, f.number as f64),
         "delta" => f.item.is_some_and(|i| within(v, (f.number - (i.max_damage() - i.damage()) as i64) as f64)),
