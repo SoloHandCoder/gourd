@@ -153,7 +153,7 @@ fn a_failed_update_puts_everything_back() {
         (fake("broken", "0.2.0"), "broken"),
         (fake("server", "0.1.5"), "different version"),
     ] {
-        releases.publish("0.2.0", &server, b"");
+        releases.publish("0.2.0", &server, b"a launcher");
         let e = install(&folder, &source, &source.latest().unwrap()).unwrap_err();
         assert!(e.contains(says), "{e}");
         assert_eq!(folder.installed(), Installed::Yes(v("0.1.0")));
