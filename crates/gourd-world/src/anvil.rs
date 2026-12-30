@@ -171,8 +171,9 @@ pub fn lock_session(path: &Path) -> Result<File> {
     if (0..5).all(|_| f.try_lock().inspect_err(|_| std::thread::sleep(Duration::from_millis(50))).is_err()) {
         return Err(in_use());
     }
-    // Java uses the other, independent kind of lock on Unix.
-    #[cfg(unix)]
+    // Java uses the other kind of lock on Unix. Linux keeps the two apart, so both are needed; for macOS they are the same,
+    // and the second one would fail because of the first.
+    #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
         // SAFETY: `flock` is plain data and the descriptor is open.
