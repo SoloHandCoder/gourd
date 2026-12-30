@@ -59,3 +59,7 @@ Not affiliated with Mojang or Microsoft. A Minecraft server needs recipes, loot 
 **No internet on that computer?** Download the [official server.jar of 26.4.1](https://piston-data.mojang.com/v1/objects/20079a472e74225dc17f924ae69eb7710b372f58/server.jar) on another one, put it into the folder `minecraft-data` next to the server (make the folder if it's missing) and start again. It isn't needed any more afterwards.
 
 What this repository does contain are tables of numbers and names that exist in no file of Mojang's, but only while the official server runs: ids, block shapes, hardness, item properties, sizes of mobs, climates of biomes. `tools/extract` reads them out, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#minecrafts-data).
+
+## License
+
+[MIT](LICENSE). Minecraft's own files are not covered by it, see above.
