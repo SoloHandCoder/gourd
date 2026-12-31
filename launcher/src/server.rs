@@ -2,6 +2,7 @@
 use crate::install::Folder;
 use crate::process;
 use crate::settings::{FILE, Settings};
+use crate::tabs::{News, Order, Running, View, secret};
 use crate::upgrade;
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -9,7 +10,8 @@ use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-/// The server stops by itself when its input ends and this is set, so it never outlives a launcher that crashed.
+/// The server stops by itself when its input ends and this is set, so it never outlives a launcher that crashed. The value
+/// marks messages about tabs, see [`crate::tabs`].
 pub const LAUNCHED: &str = "GOURD_LAUNCHER";
 const MAX_LINES: usize = 2000;
 
@@ -60,6 +62,12 @@ pub struct Server {
     input: Option<ChildStdin>,
     output: Option<Receiver<String>>,
     killed: bool,
+    /// What messages about tabs begin with.
+    mark: String,
+    /// The plugins that run. Servers before 0.2 don't tell.
+    pub running: Vec<Running>,
+    /// New contents of tabs.
+    pub views: Vec<(String, u32, View)>,
 }
 
 impl Server {
@@ -75,6 +83,9 @@ impl Server {
             input: None,
             output: None,
             killed: false,
+            mark: format!("\x01{} ", secret()),
+            running: vec![],
+            views: vec![],
         }
     }
 
@@ -100,7 +111,12 @@ impl Server {
         self.players.clear();
         self.lines.clear();
         let mut command = process::hidden(&self.folder.server(), &self.folder.path);
-        command.env("NO_COLOR", "1").env(LAUNCHED, "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+            .env("NO_COLOR", "1")
+            .env(LAUNCHED, self.mark.trim_matches(['\x01', ' ']))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let mut child = match process::spawn(&mut command) {
             Ok(c) => c,
             Err(e) => return self.set(State::Crashed(format!("The server file can't be started. ({e})"))),
@@ -146,6 +162,8 @@ impl Server {
         }
         (self.child, self.input, self.output) = (None, None, None);
         self.players.clear();
+        self.running.clear();
+        self.views.clear();
         if status.success() || self.killed {
             self.set(State::Stopped);
         } else if status.code() == Some(upgrade::EXIT_CODE) {
@@ -157,6 +175,15 @@ impl Server {
     }
 
     fn read(&mut self, raw: &str) {
+        if let Some(json) = raw.strip_prefix(&self.mark) {
+            match serde_json::from_str(json) {
+                Ok(News::Plugins(all)) => self.running = all,
+                Ok(News::Tab { plugin, tab, view }) => self.views.push((plugin, tab, view)),
+                // of a newer server
+                Err(_) => {}
+            }
+            return;
+        }
         let (kind, text) = parse(raw);
         if kind == Kind::Info {
             if let Some(ms) = text.strip_prefix("Done! Online in ").and_then(|t| t.strip_suffix(" ms")?.parse().ok()) {
@@ -210,6 +237,13 @@ impl Server {
             && writeln!(input, "{command}").and_then(|_| input.flush()).is_ok()
         {
             self.push(Kind::Input, format!("> {command}"));
+        }
+    }
+
+    /// Tells the server something about tabs. Nothing of it shows up in the console.
+    pub fn order(&mut self, order: &Order) {
+        if let (Some(input), Ok(json)) = (&mut self.input, serde_json::to_string(order)) {
+            let _ = writeln!(input, "{}{json}", self.mark).and_then(|_| input.flush());
         }
     }
 
@@ -356,6 +390,17 @@ mod tests {
         assert!(s.players.is_empty());
         s.read("2026-12-24T00:08:41.724603Z  WARN careful");
         assert_eq!(s.lines.back().map(|l| (l.kind, l.text.as_str())), Some((Kind::Warning, "careful")));
+    }
+
+    #[test]
+    fn only_the_server_knows_the_mark() {
+        let mut s = server();
+        let news = r#"{"plugins":[{"name":"A","version":"1","file":"a.wasm","tabs":[[1,"Shop"]]}]}"#;
+        s.read(&format!("\x01{} {news}", secret()));
+        s.read(&format!("2026-12-24T00:08:41.724603Z  INFO <Ann> {}{news}", s.mark));
+        assert!(s.running.is_empty() && s.lines.len() == 2);
+        s.read(&format!("{}{news}", s.mark));
+        assert_eq!((s.running[0].tabs[0].1.as_str(), s.lines.len()), ("Shop", 2));
     }
 
     #[test]

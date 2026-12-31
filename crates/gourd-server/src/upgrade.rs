@@ -305,7 +305,7 @@ pub fn can_ask() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && !by_launcher()
 }
 fn by_launcher() -> bool {
-    std::env::var_os("GOURD_LAUNCHER").is_some()
+    std::env::var_os(crate::plugins::launcher::VARIABLE).is_some()
 }
 
 /// Asks in the terminal and does it. False if the answer was no.

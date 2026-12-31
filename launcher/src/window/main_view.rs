@@ -1,8 +1,11 @@
 //! The launcher itself: start and stop, console, players, settings, plugins, stats.
+use super::plugins_view::{Around, PluginsView};
 use super::style::{card, choose, dim, filled, notice, palette, right_to_left, small, title};
+use super::tab_view::TabView;
 use super::upgrade_view::{Outcome, UpgradeView};
 use crate::install::Folder;
 use crate::plain;
+use crate::release::Source;
 use crate::server::{Kind, Server, State};
 use crate::settings::{DEFAULT_PORT, DIFFICULTIES, FILE, GAMEMODES, Settings};
 use crate::usage::Usage;
@@ -12,12 +15,14 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Tab {
     Console,
     Settings,
     Plugins,
     Stats,
+    /// Of a plugin: its name and the number of the tab.
+    Own(String, u32),
 }
 
 enum Dialog {
@@ -28,7 +33,10 @@ enum Dialog {
 
 pub struct MainView {
     folder: Folder,
+    source: Source,
     pub server: Server,
+    plugins: PluginsView,
+    own: Option<TabView>,
     version: Option<Version>,
     tab: Tab,
     dialog: Option<Dialog>,
@@ -58,16 +66,18 @@ pub struct MainView {
 #[derive(Default)]
 struct Files {
     read: Option<Instant>,
-    plugins: Vec<(String, u64)>,
     operators: HashSet<String>,
     has_world: bool,
 }
 
 impl MainView {
-    pub fn new(folder: Folder, server: Server) -> Self {
+    pub fn new(folder: Folder, server: Server, source: Source) -> Self {
         Self {
             folder,
+            source,
             server,
+            plugins: PluginsView::default(),
+            own: None,
             version: None,
             tab: Tab::Console,
             dialog: None,
@@ -114,6 +124,8 @@ impl MainView {
         let was_active = self.server.is_active();
         self.server.poll();
         self.usage.poll(self.server.process());
+        let dir = self.plugin_dir();
+        self.plugins.poll(&mut Around { server: &mut self.server, source: &self.source, folder: &self.folder.path, dir: &dir });
         if was_active && !self.server.is_active() {
             if matches!(self.dialog, Some(Dialog::Kill | Dialog::Close)) {
                 self.dialog = None;
@@ -135,6 +147,10 @@ impl MainView {
             self.start();
             said.into_iter().for_each(|l| self.server.note(if l.starts_with("Careful") { Kind::Warning } else { Kind::Info }, l));
         }
+    }
+
+    fn plugin_dir(&self) -> PathBuf {
+        self.folder.path.join(&self.settings.as_ref().unwrap_or(&self.address).plugin_dir)
     }
 
     /// The window has to stay open for now.
@@ -184,15 +200,29 @@ impl MainView {
         });
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                for (tab, name) in [(Tab::Console, "Console"), (Tab::Settings, "Settings"), (Tab::Plugins, "Plugins"), (Tab::Stats, "Stats")] {
+            let fixed = [(Tab::Console, "Console"), (Tab::Settings, "Settings"), (Tab::Plugins, "Plugins"), (Tab::Stats, "Stats")];
+            let mut tabs: Vec<(Tab, String)> = fixed.map(|(t, n)| (t, n.into())).into();
+            for r in self.server.running.iter().filter(|r| self.plugins.shown.contains(&r.name.to_lowercase())) {
+                tabs.extend(r.tabs.iter().map(|(id, title)| (Tab::Own(r.name.clone(), *id), title.clone())));
+            }
+            if !tabs.iter().any(|t| t.0 == self.tab) {
+                // the plugin is gone
+                self.tab = if self.server.is_active() { Tab::Plugins } else { Tab::Console };
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (tab, name) in tabs {
                     let selected = self.tab == tab;
                     let text = RichText::new(name).size(16.0);
                     if ui.add(egui::Button::selectable(selected, text).min_size(vec2(92.0, 34.0))).clicked() && !selected {
                         self.tab = tab;
-                        if tab == Tab::Settings {
-                            self.saved = None;
-                            self.load_settings();
+                        match &self.tab {
+                            Tab::Settings => {
+                                self.saved = None;
+                                self.load_settings();
+                            }
+                            Tab::Plugins => self.plugins.open(),
+                            Tab::Own(plugin, id) => self.own = Some(TabView::new(plugin.clone(), *id)),
+                            _ => {}
                         }
                     }
                 }
@@ -203,7 +233,16 @@ impl MainView {
                 match self.tab {
                     Tab::Console => self.console(ui),
                     Tab::Settings => self.settings(ui),
-                    Tab::Plugins => self.plugins(ui),
+                    Tab::Plugins => {
+                        let dir = self.plugin_dir();
+                        let mut around = Around { server: &mut self.server, source: &self.source, folder: &self.folder.path, dir: &dir };
+                        self.plugins.show(ui, &mut around);
+                    }
+                    Tab::Own(..) => {
+                        if let Some(own) = &mut self.own {
+                            own.show(ui, &mut self.server);
+                        }
+                    }
                     Tab::Stats => super::stats::show(ui, &self.server, &self.usage),
                 }
             });
@@ -219,15 +258,10 @@ impl MainView {
 
     fn read_files(&mut self) {
         let settings = self.settings.clone().unwrap_or_default();
-        let entries = std::fs::read_dir(self.folder.path.join(&settings.plugin_dir)).into_iter().flatten().flatten();
-        let mut plugins: Vec<(String, u64)> = entries
-            .filter(|e| e.path().extension().is_some_and(|x| x == "wasm"))
-            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().map_or(0, |m| m.len())))
-            .collect();
-        plugins.sort();
+        let dir = self.plugin_dir();
+        self.plugins.read(&self.folder.path, &dir);
         self.files = Files {
             read: Some(Instant::now()),
-            plugins,
             operators: self.server.operators(),
             has_world: self.folder.path.join(&settings.world_dir).join("level.dat").exists(),
         };
@@ -498,36 +532,6 @@ impl MainView {
         });
     }
 
-    fn plugins(&mut self, ui: &mut Ui) {
-        let dir = self.folder.path.join(&self.settings.as_ref().unwrap_or(&self.address).plugin_dir);
-        ui.horizontal(|ui| {
-            title(ui, "Plugins");
-            right_to_left(ui, |ui| {
-                if ui.button("Open plugins folder").clicked() {
-                    let _ = std::fs::create_dir_all(&dir);
-                    open_folder(&dir);
-                }
-            });
-        });
-        dim(ui, "Put .wasm files into the plugins folder. The server loads them when it starts.");
-        ui.add_space(8.0);
-        if self.files.plugins.is_empty() {
-            ui.label("There are no plugins yet.");
-        }
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for (name, size) in &self.files.plugins {
-                ui.horizontal(|ui| {
-                    ui.label(name);
-                    if self.server.lines.iter().any(|l| l.kind == Kind::Error && l.text.contains(name.as_str())) {
-                        ui.label(RichText::new("has a problem, see the console").color(palette(ui).red));
-                    }
-                    right_to_left(ui, |ui| small(ui, format!("{} KB", size.div_ceil(1000))));
-                });
-                ui.separator();
-            }
-        });
-    }
-
     fn dialogs(&mut self, ui: &mut Ui) {
         let Some(dialog) = &self.dialog else { return };
         let (heading, text, yes) = match dialog {
@@ -591,7 +595,7 @@ fn choice(ui: &mut Ui, id: &str, value: &mut String, options: &[&str]) {
     });
 }
 
-fn open_folder(path: &Path) {
+pub fn open_folder(path: &Path) {
     let program = PathBuf::from(if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {

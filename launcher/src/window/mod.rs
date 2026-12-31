@@ -1,7 +1,9 @@
 //! The launcher as a window.
 mod main_view;
+mod plugins_view;
 mod stats;
 mod style;
+mod tab_view;
 mod upgrade_view;
 
 use crate::install::{Folder, Installed, Next, Step, install_server, update_launcher};
@@ -89,7 +91,7 @@ impl App {
         style::apply(ctx);
         let wake = ctx.clone();
         let server = Server::new(folder.clone(), Arc::new(move || wake.request_repaint()));
-        let main = MainView::new(folder.clone(), server);
+        let main = MainView::new(folder.clone(), server, source.clone());
         let screen = Self::check(ctx, &folder, &source);
         Self { folder, source, screen, main, closing: false }
     }

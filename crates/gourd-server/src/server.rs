@@ -187,7 +187,7 @@ impl Server {
                 }
             }
             // the launcher holds the other end: if it is gone, nobody can stop the server any more
-            if std::env::var_os("GOURD_LAUNCHER").is_some() {
+            if std::env::var_os(crate::plugins::launcher::VARIABLE).is_some() {
                 s.store(true, Ordering::Relaxed);
             }
         });
@@ -312,6 +312,9 @@ impl Server {
         }
         self.system("packets", |s| {
             while let Ok(line) = s.console.try_recv() {
+                if crate::plugins::launcher::read(s, &line) {
+                    continue;
+                }
                 crate::commands::run(s, crate::commands::Source::Console, line.trim().trim_start_matches('/'));
             }
         });

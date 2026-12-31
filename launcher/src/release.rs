@@ -24,6 +24,9 @@ pub struct Asset {
     pub size: u64,
     #[serde(rename = "browser_download_url")]
     pub url: String,
+    /// `sha256:` and the sum, which GitHub makes itself.
+    #[serde(default)]
+    pub digest: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +91,13 @@ impl Source {
         Self { base: base.trim_end_matches('/').to_owned(), agent }
     }
 
+    /// The same for another repository of the same owner.
+    pub fn of(&self, repository: &str) -> Self {
+        // a stand-in for tests has a folder for each
+        let owner = self.base.strip_suffix("/gourd").unwrap_or(&self.base);
+        Self { base: format!("{owner}/{repository}"), agent: self.agent.clone() }
+    }
+
     /// The newest published release. Gives up after a few seconds.
     pub fn latest(&self) -> Result<Release> {
         #[derive(Deserialize)]
@@ -103,7 +113,7 @@ impl Source {
         let mut answer = request.config().timeout_global(Some(Duration::from_secs(8))).build().call().map_err(unreachable)?;
         match answer.status().as_u16() {
             200 => {}
-            404 => bail!("There is no published version of Gourd to download yet."),
+            404 => bail!("There is no published version to download yet."),
             403 | 429 => bail!("The download page got too many requests from your network. Try again in an hour."),
             code => bail!("The download page has a problem right now (error {code})."),
         }

@@ -68,7 +68,8 @@ The folder [examples/plugins](../examples/plugins) has complete plugins to learn
 [kits and a shop](../examples/plugins/kits/src/lib.rs),
 [welcome messages with a config](../examples/plugins/welcome/src/lib.rs),
 [magic items](../examples/plugins/magic-items/src/lib.rs),
-[protected regions](../examples/plugins/regions/src/lib.rs) and a
+[protected regions](../examples/plugins/regions/src/lib.rs),
+[a tab in the launcher](../examples/plugins/launcher-tab/src/lib.rs) and a
 [spleef minigame](../examples/plugins/spleef/src/lib.rs). For [big plugins](#big-plugins) there are
 [commands from text files](../examples/plugins/texts/src/lib.rs),
 [an own UDP port](../examples/plugins/udp-echo/src/lib.rs),
@@ -514,6 +515,37 @@ server.command("menu", |ctx| {
 ```
 
 Players can't take the items out. A button can open the next menu.
+
+### A tab in the launcher
+
+**Give the owner of the server buttons of their own**, next to Console and Settings. No design needed: you add things one after the other, and what can be used tells right there what was done with it.
+
+```rust
+let open = shared(true);
+server.launcher_tab("Shop", move |tab| {
+    tab.title("Shop");
+    if let Some(on) = tab.switch("Open", open.get()) {
+        open.set(on);
+    }
+    let offer = tab.field("Offer of the day", "20 % off");
+    if tab.button("Tell everyone") {
+        broadcast(format!("&6{offer}"));
+    }
+    for player in players() {
+        tab.row(player.name(), |row| {
+            if row.button("Give a cake") {
+                player.give("cake");
+            }
+        });
+    }
+});
+```
+
+There also are `text`, `line`, `choice`, `bar` and `table`. The function runs about once a second while somebody looks at the tab, so it always shows how things are now; don't do slow work in it. If it returns an error, the launcher shows it.
+
+The owner has to turn the tab on: in the launcher under **Plugins**, with **Show tab**. Without the launcher nothing happens, so offer important things as commands too. The complete example is [launcher-tab](../examples/plugins/launcher-tab/src/lib.rs).
+
+The launcher also has a **Config** button for every plugin. It shows what you declare with `config!`, and your `///` comments are the explanations, so write them for the owner.
 
 ### The world
 

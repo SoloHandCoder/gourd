@@ -96,6 +96,7 @@ pub(crate) struct Runtime {
     pub channels: HashMap<String, Slot<dyn FnMut(Player, &[u8]) -> Result>>,
     pub connecting: crate::channel::Handlers,
     pub worker: crate::worker::Handlers,
+    pub tabs: HashMap<u32, Box<dyn FnMut(&mut crate::Tab) -> Result>>,
 }
 thread_local! {
     pub(crate) static RT: RefCell<Runtime> = RefCell::default();
@@ -361,6 +362,12 @@ fn handle(plugin: &'static Plugin, call: Call, rest: &[u8]) -> Vec<u8> {
             if let Some(h) = rt(|r| r.channels.get(&channel).cloned()) {
                 h.run(|f| report(&format!("channel {channel}"), f(player_of(player), rest)));
             }
+        }
+        Call::LauncherTab(id, input) => {
+            let Some(mut f) = rt(|r| r.tabs.remove(&id)) else { return vec![] };
+            let view = crate::launcher::show(&mut f, input);
+            rt(|r| r.tabs.insert(id, f));
+            return encode(&view);
         }
         Call::Connecting(info) => crate::channel::connecting(info),
         Call::ConnectingPayload { id, channel } => crate::channel::connecting_payload(id, &channel, rest),

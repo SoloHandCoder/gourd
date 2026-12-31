@@ -33,6 +33,7 @@ pub mod hooks;
 mod instance;
 mod io;
 mod item;
+pub mod launcher;
 mod names;
 mod permits;
 mod sockets;
@@ -110,6 +111,8 @@ pub struct Plugins {
     targets: HashMap<EntityId, EntityId>,
     /// Players need a new command tree.
     commands_changed: bool,
+    /// The plugins the launcher knows of.
+    told: Option<Vec<PluginId>>,
 }
 
 /// A block somebody is about to break.
@@ -150,6 +153,8 @@ struct Slot {
     channels: Vec<String>,
     /// Hears of players in the configuration phase.
     watches: bool,
+    /// In the launcher: number and title.
+    tabs: Vec<(u32, String)>,
 }
 struct Queued {
     call: Vec<u8>,
@@ -648,6 +653,7 @@ pub fn load_bytes(s: &mut Server, path: &Path, wasm: &[u8]) -> Result<String> {
         inbox,
         channels: vec![],
         watches: false,
+        tabs: vec![],
         info: info.clone(),
     });
     s.plugins.list.sort_by(|a, b| b.info.priority.cmp(&a.info.priority).then_with(|| a.info.name.cmp(&b.info.name)));
@@ -749,6 +755,7 @@ pub fn tick(s: &mut Server) {
     if std::mem::take(&mut s.plugins.commands_changed) {
         s.resend_commands();
     }
+    s.plugins.tell_launcher();
     if now.is_multiple_of(600) {
         for p in &mut s.plugins.list {
             if let Err(e) = p.store.flush() {

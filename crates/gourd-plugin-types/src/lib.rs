@@ -7,7 +7,9 @@
 //!
 //! Plugin authors want the `gourd-plugin` crate instead.
 mod io;
+mod launcher;
 pub use io::*;
+pub use launcher::*;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -792,6 +794,8 @@ pub enum Request {
     TargetOf(EntityRef),
     /// [`Performance`]
     Performance,
+    /// Adds a tab to the launcher, with its number and title.
+    LauncherTab(u32, String),
 }
 
 /// How well the server keeps up, and what it needs.
@@ -920,6 +924,8 @@ pub enum Call {
         player: Option<EntityRef>,
         words: Vec<String>,
     },
+    /// The launcher shows a tab. Answer: [`TabView`]
+    LauncherTab(u32, TabInput),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

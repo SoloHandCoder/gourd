@@ -1,9 +1,12 @@
-//! With the real server: `GOURD_TEST_SERVER=<path of gourd> cargo test --test real_server -- --ignored`
+//! With the real server: `GOURD_TEST_SERVER=<path of gourd> cargo test --test real_server -- --ignored`. For the test of tabs,
+//! `GOURD_TEST_PLUGIN` is the path of the built example `launcher_tab.wasm`.
 mod common;
 use common::{Releases, folder};
 use gourd_launcher::install::{Folder, Installed, install_server};
+use gourd_launcher::plugins;
 use gourd_launcher::server::{Kind, Server, State};
-use gourd_launcher::settings::Settings;
+use gourd_launcher::settings::{self, Settings};
+use gourd_launcher::tabs::{Input, Order, View, Widget};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::process::Stdio;
@@ -109,4 +112,47 @@ fn install_start_stop() {
     server.start();
     wait(&mut server, |s| !s.is_active());
     assert_eq!(server.state, State::Crashed("There is a mistake in gourd.toml, line 2: invalid type: integer `1`, expected a boolean".into()));
+}
+
+#[test]
+#[ignore = "needs GOURD_TEST_SERVER and GOURD_TEST_PLUGIN"]
+fn tabs_of_plugins() {
+    let (_dir, folder) = folder();
+    std::fs::copy(std::env::var("GOURD_TEST_SERVER").expect("GOURD_TEST_SERVER is not set"), folder.server()).unwrap();
+    let dir = folder.path.join("plugins");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::copy(std::env::var("GOURD_TEST_PLUGIN").expect("GOURD_TEST_PLUGIN is not set"), dir.join("launcher_tab.wasm")).unwrap();
+    std::fs::write(folder.path.join("gourd.toml"), "address = '127.0.0.1:0'\n").unwrap();
+    let found = plugins::list(&dir, &[]);
+    assert_eq!(found[0].name(), Some("Launcher Tab"));
+    settings::set_tab(&folder.path, "Launcher Tab", true).unwrap();
+
+    let mut server = Server::new(folder.clone(), Arc::new(|| {}));
+    server.start();
+    wait(&mut server, |s| matches!(s.state, State::Online { .. }) && !s.running.is_empty());
+    let own = server.running[0].clone();
+    assert_eq!((own.name.as_str(), own.file.as_str(), own.tabs[0].1.as_str()), ("Launcher Tab", "launcher_tab.wasm", "Control"));
+    let lines = server.lines.len();
+    let mut show = |used: Option<&str>, values: &[(&str, &str)]| -> View {
+        let values = values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        server.order(&Order::Show { plugin: &own.name, tab: own.tabs[0].0, input: &Input { used: used.map(str::to_owned), values } });
+        wait(&mut server, |s| !s.views.is_empty());
+        server.views.remove(0).2
+    };
+    let quiet = |v: &View| v.widgets.iter().find_map(|w| if let Widget::Switch { on, .. } = w { Some(*on) } else { None }).unwrap();
+    assert!(!quiet(&show(None, &[])));
+    let failed = show(Some("Send"), &[("Message", "mine")]);
+    assert_eq!(failed.error.as_deref(), Some("Nobody is online to read it"));
+    assert!(failed.widgets.iter().any(|w| matches!(w, Widget::Field { value, .. } if value == "mine")));
+    assert!(quiet(&show(Some("Quiet chat"), &[("Quiet chat", "true")])));
+    assert!(quiet(&show(None, &[])));
+    // none of this is in the console
+    assert_eq!(server.lines.len(), lines, "{:#?}", server.lines);
+
+    server.send("plugin unload Launcher Tab");
+    wait(&mut server, |s| s.running.is_empty());
+    server.send("plugin load launcher_tab.wasm");
+    wait(&mut server, |s| !s.running.is_empty());
+    server.stop();
+    wait(&mut server, |s| !s.is_active());
 }

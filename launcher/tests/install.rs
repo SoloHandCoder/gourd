@@ -114,10 +114,11 @@ fn an_update_keeps_everything_of_the_user() {
         fs::write(folder.path.join(name), text).unwrap();
     }
 
-    releases.publish_fake("0.2.0");
+    // newer than this launcher will ever be
+    releases.publish_fake("99.0.0");
     // refused
     let said = terminal(&folder, &releases.url, "n\nn\n");
-    assert!(said.contains("Version 0.2.0 is available. You have 0.1.0") && said.contains("- Fewer bugs"), "{said}");
+    assert!(said.contains("Version 99.0.0 is available. You have 0.1.0") && said.contains("- Fewer bugs"), "{said}");
     assert!(said.contains("Gourd 0.1.0 is installed"), "{said}");
     assert_eq!(folder.installed(), Installed::Yes(v("0.1.0")));
 
@@ -126,9 +127,9 @@ fn an_update_keeps_everything_of_the_user() {
     assert_eq!(from, Some(v("0.1.0")));
     install(&folder, &source, &release).unwrap();
     update_launcher(&folder, &source, &release, &AtomicBool::new(false), &|_, _| {}).unwrap();
-    assert_eq!(folder.installed(), Installed::Yes(v("0.2.0")));
+    assert_eq!(folder.installed(), Installed::Yes(v("99.0.0")));
     let launcher = Command::new(&folder.launcher).arg("--version").output().unwrap();
-    assert!(launcher.stdout.starts_with(b"gourd-launcher 0.2.0"));
+    assert!(launcher.stdout.starts_with(b"gourd-launcher 99.0.0"));
     // the launcher that still runs is the old one, but doesn't offer the same update again
     assert!(matches!(folder.next(&folder.installed(), &source), Next::Run { note: None, .. }));
     for (name, text) in own {

@@ -61,14 +61,21 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          rustup target add "$TARGET"
+          rustup target add "$TARGET" wasm32-unknown-unknown
       - name: Build the server
         run: cargo build --release --locked -p gourd-server --bin gourd --target "$TARGET"
       - name: Build the launcher
         run: cargo build --release --locked --manifest-path launcher/Cargo.toml --target "$TARGET"
+      - name: Build a plugin for the tests
+        if: matrix.test
+        env:
+          RUSTFLAGS: ""
+        run: cargo build --release --locked --manifest-path examples/plugins/Cargo.toml -p launcher-tab --target wasm32-unknown-unknown
       - name: Test the launcher with this server
         if: matrix.test
         working-directory: launcher
+        env:
+          GOURD_TEST_PLUGIN: ../examples/plugins/target/wasm32-unknown-unknown/release/launcher_tab.wasm
         run: GOURD_TEST_SERVER="$GITHUB_WORKSPACE/target/$TARGET/release/gourd$EXE" cargo test --locked --no-fail-fast -- --include-ignored
       - name: Pack
         env:

@@ -39,6 +39,12 @@ Windows and macOS warn about every program whose author hasn't paid for a certif
 
 **Settings** are written to `gourd.toml`. Your comments and all other settings in there stay. The server reads them when it starts, so the launcher offers a restart.
 
+**Plugins** lists what is in the plugins folder:
+
+- **Discover plugins** shows the plugins that are made for Gourd. One click on **Install** downloads the newest version, checks it, puts it into the plugins folder and writes the rights it needs into `gourd.toml`. The page says before what those are. A running server loads the plugin at once.
+- **Config** shows the settings of a plugin, with their explanations. They are written to `config.toml` in the folder of the plugin; your comments stay. Afterwards the launcher offers to reload the plugin.
+- **Show tab** is there for plugins that have a tab of their own for the launcher, and adds it next to Stats. Without it the tab stays hidden.
+
 **Stats** shows how much of your computer the server uses: processor (CPU) and memory (RAM), now and over the last five minutes, and how long it has been online. 100 % is the whole processor with all its cores, like in the Windows task manager. Point at a graph to see the value at that time.
 
 **Friends** in the same network use the second address in the launcher. For friends elsewhere, your router has to forward port 25565 (TCP) to your computer; they join with your public address.
@@ -100,6 +106,9 @@ The launcher is a separate workspace in `launcher/`, so the server builds withou
 - `gourd setup` gets Minecraft's own files if they are missing, without touching those of other versions in `minecraft-data`. It prints a line that starts with `Downloading` if it has to download, and then its progress in lines like `40 %`. If it fails, it says why in one line that starts with `Error: Minecraft's own files`
 - `gourd init` writes `gourd.toml` if it is missing, and fails if the file can't be read
 - the console lines `Done! Online in <n> ms`, `Stopping`, `<name> joined from <address>`, `<name> left`, and the answer to `list`
+- `GOURD_LAUNCHER` is a random word. Lines on the console that begin with the byte 1, this word and a space are JSON messages about plugins and their tabs, in both directions. They are in `launcher/src/tabs.rs` and `crates/gourd-server/src/plugins/launcher.rs`; what one side doesn't know, it ignores. A launcher that only sets `1` gets none of them
+- a plugin has the text `gourd.plugin` between two bytes 1 in its file, then its name, version, author and description on a line each, up to the next byte 1
+- the console commands `plugin load <file>` and `plugin reload <name>`
 - `gourd` ends with the code 26 if the world has to be upgraded first
 - `gourd upgrade-world --plan` prints what an upgrade would do as JSON in its last line, or `null` if there is nothing to do. The fields are in `launcher/src/upgrade.rs`; `problem` says why it can't work
 - `gourd upgrade-world --yes` does it, with a yes to the EULA. It prints lines like `[4/6] Upgrading the copy` and `40 %`, and what follows the last step is for the user. If it fails, the reason is in a line that starts with `Error: `
@@ -110,7 +119,9 @@ The launcher is a separate workspace in `launcher/`, so the server builds withou
 cd launcher
 cargo test
 # the server in this test downloads Minecraft's own files, unless GOURD_DATA_DIR names a folder that has them
-GOURD_TEST_SERVER=../target/debug/gourd cargo test --test real_server -- --ignored
+GOURD_TEST_SERVER=../target/debug/gourd GOURD_TEST_PLUGIN=<path>/launcher_tab.wasm cargo test --test real_server -- --ignored
 ```
 
 `--releases <url>` or `GOURD_RELEASES_URL` makes it look for `<url>/releases/latest` instead of GitHub; the answer has the format of the GitHub API.
+
+Plugins that can be installed with one click are in `OFFERS` in `launcher/src/plugins.rs`. Each needs a repository with a published release that has the `.wasm` file.

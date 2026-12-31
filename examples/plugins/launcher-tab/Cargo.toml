@@ -1,0 +1,12 @@
+[package]
+name = "launcher-tab"
+description = "Adds a tab to the launcher, to look after players and messages"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gourd-plugin.workspace = true

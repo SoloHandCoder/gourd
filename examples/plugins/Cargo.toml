@@ -2,7 +2,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "guests", "hello", "homes", "kits", "magic-items", "mod-hello", "news", "other-version", "regions", "spleef", "texts", "udp-echo", "welcome",
+    "guests", "hello", "homes", "kits", "launcher-tab", "magic-items", "mod-hello", "news", "other-version", "regions", "spleef", "texts", "udp-echo", "welcome",
 ]
 
 [workspace.package]

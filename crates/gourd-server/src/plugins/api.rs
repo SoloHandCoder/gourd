@@ -178,6 +178,7 @@ pub fn answer(s: &mut Server, plugin: PluginId, r: Request) -> Answer {
             let (memory, free_memory, total_memory) = crate::memory::now();
             ok(types::Performance { tps: s.timing.tps(), mspt: s.timing.mean_ms(), memory, free_memory, total_memory })
         }
+        Request::LauncherTab(id, title) => super::launcher::add(s, plugin, id, title).and_then(ok),
         Request::SpawnPoint => {
             let (x, y, z) = s.spawn;
             ok(Place { pos: types::BlockPos::new(x, y, z).into(), ..Default::default() })

@@ -31,6 +31,7 @@
 //! - [`Block::container`], [`Player::ender_chest`], [`Block::sign`]: what is in chests and on signs
 //! - [`Player::hide`], [`Player::show_to`]: who sees whom
 //! - [`menu`], [`boss_bar`], [`text()`], [`Player::sidebar`], [`Player::title`], [`World::hologram`]: things to show
+//! - [`Setup::launcher_tab`]: a tab of your own in the launcher
 //! - [`every`], [`after`], [`countdown`]: time
 //! - [`shared`], [`per_player`]: remember things while the plugin runs
 //! - [`save`], [`load`], [`Player::save`], [`config!`]: remember things for good
@@ -62,6 +63,7 @@ mod entity;
 pub mod events;
 mod files;
 mod item;
+mod launcher;
 mod menu;
 mod names;
 mod net;
@@ -85,6 +87,7 @@ pub use events::*;
 pub use files::{append_file, delete_file, file_exists, list_files, read_bytes, read_file, write_file};
 pub use gourd_plugin_types::{BlockPos, FileInfo, GameMode, NameKind, Performance, Permit, Pos, Slot, VirtualPlayer};
 pub use item::{Item, find_item, item};
+pub use launcher::Tab;
 pub use menu::{Click, Menu, menu};
 pub use names::{block_states, english_texts, names, registry, tag};
 pub use net::{Fetch, PlayerConnection, Response, TcpConnection, TcpListener, UdpSocket, fetch};
@@ -301,6 +304,32 @@ impl Setup {
     pub fn service<A: serde::de::DeserializeOwned, R: serde::Serialize>(&mut self, name: &str, mut f: impl FnMut(A) -> R + 'static) {
         rt::act(Request::RegisterService(name.into()));
         rt::rt(|r| r.services.insert(name.into(), Box::new(move |json| Ok(rt::to_json(&f(rt::from_json(json)?))))));
+    }
+    /// Adds a tab to the launcher, for the owner of the server. The function says what is in it, and runs about once a second
+    /// while the tab is open. A button, field or switch is one line: it is shown, and tells what the owner did with it.
+    /// ```no_run
+    /// # use gourd_plugin::*;
+    /// # fn f(server: &mut Setup) {
+    /// let open = shared(true);
+    /// server.launcher_tab("Shop", move |tab| {
+    ///     tab.title("Shop");
+    ///     tab.text(format!("{} players could buy something", players().len()));
+    ///     if let Some(on) = tab.switch("Open", open.get()) {
+    ///         open.set(on);
+    ///     }
+    ///     let offer = tab.field("Offer of the day", "20 % off");
+    ///     if tab.button("Tell everyone") {
+    ///         broadcast(format!("&6{offer}"));
+    ///     }
+    /// });
+    /// # }
+    /// ```
+    /// The owner turns the tab on in the launcher, under Plugins. Without the launcher the function never runs.
+    #[track_caller]
+    pub fn launcher_tab<R: Outcome>(&mut self, title: impl Display, mut f: impl FnMut(&mut Tab) -> R + 'static) {
+        let id = rt::new_id();
+        rt::rt(|r| r.tabs.insert(id, Box::new(move |t| f(t).into_result())));
+        rt::act(Request::LauncherTab(id, title.to_string()));
     }
     /// Asks for things the owner of the server has to allow, and tells whether all of them are. If not, the log shows the owner
     /// exactly what to write in `gourd.toml`. Ask for everything at once, so that they have to do it only once.

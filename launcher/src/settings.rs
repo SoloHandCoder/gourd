@@ -1,7 +1,8 @@
 //! The settings in `gourd.toml` that the launcher offers. Everything else in the file is left as it is.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
+use std::collections::HashSet;
 use std::path::Path;
-use toml_edit::{DocumentMut, Item, Value};
+use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 
 pub const FILE: &str = "gourd.toml";
 pub const DEFAULT_PORT: u16 = 25565;
@@ -84,21 +85,131 @@ impl Settings {
         set("online_mode", self.online_mode != before.online_mode, self.online_mode.into());
         set("address", self.port != before.port, format!("{}:{}", self.host, self.port).into());
         set("view_distance", self.view_distance != before.view_distance, self.view_distance.into());
-        let aside = folder.join("gourd.toml.new");
-        // may be a link, and may be closed to others because of the password in it
-        let path = path.canonicalize().unwrap_or(path);
-        let write = || {
-            std::fs::write(&aside, doc.to_string())?;
-            if let Ok(old) = path.metadata() {
-                std::fs::set_permissions(&aside, old.permissions())?;
-            }
-            std::fs::rename(&aside, &path)
-        };
-        write().inspect_err(|_| {
-            let _ = std::fs::remove_file(&aside);
-        })?;
-        Ok(())
+        write(&path, &doc)
     }
+}
+
+/// Replaces a TOML file as a whole.
+pub fn write(path: &Path, doc: &DocumentMut) -> Result<()> {
+    let aside = path.with_extension("toml.new");
+    // may be a link, and may be closed to others because of the password in it
+    let path = path.canonicalize().unwrap_or(path.into());
+    let write = || {
+        std::fs::write(&aside, doc.to_string())?;
+        if let Ok(old) = path.metadata() {
+            std::fs::set_permissions(&aside, old.permissions())?;
+        }
+        std::fs::rename(&aside, &path)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&aside);
+    })?;
+    Ok(())
+}
+
+/// What the owner allows a plugin, in `[plugins."Name"]`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Grant {
+    /// `udp:24454`
+    pub listen: Vec<String>,
+    /// `example.com:443`
+    pub connect: Vec<String>,
+    pub virtual_players: bool,
+    pub translate: bool,
+    /// Show its tabs in the launcher.
+    pub launcher_tab: bool,
+}
+
+/// The section of a plugin; it is made if it is missing. Capital letters don't matter.
+fn section<'a>(doc: &'a mut DocumentMut, plugin: &str) -> Result<&'a mut dyn TableLike> {
+    let wrong = || anyhow!("{FILE} has a mistake at [plugins]");
+    let all = doc.entry("plugins").or_insert_with(|| {
+        let mut t = Table::new();
+        t.set_implicit(true);
+        Item::Table(t)
+    });
+    let all = all.as_table_like_mut().ok_or_else(wrong)?;
+    let name = all.iter().map(|(k, _)| k.to_owned()).find(|k| k.eq_ignore_ascii_case(plugin)).unwrap_or(plugin.into());
+    all.entry(&name).or_insert_with(|| Item::Table(Table::new())).as_table_like_mut().ok_or_else(wrong)
+}
+
+impl Grant {
+    /// Adds this to what the plugin may do already.
+    pub fn add(&self, folder: &Path, plugin: &str) -> Result<()> {
+        if *self == Self::default() {
+            return Ok(());
+        }
+        change(folder, plugin, |s| {
+            for (key, wanted) in [("listen", &self.listen), ("connect", &self.connect)] {
+                if wanted.is_empty() {
+                    continue;
+                }
+                let list = s.entry(key).or_insert_with(|| Item::Value(Array::new().into())).as_array_mut();
+                let list = list.with_context(|| format!("{FILE} has a mistake at {key} of {plugin}"))?;
+                for w in wanted {
+                    if !list.iter().any(|v| v.as_str() == Some(w)) {
+                        list.push(w.as_str());
+                    }
+                }
+            }
+            for (key, on) in [("virtual_players", self.virtual_players), ("translate", self.translate), ("launcher_tab", self.launcher_tab)] {
+                if on {
+                    s.insert(key, Item::Value(true.into()));
+                }
+            }
+            Ok(())
+        })
+    }
+    /// What this means for the owner, in plain words.
+    pub fn explain(&self) -> Vec<String> {
+        let mut all = vec![];
+        let port = |l: &String| l.rsplit(':').next().unwrap_or(l).to_owned();
+        let mut ports: Vec<String> = self.listen.iter().map(port).collect();
+        ports.dedup();
+        if !ports.is_empty() {
+            all.push(format!("opens port {} for players", ports.join(" and ")));
+        }
+        if !self.connect.is_empty() {
+            // the last two parts say whose it is
+            let owner = |c: &String| {
+                let host = c.rsplit_once(':').map_or(c.as_str(), |(h, _)| h);
+                host.rmatch_indices('.').nth(1).map_or(host, |(i, _)| &host[i + 1..]).to_owned()
+            };
+            let mut hosts: Vec<String> = self.connect.iter().map(owner).collect();
+            hosts.dedup();
+            all.push(format!("connects to {}", hosts.join(" and ")));
+        }
+        if self.virtual_players {
+            all.push("checks the accounts of its players itself".into());
+        }
+        if self.translate {
+            all.push("translates everything between the server and players with other versions".into());
+        }
+        all
+    }
+}
+
+fn change(folder: &Path, plugin: &str, how: impl FnOnce(&mut dyn TableLike) -> Result<()>) -> Result<()> {
+    let path = folder.join(FILE);
+    let mut doc = if path.exists() { read(&path)? } else { DocumentMut::new() };
+    how(section(&mut doc, plugin)?)?;
+    write(&path, &doc)
+}
+
+/// Shows or hides the tabs of a plugin.
+pub fn set_tab(folder: &Path, plugin: &str, on: bool) -> Result<()> {
+    change(folder, plugin, |s| {
+        s.insert("launcher_tab", Item::Value(on.into()));
+        Ok(())
+    })
+}
+/// The plugins whose tabs are shown, in lower case.
+pub fn shown_tabs(folder: &Path) -> HashSet<String> {
+    let Ok(doc) = read(&folder.join(FILE)) else { return HashSet::new() };
+    let all = doc.get("plugins").and_then(Item::as_table_like);
+    let on = |i: &Item| i.as_table_like().and_then(|t| t.get("launcher_tab")).and_then(Item::as_bool) == Some(true);
+    all.into_iter().flat_map(|t| t.iter()).filter(|(_, i)| on(i)).map(|(k, _)| k.to_lowercase()).collect()
 }
 
 /// Replaces a value and keeps the comment behind it.
@@ -111,9 +222,9 @@ fn set_key(doc: &mut DocumentMut, key: &str, mut value: Value) {
     }
 }
 
-fn read(path: &Path) -> Result<DocumentMut> {
+pub fn read(path: &Path) -> Result<DocumentMut> {
     let text = std::fs::read_to_string(path).with_context(|| format!("{} can't be read", path.display()))?;
-    text.parse().with_context(|| format!("{FILE} has a mistake"))
+    text.parse().with_context(|| format!("{} has a mistake", path.file_name().unwrap_or_default().to_string_lossy()))
 }
 
 #[cfg(test)]
@@ -138,6 +249,30 @@ mod tests {
             "# my server\naddress = \"[::]:25570\" # all\nfuture_key = [3]\npvp = false\nmax_players = 8 # friends\nseed = 'a \"b\"'\n\n[plugins.\"Voice Chat\"]\nlisten = [\"udp:24454\"] # allowed\n"
         );
         assert_eq!(Settings::load(dir.path()).unwrap(), after);
+    }
+
+    #[test]
+    fn plugins_are_allowed_what_they_need() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        std::fs::write(&file, "motd = \"hi\"\n\n# mine\n[plugins.\"Voice Chat\"]\nlisten = [\"udp:1\"] # old\n").unwrap();
+        let grant = Grant { listen: vec!["udp:1".into(), "udp:2".into()], translate: true, ..Default::default() };
+        grant.add(dir.path(), "voice chat").unwrap();
+        grant.add(dir.path(), "voice chat").unwrap();
+        Grant { connect: vec!["a.b:443".into()], ..Default::default() }.add(dir.path(), "New One").unwrap();
+        Grant::default().add(dir.path(), "Nothing").unwrap();
+        set_tab(dir.path(), "NEW ONE", true).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "motd = \"hi\"\n\n# mine\n[plugins.\"Voice Chat\"]\nlisten = [\"udp:1\", \"udp:2\"] # old\ntranslate = true\n\n[plugins.\"New One\"]\nconnect = [\"a.b:443\"]\nlauncher_tab = true\n"
+        );
+        assert_eq!(shown_tabs(dir.path()), HashSet::from(["new one".to_string()]));
+        set_tab(dir.path(), "New One", false).unwrap();
+        assert!(shown_tabs(dir.path()).is_empty());
+        // a file without any plugins, and none at all
+        std::fs::write(&file, "seed = \"\"\n").unwrap();
+        set_tab(dir.path(), "A", true).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "seed = \"\"\n\n[plugins.A]\nlauncher_tab = true\n");
     }
 
     /// The file has the password of the remote console in it, and may be kept elsewhere.

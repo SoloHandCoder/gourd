@@ -23,6 +23,9 @@ pub struct Grant {
     /// Read and change everything clients of other versions send and get.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub translate: bool,
+    /// Show its tabs in the launcher. Only the launcher looks at this.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub launcher_tab: bool,
 }
 
 #[derive(Default)]

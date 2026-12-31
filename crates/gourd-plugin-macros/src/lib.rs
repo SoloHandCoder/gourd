@@ -73,6 +73,8 @@ pub fn plugin(args: TokenStream, item: TokenStream) -> TokenStream {
             #[cfg(target_arch = "wasm32")]
             #[unsafe(no_mangle)]
             extern "C" fn gourd_abi() -> u32 {
+                // the launcher finds this in the file, without running it; a section of its own would not survive `strip`
+                ::core::hint::black_box(concat!("\x01gourd.plugin\x01", #name, "\n", #version, "\n", #author, "\n", #description, "\x01"));
                 ::gourd_plugin::__rt::ABI
             }
             #[cfg(target_arch = "wasm32")]
