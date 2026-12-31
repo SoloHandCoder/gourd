@@ -285,8 +285,9 @@ impl Drop for Server {
     }
 }
 
+/// Also players that a plugin lets in, such as `.Alex` from Bedrock. Lines of the chat begin with `<` or `[`.
 fn is_name(s: &str) -> bool {
-    (1..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    (1..=16).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic() && !b"<>[]\"'\\,:/@".contains(&b))
 }
 
 /// Splits `2026-12-24T00:08:41.724581Z  INFO text`.
@@ -386,6 +387,9 @@ mod tests {
         assert_eq!(s.players, ["Bob_2"]);
         s.read("2026-12-24T00:08:41.724603Z  INFO There are 2 of a max of 20 players online: Cat, Dan");
         assert_eq!(s.players, ["Cat", "Dan"]);
+        s.read("2026-12-24T00:08:41.724603Z  INFO .Alex joined from 1.2.3.4:5");
+        s.read("2026-12-24T00:08:41.724603Z  INFO <Ann> joined from here");
+        assert_eq!(s.players, ["Cat", "Dan", ".Alex"]);
         s.read("2026-12-24T00:08:41.724603Z  INFO There are 0 of a max of 20 players online: ");
         assert!(s.players.is_empty());
         s.read("2026-12-24T00:08:41.724603Z  WARN careful");
