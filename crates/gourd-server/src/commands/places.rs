@@ -36,7 +36,9 @@ pub fn register(c: &mut Commands) {
             located(c.origin().pos, "poi", name, found).and_then(|(t, n)| c.tell(t, n))
         });
     c.add("place", 2, "Places a feature, structure or template")
-        .on("<what:=feature> <feature:feature> [pos:pos]", |c| put(c, "pos", &|c| What::Feature(c.str("feature"))))
+        .on("<what:=feature> <feature:feature> [pos:pos]", |c| {
+            put(c, "pos", &|c| What::Feature(c.json("feature").and_then(|j| j.as_str()).unwrap_or("")))
+        })
         .on("<what:=jigsaw> <pool:pool> <target:id> <max_depth:int(1..20)> [position:pos]", |c| {
             put(c, "position", &|c| What::Jigsaw { pool: c.str("pool"), target: c.str("target"), depth: c.int("max_depth").unwrap_or(1) })
         })

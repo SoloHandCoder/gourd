@@ -187,12 +187,38 @@ fn requirements(r: &Value, hit: Hit) -> bool {
     }
 }
 
+/// What an item changes in an equipment slot: its own list if it has one, else what its kind always does.
+fn item_modifiers(item: &ItemStack, index: usize) -> Vec<Modifier> {
+    if let Some(wire) = item.component(component::ATTRIBUTE_MODIFIERS) {
+        let read = |n: &Nbt| {
+            let id = n.str("id")?;
+            Some(Modifier {
+                attribute: id_of("attribute", n.str("type")?)?,
+                id: if id.contains(':') { id.to_owned() } else { format!("minecraft:{id}") },
+                amount: n.f64("amount")?,
+                op: op(n.str("operation")?),
+            })
+        };
+        let all = gourd_protocol::component::to_nbt(component::ATTRIBUTE_MODIFIERS, wire);
+        let here = |n: &&Nbt| slot_matches(n.str("slot").unwrap_or("any"), index);
+        return all.iter().flat_map(Nbt::as_list).filter(here).filter_map(read).collect();
+    }
+    if item.components.removed.contains(&component::ATTRIBUTE_MODIFIERS) {
+        return vec![];
+    }
+    let own = ITEM_MODIFIERS.get(item.id as usize).into_iter().flatten();
+    own.filter(|(slot, _)| slot_matches(slot, index)).map(|(_, m)| m.clone()).collect()
+}
+
 /// Everything that currently changes attributes: gear, its enchantments and status effects.
 pub fn modifiers(b: &Body) -> Vec<Modifier> {
     let mut out = vec![];
     for (i, item) in b.equipment.iter().enumerate().filter(|(_, i)| !i.is_empty()) {
-        let own = ITEM_MODIFIERS.get(item.id as usize).into_iter().flatten();
-        out.extend(own.filter(|(slot, _)| slot_matches(slot, i)).map(|(_, m)| m.clone()));
+        for m in item_modifiers(item, i) {
+            // of two with the same name only the last one counts
+            out.retain(|o: &Modifier| (o.attribute, &o.id) != (m.attribute, &m.id));
+            out.push(m);
+        }
         for (e, level) in enchantments(item) {
             let Some(e) = ENCHANTMENTS.get(e as usize).filter(|e| e.slots.iter().any(|s| slot_matches(s, i))) else { continue };
             for (attribute, id, amount, op) in &e.attributes {
@@ -267,11 +293,44 @@ pub fn attribute(b: &Body, attribute: u16) -> f64 {
 pub fn base(b: &Body, attribute: u16) -> f64 {
     b.attribute(gourd_data::name_of("attribute", attribute))
 }
+/// Lowest and highest value an attribute can get, whatever changes it.
+fn limits(attribute: u16) -> (f64, f64) {
+    match gourd_data::name_of("attribute", attribute) {
+        "luck" | "safe_fall_distance" => (-1024.0, 1024.0),
+        "knockback_resistance" => (-2.0, 1.0),
+        "gravity" => (-1.0, 1.0),
+        "bounciness"
+        | "explosion_knockback_resistance"
+        | "movement_efficiency"
+        | "sneaking_speed"
+        | "spawn_reinforcements"
+        | "sweeping_damage_ratio"
+        | "water_movement_efficiency" => (0.0, 1.0),
+        "attack_knockback" => (0.0, 5.0),
+        "step_height" => (0.0, 10.0),
+        "armor_toughness" | "submerged_mining_speed" => (0.0, 20.0),
+        "armor" => (0.0, 30.0),
+        "camera_distance" | "jump_strength" => (0.0, 32.0),
+        "block_interaction_range" | "entity_interaction_range" => (0.0, 64.0),
+        "fall_damage_multiplier" => (0.0, 100.0),
+        "below_name_distance" | "name_tag_distance" => (0.0, 512.0),
+        "attack_speed" | "block_break_speed" | "burning_time" | "flying_speed" | "mining_efficiency" | "movement_speed" | "oxygen_bonus" => {
+            (0.0, 1024.0)
+        }
+        "air_drag_modifier" | "attack_damage" | "follow_range" | "friction_modifier" | "max_absorption" | "tempt_range" => (0.0, 2048.0),
+        "waypoint_receive_range" | "waypoint_transmit_range" => (0.0, 60000000.0),
+        "scale" => (0.0625, 16.0),
+        "max_health" => (1.0, 1024.0),
+        _ => (f64::MIN, f64::MAX),
+    }
+}
 /// Same as [`attribute`], for several attributes with one list of modifiers.
 pub fn value(b: &Body, attribute: u16, all: &[Modifier]) -> f64 {
     let of = |op: u8| all.iter().filter(move |m| m.attribute == attribute && m.op == op).map(|m| m.amount);
     let base = base(b, attribute) + of(0).sum::<f64>();
-    (base + base * of(1).sum::<f64>()) * of(2).map(|a| 1.0 + a).product::<f64>()
+    let v = (base + base * of(1).sum::<f64>()) * of(2).map(|a| 1.0 + a).product::<f64>();
+    let (min, max) = limits(attribute);
+    if v.is_nan() { min } else { v.clamp(min, max) }
 }
 pub fn max_health(b: &Body) -> f32 {
     attribute(b, gourd_data::attribute::MAX_HEALTH).max(1.0) as f32
@@ -340,6 +399,37 @@ mod tests {
     use super::*;
     use gourd_data::{attribute as attr, damage_type, entity, item};
     use gourd_world::Dim;
+    use serde_json::json;
+
+    #[test]
+    fn items_with_their_own_modifiers() {
+        let with = |list: Value| {
+            let mut i = ItemStack::new(item::DIAMOND_SWORD, 1);
+            let wire = gourd_protocol::component::from_nbt(component::ATTRIBUTE_MODIFIERS, &Nbt::from_json(&list)).unwrap();
+            i.components.added.push((component::ATTRIBUTE_MODIFIERS, wire));
+            i
+        };
+        let mut b = Body::new(entity::PLAYER, Dim::Overworld, [0.0; 3]);
+        b.equipment[0] = with(json!([
+            { "type": "attack_damage", "id": "a:x", "amount": 4.0, "operation": "add_value", "slot": "mainhand" },
+            { "type": "max_health", "id": "a:y", "amount": 10.0, "operation": "add_value" },
+            { "type": "armor", "id": "a:z", "amount": 3.0, "operation": "add_value", "slot": "head" }
+        ]));
+        // instead of what the sword usually does
+        assert_eq!((attribute(&b, attr::ATTACK_DAMAGE), attribute(&b, attr::ATTACK_SPEED)), (5.0, 4.0));
+        assert_eq!((max_health(&b), attribute(&b, attr::ARMOR)), (30.0, 0.0));
+        // the same one in the other hand doesn't count twice
+        b.equipment[1] = b.equipment[0].clone();
+        assert_eq!(max_health(&b), 30.0);
+        // no more than the game allows, whatever a client makes up
+        for (amount, health) in [(1e300, 1024.0), (-1e300, 1.0)] {
+            b.equipment[1] = with(json!([{ "type": "max_health", "id": "a:q", "amount": amount, "operation": "add_value" }]));
+            assert_eq!(max_health(&b), health);
+        }
+        b.equipment[0] = ItemStack::new(item::DIAMOND_SWORD, 1);
+        b.equipment[0].components.removed.push(component::ATTRIBUTE_MODIFIERS);
+        assert_eq!(attribute(&b, attr::ATTACK_DAMAGE), 1.0);
+    }
 
     #[test]
     fn gear_changes_attributes() {

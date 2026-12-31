@@ -217,13 +217,46 @@ fn worlds() {
         attribute @e minecraft:scale get => Only one entity is allowed...
         function no:thing => Unknown function 'no:thing'
         schedule clear a:b => No schedules with ID a:b
-        place feature oak 0 0 0 => ...
+        place feature nothing 8 100 8 => Failed to place feature
         stopwatch create a:s => Created stopwatch 'a:s'
         stopwatch create a:s => Stopwatch 'a:s' already exists
         execute if stopwatch a:s ..100 => Test passed
         help seed => /seed - Shows...
         seed => Seed: [1]
         list => There are 0 of a max of 20 players online:
+        "#,
+    );
+}
+
+#[test]
+fn features() {
+    let mut c = Console::new();
+    for i in 0..25 {
+        c.0.load_chunk_now(Dim::Overworld, (i % 5 - 2, i / 5 - 2));
+    }
+    c.all(
+        r#"
+        place feature minecraft:oak 8 -60 8 => Placed "minecraft:oak" at 8, -60, 8
+        execute if block 8 -60 8 oak_log => Test passed
+        place feature birch 4 -60 4 => Placed "minecraft:birch" at 4, -60, 4
+        execute if block 4 -60 4 birch_log => Test passed
+        place feature oak 8 318 8 => Failed to place feature
+        place feature oak 5000 -60 8 => That position is not loaded
+        "#,
+    );
+}
+
+#[test]
+fn item_attributes() {
+    let mut c = Console::new();
+    c.all(
+        r#"
+        summon zombie 8 -60 8 {NoAI:1b,PersistenceRequired:1b} => Summoned new Zombie
+        attribute @n[type=zombie] attack_damage get => The value of attribute Attack Damage for entity Zombie is 3.0
+        item replace entity @n[type=zombie] weapon.mainhand with stick[attribute_modifiers=[{type:"attack_damage",id:"a:b",amount:7,operation:"add_value",slot:"mainhand"}]] => Replaced...
+        attribute @n[type=zombie] attack_damage get => The value of attribute Attack Damage for entity Zombie is 10.0
+        item replace entity @n[type=zombie] weapon.mainhand with air => Replaced...
+        attribute @n[type=zombie] attack_damage get => The value of attribute Attack Damage for entity Zombie is 3.0
         "#,
     );
 }

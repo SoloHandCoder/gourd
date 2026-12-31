@@ -30,7 +30,7 @@ pub const OFFERS: [Offer; 4] = [
         repository: "gourd-skript",
         file: "gourd_skript.wasm",
         about: "Make your own commands, menus and minigames in almost plain English, without programming.",
-        hint: "Your scripts go into the folder plugins/skript.",
+        hint: "Your scripts go into the folder plugins/Skript.",
         listen: &[],
         connect: &[],
         virtual_players: false,
