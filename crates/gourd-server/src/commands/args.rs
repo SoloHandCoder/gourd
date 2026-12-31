@@ -423,11 +423,7 @@ fn entries(c: &mut Cursor, registry: &'static str, tags: bool) -> Parsed<Vec<u16
 
 fn item(c: &mut Cursor) -> Parsed<ItemStack> {
     use gourd_data::component;
-    let start = *c;
     let id = entries(c, "item", false)?[0];
-    if id == 0 {
-        return start.fail(tr!("argument.item.id.invalid", "minecraft:air"));
-    }
     let mut item = ItemStack::new(id, 1);
     if c.eat('[') {
         c.skip_spaces();
@@ -1144,7 +1140,7 @@ mod tests {
             panic!()
         };
         assert_eq!((i.name(), i.damage(), i.components.added.len()), ("diamond_sword", 5, 3));
-        for bad in ["nope", "stone[", "stone[damage=x]", "stone[nope=1]", "stone[custom_name={color:red}]", "air"] {
+        for bad in ["nope", "stone[", "stone[damage=x]", "stone[nope=1]", "stone[custom_name={color:red}]"] {
             assert!(parse(Arg::Item, bad).is_err(), "{bad}");
         }
     }

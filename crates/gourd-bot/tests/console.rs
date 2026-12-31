@@ -119,6 +119,8 @@ fn execute() {
         item replace entity @e[tag=near] armor.head with diamond_helmet[enchantments={protection:2}] => Replaced 1 slot(s) on Armor Stand with [Diamond Helmet]
         execute if items entity @e[tag=near] armor.* diamond_helmet => Test passed. Count: 1
         execute if items entity @e[tag=near] armor.* *[enchantments~[{enchantments:protection,levels:{min:3}}]] => Test failed
+        item replace entity @e[tag=near] armor.head with air => Replaced 1 slot(s) on Armor Stand with [Air]
+        execute if items entity @e[tag=near] armor.* * => Test failed
         execute on vehicle run say hi =>
         ride @e[tag=m,limit=1] mount @e[tag=near,limit=1] => Marker started riding Armor Stand
         execute as @e[tag=m] on vehicle run tag @s list => Armor Stand has 3 tag(s): far, near, t

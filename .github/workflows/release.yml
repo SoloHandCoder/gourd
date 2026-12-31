@@ -1,9 +1,7 @@
-# Builds everything and makes a draft release of it: with the button "Run workflow" on GitHub, or for a pushed tag like v0.2.0.
+# Builds everything and makes a draft release of it: with the button "Run workflow" on GitHub.
 # See docs/LAUNCHER.md.
 name: Release
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 permissions:
   contents: read

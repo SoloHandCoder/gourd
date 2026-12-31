@@ -207,7 +207,8 @@ pub(super) fn register(c: &mut Commands) {
                     if count > max {
                         return Err(tr!("arguments.item.overstacked", item_name(item), max));
                     }
-                    let item = ItemStack { count, ..item.clone() };
+                    // "with air" is how one empties a slot
+                    let item = if item.is_empty() { ItemStack::EMPTY } else { ItemStack { count, ..item.clone() } };
                     set(c, how, vec![item.clone()], Some(item))
                 })
                 .on(&format!("{how} {to} from block <sourcePos:pos> <sourceSlots:slots> [modifier:modifier]"), move |c| copy(c, how))
@@ -289,7 +290,7 @@ pub(super) fn register(c: &mut Commands) {
             return Err(tr!("commands.give.failed.toomanyitems", stack * 100, item_name(item)));
         }
         for &id in &targets {
-            let mut left = count;
+            let mut left = if item.is_empty() { 0 } else { count };
             while left > 0 {
                 let n = left.min(stack);
                 c.s.give(id, ItemStack { count: n, ..item.clone() });

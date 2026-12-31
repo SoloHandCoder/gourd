@@ -84,8 +84,8 @@ Downloads use HTTPS, and each file is compared with the SHA-256 sum in `SHA256SU
 ## For the owner: making a release
 
 1. Set the new version in **both** `Cargo.toml` (`[workspace.package]`) and `launcher/Cargo.toml`. Run `cargo check` in both folders so that both `Cargo.lock` files follow, and commit.
-2. Push that commit to `main`. On GitHub open **Actions**, choose **Release** on the left, then **Run workflow**. Pushing a tag like `v0.2.0` does the same.
-3. The workflow [`release.yml`](../.github/workflows/release.yml) builds everything and runs the tests of the launcher, then makes a **draft** release. It stops if the two versions, or the tag, differ. Running it again replaces the draft.
+2. Push that commit to `main`. On GitHub open **Actions**, choose **Release** on the left, then **Run workflow**.
+3. The workflow [`release.yml`](../.github/workflows/release.yml) builds everything and runs the tests of the launcher, then makes a **draft** release. It stops if the two versions differ. Running it again replaces the draft.
 4. Look at the draft, then run the workflow [`publish.yml`](../.github/workflows/publish.yml) with its version and a few lines about what is new (the launcher shows notes up to 1200 characters). Clicking **Publish** in the draft does the same. Only then do launchers see it. A version with a hyphen like `v0.2.0-beta.1` becomes a pre-release, which launchers ignore.
 
 The repository must be public, because launchers have no login. While it is private, they say that there is no published version. Building in a private repository also uses up the free minutes of GitHub Actions, on macOS and Windows several times as fast.
