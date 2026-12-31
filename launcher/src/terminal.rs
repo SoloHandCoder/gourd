@@ -52,6 +52,15 @@ pub fn run(folder: &Folder, source: &Source) -> Result<()> {
                     done = !with_server || attempt(|| server(folder, source, &release));
                     if done && launcher {
                         match update_launcher(folder, source, &release, &AtomicBool::new(false), &|_, _| {}) {
+                            // a new program can't take over the console on Windows
+                            #[cfg(unix)]
+                            Ok(()) => {
+                                if ask("The launcher is updated too. Restart it to use the new one?") {
+                                    use std::os::unix::process::CommandExt;
+                                    return Err(std::process::Command::new(&folder.launcher).args(std::env::args_os().skip(1)).exec().into());
+                                }
+                            }
+                            #[cfg(not(unix))]
                             Ok(()) => println!("The launcher is updated too, from its next start on."),
                             Err(e) => println!("The launcher itself couldn't be updated: {}\nDownload it again from {}", plain(&e), release.page),
                         }

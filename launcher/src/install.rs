@@ -77,6 +77,12 @@ impl Folder {
     fn backup(&self) -> PathBuf {
         self.path.join(BACKUP)
     }
+    /// Starts the launcher that an update has put in place, the same way as this one. This one has to end then.
+    pub fn restart_launcher(&self) -> Result<()> {
+        let mut new = std::process::Command::new(&self.launcher);
+        process::spawn(new.args(std::env::args_os().skip(1)))?;
+        Ok(())
+    }
     fn old_launcher(&self) -> PathBuf {
         let mut name = self.launcher.file_name().unwrap_or_default().to_owned();
         name.push(".old");
@@ -85,8 +91,17 @@ impl Folder {
 
     /// Repairs what an update that was cut off (power loss, crash) left behind.
     pub fn recover(&self) {
-        // Windows can't delete a running program, so this is left to the next start
-        let _ = fs::remove_file(self.old_launcher());
+        // Windows can't delete a running program, so this is left to the next start. After a restart the old launcher
+        // may take a moment to end.
+        let old = self.old_launcher();
+        if fs::remove_file(&old).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+            std::thread::spawn(move || {
+                (0..50).any(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    fs::remove_file(&old).is_ok()
+                })
+            });
+        }
         // the old server is also left over if it couldn't be put back, or not be deleted because it still ran
         let interrupted = self.path.join(WORK).is_dir() || self.backup().is_file();
         // if this fails, another launcher is at work here

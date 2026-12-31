@@ -716,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "gourd-bot"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -733,7 +733,7 @@ dependencies = [
 
 [[package]]
 name = "gourd-data"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "gourd-plugin"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gourd-plugin-macros",
  "gourd-plugin-types",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "gourd-plugin-macros"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -765,7 +765,7 @@ dependencies = [
 
 [[package]]
 name = "gourd-plugin-types"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "postcard",
  "serde",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "gourd-protocol"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -786,7 +786,7 @@ dependencies = [
 
 [[package]]
 name = "gourd-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -828,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "gourd-world"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "gourd-worldgen"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gourd-data",
  "gourd-protocol",

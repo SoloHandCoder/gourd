@@ -40,10 +40,22 @@ struct App {
 }
 
 enum Screen {
-    Checking { news: Receiver<News>, installed: Option<Installed> },
+    Checking {
+        news: Receiver<News>,
+        installed: Option<Installed>,
+    },
     Question(Next),
     Working(Job),
-    Failed { why: String, job: Plan },
+    Failed {
+        why: String,
+        job: Plan,
+    },
+    /// The new launcher is in place, but this one still runs. `why` says what went wrong when starting it.
+    Restart {
+        version: Version,
+        new: Version,
+        why: Option<String>,
+    },
     Main,
 }
 
@@ -146,14 +158,14 @@ impl App {
                         News::Done(Err(why)) => next = Some(Screen::Failed { why, job: job.plan.clone() }),
                         News::Done(Ok(launcher)) => {
                             let release = &job.plan.release;
-                            let note = match launcher {
-                                Some(e) => {
-                                    Some(format!("The launcher itself couldn't be updated: {e} You can download it again from {}", release.page))
-                                }
-                                None => job.plan.launcher.then(|| "The launcher is updated too, from its next start on.".into()),
-                            };
                             let version = if job.plan.server { Some(&release.version) } else { job.plan.from.as_ref() };
-                            next = version.map(|v| Screen::Question(Next::Run { version: v.clone(), note }));
+                            let restart = job.plan.launcher && launcher.is_none();
+                            let note = launcher
+                                .map(|e| format!("The launcher itself couldn't be updated: {e} You can download it again from {}", release.page));
+                            next = version.cloned().map(|version| match restart {
+                                true => Screen::Restart { version, new: release.version.clone(), why: None },
+                                false => Screen::Question(Next::Run { version, note }),
+                            });
                         }
                         _ => {}
                     }
@@ -244,6 +256,28 @@ impl eframe::App for App {
                 }
             }
             Screen::Working(job) => centered(ui, |ui| progress(ui, job)),
+            Screen::Restart { version, new, why } => {
+                let mut answer = None;
+                centered(ui, |ui| {
+                    heading(ui, "Restart the launcher?");
+                    if let Some(why) = why {
+                        notice(ui, palette(ui).red, why);
+                        ui.add_space(6.0);
+                    }
+                    ui.label(format!("The launcher was updated to {new}, too. You see what is new in it after a restart."));
+                    small(ui, "No goes on with the old one. The new one opens the next time.");
+                    ui.add_space(14.0);
+                    answer = yes_no(ui, "Yes", "No");
+                });
+                match answer {
+                    None => {}
+                    Some(true) => match self.folder.restart_launcher() {
+                        Ok(()) => ctx.send_viewport_cmd(ViewportCommand::Close),
+                        Err(e) => *why = Some(format!("The new launcher doesn't start: {}", plain(&e))),
+                    },
+                    Some(false) => next = Some(Screen::Question(Next::Run { version: version.clone(), note: None })),
+                }
+            }
             Screen::Failed { why, job } => {
                 let (job, mut answer) = (job.clone(), None);
                 centered(ui, |ui| {
