@@ -2,7 +2,7 @@
 
 [package]
 name = "gourd-launcher"
-version = "0.2.2" # the same as the server's, see docs/LAUNCHER.md
+version = "0.2.3" # the same as the server's, see docs/LAUNCHER.md
 edition = "2024"
 license = "MIT"
 description = "Installs, updates and runs the Gourd server"

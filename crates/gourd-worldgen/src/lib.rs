@@ -282,6 +282,26 @@ mod tests {
     use super::*;
     use gourd_data::{block_of, info, prop, state};
 
+    #[test]
+    fn unused_land_is_forgotten() {
+        let (c, mut made) = (Cache::<u8>::new(1000), 0);
+        let mut get = |c: &Cache<u8>, x: i32| {
+            c.get((x, 0), || {
+                made += 1;
+                1
+            });
+            made
+        };
+        get(&c, 1);
+        get(&c, 2);
+        for _ in 0..3 * KEEP {
+            assert!(c.forget_old().len() <= 1);
+            get(&c, 1);
+        }
+        assert_eq!(get(&c, 1), 2, "in use, so still there");
+        assert_eq!(get(&c, 2), 3, "made again");
+    }
+
     fn blocks(c: &Chunk) -> Vec<u16> {
         c.sections.iter().flat_map(|s| (0..4096).map(|i| s.states.get(i))).collect()
     }

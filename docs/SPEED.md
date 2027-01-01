@@ -46,6 +46,19 @@ A line shows the median, 95th and 99th percentile and longest tick in millisecon
 | 500 cows | 2.8 → 2.0 ms | | | |
 | A save every 10 s, 20 players | longest tick 1055 → 26 ms | | | |
 
+Changes in 0.2.3, the average of two to three runs in turns with 0.2.2, and the 99 % of one run for the last three. The machine was busier than for the table above, so only compare the two columns:
+
+| | 0.2.2 | 0.2.3 |
+|---|---|---|
+| Flowing water, 99 % | 24 ms | 19 ms |
+| TNT, 99 % | 54 ms | 36 ms |
+| Redstone with pistons, median | 8.5 ms | 2.9 ms |
+| Memory, 20 players | 535 MB | 575 MB |
+| Memory, 20 players, 90 s after making the land | 693 MB | 604 MB |
+| Memory, 100 players around their homes | 1130 MB | 1320 MB |
+
+The allocator is mimalloc 2 without huge pages. Version 3 was as fast and needed 50 to 100 MB more, and huge pages another 100 MB. `lto = "fat"` with one codegen unit gained 1 to 4 % and made builds take more than twice as long, so it stays off.
+
 ## What takes the time now
 
 With many players it is the number of chunks and mobs around them: 100 players far apart are 18,000 chunks and 7,500 mobs. Finding places for new mobs is the largest part, then mobs thinking and moving, telling players about them, and random ticks. Terrain is made by the cores the tick leaves over, about 18 ms for a chunk. Large TNT chains and lakes that burst can still take 50 ms for a few ticks.

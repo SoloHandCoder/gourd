@@ -25,7 +25,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "gourd-plugin"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "gourd-plugin-macros",
  "gourd-plugin-types",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "gourd-plugin-macros"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "gourd-plugin-types"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "postcard",
  "serde",

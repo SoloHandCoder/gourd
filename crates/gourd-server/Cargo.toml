@@ -40,7 +40,8 @@ ureq = "3"
 smallvec = "1"
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 # the allocator of the program; the ones of Windows and old Linux systems are slow with many threads
-mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
+# v2 without huge pages is as fast here as the default and needs much less memory, see docs/SPEED.md
+mimalloc = { version = "0.1", default-features = false, features = ["no_thp", "v2"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
