@@ -3,7 +3,7 @@ use crate::blocks::family::{Family, family, tagged};
 use crate::blocks::shape::*;
 use crate::blocks::{offset, roll};
 use crate::server::Server;
-use crate::world::World;
+use crate::world::View;
 use gourd_data::fast::HashSet;
 use gourd_data::{State, block, flag, info, prop, prop_int, shape, state};
 use gourd_world::{BlockPos, Dim};
@@ -178,7 +178,7 @@ impl Fluid {
         !is_container(to) || self.kind == 1 && flow == Flow::Source && takes_water(to)
     }
     /// What should be at `p`, judging from its neighbours.
-    fn settle(&self, w: &World, p: BlockPos, st: State) -> Flow {
+    fn settle(&self, w: &View, p: BlockPos, st: State) -> Flow {
         let (mut most, mut sources) = (0, 0);
         for f in SIDES {
             let n = w.get(offset(p, f));
@@ -205,14 +205,14 @@ impl Fluid {
         if most > self.drop { Flow::Amount(most - self.drop) } else { Flow::Empty }
     }
     /// Would the fluid fall down at `p`?
-    fn is_hole(&self, w: &World, p: BlockPos, st: State) -> bool {
+    fn is_hole(&self, w: &View, p: BlockPos, st: State) -> bool {
         let below = w.get(offset(p, DOWN));
         passes(st, below, DOWN)
             && (self.read(below) != Flow::Empty
                 || (is_air(below) || tagged!(below, "washed_away_by_fluids") || is_container(below)) && !is_container(below))
     }
     /// Steps to the nearest hole, going on from `p` which was entered from `from`.
-    fn slope(&self, w: &World, p: BlockPos, st: State, from: usize, step: i32) -> i32 {
+    fn slope(&self, w: &View, p: BlockPos, st: State, from: usize, step: i32) -> i32 {
         let mut best = 1000;
         for f in SIDES.into_iter().filter(|f| *f != from) {
             let q = offset(p, f);
@@ -230,7 +230,7 @@ impl Fluid {
         best
     }
     /// Sides it flows to: the ones closest to a hole.
-    fn sides(&self, w: &World, p: BlockPos, st: State) -> Vec<(usize, Flow)> {
+    fn sides(&self, w: &View, p: BlockPos, st: State) -> Vec<(usize, Flow)> {
         let mut out = vec![];
         let mut lowest = 1000;
         for f in SIDES {
@@ -257,7 +257,7 @@ impl Fluid {
         out
     }
     /// Does this fluid take the place of the one in `to`?
-    fn replaces(&self, w: &World, p: BlockPos, to: State, down: bool) -> bool {
+    fn replaces(&self, w: &View, p: BlockPos, to: State, down: bool) -> bool {
         match info(to).fluid_kind() {
             0 => true,
             1 => down && self.kind != 1,
@@ -265,7 +265,7 @@ impl Fluid {
         }
     }
     fn spread(&self, s: &mut Server, dim: Dim, p: BlockPos, st: State) {
-        let w = s.world(dim);
+        let w = &s.world(dim).view();
         let below = offset(p, DOWN);
         let b = w.get(below);
         if self.may_enter(st, DOWN, b) {
@@ -279,7 +279,7 @@ impl Fluid {
                 return;
             }
         }
-        if self.read(st) == Flow::Source || !self.is_hole(s.world(dim), p, st) {
+        if self.read(st) == Flow::Source || !self.is_hole(&s.world(dim).view(), p, st) {
             self.spread_sides(s, dim, p, st);
         }
     }
@@ -289,7 +289,7 @@ impl Fluid {
         {
             return;
         }
-        for (f, flow) in self.sides(s.world(dim), p, st) {
+        for (f, flow) in self.sides(&s.world(dim).view(), p, st) {
             let q = offset(p, f);
             let n = s.block(dim, q);
             self.enter(s, dim, q, n, f, flow);
@@ -321,7 +321,7 @@ impl Fluid {
             return;
         }
         if old != Flow::Source {
-            let new = self.settle(s.world(dim), p, st);
+            let new = self.settle(&s.world(dim).view(), p, st);
             if new != old {
                 if family(st) != Family::Liquid {
                     return;

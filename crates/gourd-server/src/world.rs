@@ -3,9 +3,32 @@ use crate::entity::{Entity, EntityId};
 use gourd_data::State;
 use gourd_data::fast::{HashMap, HashSet};
 use gourd_world::{BlockPos, Chunk, ChunkPos, Dim};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
+
+/// A world that remembers the chunk it looked at last.
+pub struct View<'a> {
+    world: &'a World,
+    last: Cell<Option<(ChunkPos, Option<&'a Chunk>)>>,
+}
+impl View<'_> {
+    /// The same as [`World::get`].
+    #[inline]
+    pub fn get(&self, p: BlockPos) -> State {
+        let at = (p.0 >> 4, p.2 >> 4);
+        let chunk = match self.last.get() {
+            Some((pos, chunk)) if pos == at => chunk,
+            _ => {
+                let chunk = self.world.chunks.get(&at);
+                self.last.set(Some((at, chunk)));
+                chunk
+            }
+        };
+        chunk.map_or(0, |c| c.get(p.0, p.1, p.2))
+    }
+}
 
 pub struct World {
     pub dim: Dim,
@@ -133,6 +156,10 @@ impl World {
     /// Block state, air where nothing is loaded.
     pub fn get(&self, p: BlockPos) -> State {
         self.chunk_at(p).map_or(0, |c| c.get(p.0, p.1, p.2))
+    }
+    /// For looking at many blocks near each other.
+    pub fn view(&self) -> View<'_> {
+        View { world: self, last: Cell::new(None) }
     }
     pub fn loaded(&self, p: BlockPos) -> bool {
         self.chunk_at(p).is_some()

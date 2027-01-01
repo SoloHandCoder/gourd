@@ -19,6 +19,19 @@ pub use zip::unzip;
 pub mod fast {
     pub type HashMap<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBuildHasher>;
     pub type HashSet<K> = std::collections::HashSet<K, rustc_hash::FxBuildHasher>;
+    /// The same as `v.floor() as i32`, which is a function call on processors without a promise of SSE 4.1.
+    #[inline(always)]
+    pub fn floor(v: f64) -> i32 {
+        let i = v as i32;
+        i.saturating_sub((i as f64 > v) as i32)
+    }
+    #[test]
+    fn floors() {
+        let edges = [0.0, -0.0, 0.5, -0.5, 1.0, -1.0, -1e-300, 2147483646.5, 2147483647.5, -2147483648.0, -2147483648.5, 1e300, -1e300];
+        for v in edges.into_iter().chain([f64::NAN, f64::INFINITY, f64::NEG_INFINITY]).chain((-999..999).map(|i| i as f64 * 0.37)) {
+            assert_eq!(floor(v), v.floor() as i32, "{v}");
+        }
+    }
 }
 
 use crate::fast::HashMap;

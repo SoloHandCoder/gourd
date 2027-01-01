@@ -1,6 +1,7 @@
 //! Gradient noise in the variants the terrain uses.
 use crate::density::Vol;
 use crate::rng::Rng;
+use gourd_data::fast::floor;
 use serde_json::Value;
 
 const GRAD: [[f32; 3]; 16] = [
@@ -101,12 +102,12 @@ impl Perlin {
             return ry as f32;
         }
         let limit = if original >= 0.0 && original < ry { original } else { ry };
-        (ry - (limit / self.smear + 1.0E-7f32 as f64).floor() * self.smear) as f32
+        (ry - floor(limit / self.smear + 1.0E-7f32 as f64) as f64 * self.smear) as f32
     }
     pub fn get(&self, x: f64, y: f64, z: f64) -> f32 {
         let [ox, oy, oz] = self.t.off;
         let (px, py, pz) = (wrap(x) + ox, wrap(y) + oy, wrap(z) + oz);
-        let (fx, fy, fz) = (px.floor(), py.floor(), pz.floor());
+        let (fx, fy, fz) = (floor(px) as f64, floor(py) as f64, floor(pz) as f64);
         let (rx, ry, rz) = ((px - fx) as f32, py - fy, (pz - fz) as f32);
         let ix = fx as i32;
         let c = self.corners(self.t.p(ix), self.t.p(ix + 1), fy as i32, fz as i32, rx, rz);
@@ -120,18 +121,18 @@ impl Perlin {
             .map(|i| {
                 let orig = v.y(i) as f64 * ys;
                 let y = wrap(orig) + oy;
-                let f = y.floor();
+                let f = floor(y) as f64;
                 (f as i32, fade((y - f) as f32), self.smeared(orig, y - f))
             })
             .collect();
         for x in 0..v.size[0] {
             let px = wrap(v.x(x) as f64 * xz) + ox;
-            let fx = px.floor();
+            let fx = floor(px) as f64;
             let rx = (px - fx) as f32;
             let (x0, x1, ax) = (self.t.p(fx as i32), self.t.p(fx as i32 + 1), fade(rx));
             for z in 0..v.size[2] {
                 let pz = wrap(v.z(z) as f64 * xz) + oz;
-                let fz = pz.floor();
+                let fz = floor(pz) as f64;
                 let rz = (pz - fz) as f32;
                 let az = fade(rz);
                 let mut row = rows.next().unwrap();

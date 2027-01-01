@@ -1,6 +1,7 @@
 //! Moving boxes through the world. Shared by items, mobs and projectiles.
 use crate::entity::{Body, Vec3};
-use crate::world::World;
+use crate::world::{View, World};
+use gourd_data::fast::floor;
 use gourd_data::{Aabb, State, block_in_tag, block_of, flag, info, shape};
 use gourd_world::BlockPos;
 use std::sync::LazyLock;
@@ -22,8 +23,8 @@ pub fn body_box(b: &Body) -> Aabb {
 }
 /// Collision boxes of blocks touching `area`, in world coordinates. Unloaded chunks are empty.
 pub fn block_boxes(w: &World, area: Aabb) -> Vec<Aabb> {
-    let lo = area.min.map(|c| (c - 1e-7).floor() as i32);
-    let hi = area.max.map(|c| (c + 1e-7).floor() as i32);
+    let lo = area.min.map(|c| floor(c - 1e-7));
+    let hi = area.max.map(|c| floor(c + 1e-7));
     let mut out = vec![];
     for x in lo[0]..=hi[0] {
         for z in lo[2]..=hi[2] {
@@ -90,7 +91,7 @@ pub fn move_body(w: &World, b: &mut Body, step: f64) -> Hit {
     // looking for blocks along the way of something absurdly fast would take for ever
     b.vel = b.vel.map(|v| if v.is_finite() { v.clamp(-100.0, 100.0) } else { 0.0 });
     let here = b.chunk();
-    let there = |x: f64, z: f64| ((b.pos[0] + x).floor() as i32 >> 4, (b.pos[2] + z).floor() as i32 >> 4);
+    let there = |x: f64, z: f64| (floor(b.pos[0] + x) >> 4, floor(b.pos[2] + z) >> 4);
     let next = there(b.vel[0], b.vel[2]);
     if !w.chunks.contains_key(&here) {
         return Hit { x: false, y: false, z: false };
@@ -173,8 +174,8 @@ pub(crate) static SPECIAL: LazyLock<Vec<bool>> = LazyLock::new(|| {
 });
 /// What a body touches or stands on, a bit more than its box.
 fn reach(b: &Aabb) -> (BlockPos, BlockPos) {
-    let lo = [b.min[0] - 0.01, b.min[1] - 0.2, b.min[2] - 0.01].map(|c| c.floor() as i32);
-    let hi = b.max.map(|c| (c + 0.01).floor() as i32);
+    let lo = [b.min[0] - 0.01, b.min[1] - 0.2, b.min[2] - 0.01].map(floor);
+    let hi = b.max.map(|c| floor(c + 0.01));
     (lo.into(), hi.into())
 }
 /// Looks whether a body touches anything but air and ordinary blocks and remembers it if not. That is so for nearly all
@@ -203,7 +204,7 @@ pub fn chokes(w: &World, b: &Body) -> bool {
 pub fn smothers(w: &World, eye: Vec3, width: f64) -> bool {
     let r = width * 0.4;
     let (lo, hi) = ([eye[0] - r, eye[2] - r], [eye[0] + r, eye[2] + r]);
-    let y = eye[1].floor() as i32;
+    let y = floor(eye[1]);
     let inside = |x: i32, z: i32| {
         let i = info(w.get((x, y, z)));
         let at = [x as f64, y as f64, z as f64];
@@ -213,7 +214,7 @@ pub fn smothers(w: &World, eye: Vec3, width: f64) -> bool {
         };
         i.is(flag::SUFFOCATING) && shape(i.collision).iter().any(hit)
     };
-    (lo[0].floor() as i32..=hi[0].floor() as i32).any(|x| (lo[1].floor() as i32..=hi[1].floor() as i32).any(|z| inside(x, z)))
+    (floor(lo[0])..=floor(hi[0])).any(|x| (floor(lo[1])..=floor(hi[1])).any(|z| inside(x, z)))
 }
 /// Is it known that there is nothing special around a body, and that its head is free?
 pub fn is_plain(w: &World, b: &Body) -> bool {
@@ -282,7 +283,7 @@ pub fn medium(w: &World, b: &Body) -> Medium {
         return Medium::default();
     }
     let a = body_box(b);
-    let (lo, hi) = (a.min.map(|c| (c + 1e-3).floor() as i32), a.max.map(|c| (c - 1e-3).floor() as i32));
+    let (lo, hi) = (a.min.map(|c| floor(c + 1e-3)), a.max.map(|c| floor(c - 1e-3)));
     let mut m = Medium::default();
     let feet = b.block_pos();
     for x in lo[0]..=hi[0] {
@@ -342,7 +343,7 @@ pub fn travel(w: &World, b: &mut Body, m: &Medium, t: Travel) -> Hit {
     let push = if m.lava > 0.0 { 0.0023 } else { 0.014 };
     (0..3).for_each(|i| b.vel[i] += m.flow[i] * push);
     let deep = m.water.max(m.lava);
-    let below = (b.pos[0].floor() as i32, (b.pos[1] - 0.5).floor() as i32, b.pos[2].floor() as i32);
+    let below = (floor(b.pos[0]), floor(b.pos[1] - 0.5), floor(b.pos[2]));
     let ground = block_of(w.get(below));
     if let Some(power) = t.jump {
         if deep > 0.4 || deep > 0.0 && !b.on_ground {
@@ -421,7 +422,11 @@ pub fn raycast_solid(w: &World, from: Vec3, dir: Vec3) -> Option<(BlockPos, usiz
 }
 /// Like [`raycast`], with a choice of which shape to test.
 pub fn cast(w: &World, from: Vec3, dir: Vec3, shape_of: impl Fn(State) -> u16) -> Option<(BlockPos, usize, Vec3)> {
-    let mut cell = from.map(|c| c.floor() as i32);
+    cast_in(&w.view(), from, dir, shape_of)
+}
+/// Like [`cast`], for many rays near each other.
+pub fn cast_in(w: &View, from: Vec3, dir: Vec3, shape_of: impl Fn(State) -> u16) -> Option<(BlockPos, usize, Vec3)> {
+    let mut cell = from.map(floor);
     let len = (dir[0].powi(2) + dir[1].powi(2) + dir[2].powi(2)).sqrt();
     if len == 0.0 {
         return None;
@@ -524,7 +529,7 @@ mod tests {
         let to = run(&w, 40, Travel { input: [0.23, 0.0, 0.0], ..Travel::default() });
         // 2.3 blocks per second, as measured in vanilla
         assert!((to[0] - up[0] - 4.4).abs() < 0.4, "walks: {to:?}");
-        w.set_raw((to[0].floor() as i32, -60, 2), state::COBWEB);
+        w.set_raw((floor(to[0]), -60, 2), state::COBWEB);
         let stuck = run(&w, 40, Travel { input: [0.0, 0.0, 0.23], ..Travel::default() });
         assert!(stuck[2] - to[2] < 0.6, "webbed: {stuck:?}");
     }

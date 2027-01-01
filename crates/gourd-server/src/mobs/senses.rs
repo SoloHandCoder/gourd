@@ -5,7 +5,7 @@ use crate::near::Crowd;
 use crate::player::GameMode;
 use crate::server::Server;
 use gourd_data::entity::PLAYER;
-use gourd_data::fast::{HashMap, HashSet};
+use gourd_data::fast::{HashMap, HashSet, floor};
 use gourd_world::ChunkPos;
 use uuid::Uuid;
 
@@ -184,7 +184,7 @@ impl Senses {
 }
 
 fn chunk(p: Vec3) -> ChunkPos {
-    (p[0].floor() as i32 >> 4, p[2].floor() as i32 >> 4)
+    (floor(p[0]) >> 4, floor(p[2]) >> 4)
 }
 pub fn is_player(s: &Snap) -> bool {
     s.kind == PLAYER

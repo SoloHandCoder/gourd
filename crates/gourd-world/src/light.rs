@@ -146,8 +146,14 @@ impl<'a> Grid<'a> {
         let (s, i) = ((c >> 16) as usize, Self::index(c));
         Some((chunk.layer(layer)[s + 1].get(i), TABLES.of(chunk.sections[s].states.get(i))))
     }
+    #[inline]
+    fn optics(&self, c: Cell) -> Optics {
+        self.chunk(c).map_or(TABLES.of(0), |k| TABLES.of(k.sections[(c >> 16) as usize].states.get(Self::index(c))))
+    }
+    /// 0 in chunks that are not there.
+    #[inline]
     fn level(&self, layer: usize, c: Cell) -> u8 {
-        self.look(layer, c).map_or(0, |l| l.0)
+        self.chunk(c).map_or(0, |k| k.layer(layer)[(c >> 16) as usize + 1].get(Self::index(c)))
     }
     fn set(&mut self, layer: usize, c: Cell, v: u8) {
         if let Some(chunk) = &mut self.chunks[((c >> 4 & 3) + (c >> 10 & 3) * 3) as usize] {
@@ -174,7 +180,7 @@ impl<'a> Grid<'a> {
         while let Some((c, old)) = self.down.pop() {
             for face in 0..6 {
                 let Some(n) = self.step(c, face) else { continue };
-                let Some((v, o)) = self.look(layer, n) else { continue };
+                let v = self.level(layer, n);
                 if v == 0 {
                     continue;
                 }
@@ -184,8 +190,11 @@ impl<'a> Grid<'a> {
                 }
                 self.set(layer, n, 0);
                 self.down.push((n, v));
-                if layer == BLOCK && o.emission > 0 {
-                    self.sources.push((n, o.emission));
+                if layer == BLOCK {
+                    let emission = self.optics(n).emission;
+                    if emission > 0 {
+                        self.sources.push((n, emission));
+                    }
                 }
             }
         }
@@ -204,7 +213,13 @@ impl<'a> Grid<'a> {
                 }
                 for face in 0..6 {
                     let Some(n) = self.step(c, face) else { continue };
-                    let Some((v, to)) = self.look(layer, n) else { continue };
+                    // looking at the block is only worth it where light could get brighter
+                    let Some(chunk) = self.chunk(n) else { continue };
+                    let v = chunk.layer(layer)[(n >> 16) as usize + 1].get(Self::index(n));
+                    if v + 1 >= level {
+                        continue;
+                    }
+                    let to = self.optics(n);
                     let new = level.saturating_sub(to.cost);
                     if new > v && !TABLES.sealed(from, to, face) {
                         self.set(layer, n, new);

@@ -3,7 +3,7 @@ use crate::net::Conn;
 use crate::plugins::hidden::Hidden;
 use crate::server::Server;
 use bytes::Bytes;
-use gourd_data::fast::{HashMap, HashSet};
+use gourd_data::fast::{HashMap, HashSet, floor};
 use gourd_data::packet::play_s2c as s2c;
 use gourd_data::{Entity as EntityType, entity_type};
 use gourd_protocol::{ItemStack, Packet, Reader};
@@ -483,7 +483,7 @@ impl Body {
 }
 
 pub fn block_pos(p: Vec3) -> BlockPos {
-    (p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32)
+    (floor(p[0]), floor(p[1]), floor(p[2]))
 }
 pub fn distance(a: Vec3, b: Vec3) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()

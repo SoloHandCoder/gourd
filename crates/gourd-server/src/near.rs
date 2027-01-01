@@ -1,7 +1,7 @@
 //! Who is close to what: the chunks around players and the distance to the nearest one, for work that would otherwise
 //! compare every chunk or entity with every player.
 use crate::entity::{Vec3, distance};
-use gourd_data::fast::HashMap;
+use gourd_data::fast::{HashMap, floor};
 use gourd_world::{BlockPos, Chunk, ChunkPos};
 use rayon::prelude::*;
 
@@ -180,7 +180,7 @@ impl Crowd {
     }
 }
 fn cell(p: Vec3) -> (i32, i32) {
-    ((p[0] / CELL).floor() as i32, (p[2] / CELL).floor() as i32)
+    (floor(p[0] / CELL), floor(p[2] / CELL))
 }
 
 #[cfg(test)]

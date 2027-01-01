@@ -1,7 +1,7 @@
 //! Damage between entities, projectiles, explosions.
 use crate::entity::{Body, EntityId, Kind, Vec3, block_pos, distance};
 use crate::events::Event;
-use crate::physics::{body_box, raycast_solid};
+use crate::physics::{body_box, cast_in};
 use crate::projectile::{Pickup, Projectile, living_near};
 use crate::server::Server;
 use crate::stats::{Hit, attribute, component, enchant, enchant_bonus};
@@ -365,6 +365,7 @@ pub fn gust(s: &mut Server, dim: Dim, pos: Vec3, power: f32, source: Option<Enti
 /// With `soft` almost everything gives way.
 fn blasted(s: &Server, dim: Dim, pos: Vec3, power: f32, soft: bool) -> Vec<BlockPos> {
     let w = s.world(dim);
+    let view = w.view();
     let mut out = HashSet::default();
     for (x, y, z) in (0..16).flat_map(|x| (0..16).flat_map(move |y| (0..16).map(move |z| (x, y, z)))) {
         if ![x, y, z].iter().any(|c| matches!(c, 0 | 15)) {
@@ -382,7 +383,7 @@ fn blasted(s: &Server, dim: Dim, pos: Vec3, power: f32, soft: bool) -> Vec<Block
             // several steps are in the same block
             let state = match last {
                 Some((q, state)) if q == p => state,
-                _ => w.get(p),
+                _ => view.get(p),
             };
             last = Some((p, state));
             if state != 0 {
@@ -405,10 +406,11 @@ fn exposure(w: &World, from: Vec3, a: &Aabb) -> f64 {
     let step: Vec3 = std::array::from_fn(|i| 1.0 / ((a.max[i] - a.min[i]) * 2.0 + 1.0));
     let (mut seen, mut all) = (0, 0);
     let count = step.map(|s| (1.0 / s) as i32);
+    let w = w.view();
     for (x, y, z) in (0..=count[0]).flat_map(|x| (0..=count[1]).flat_map(move |y| (0..=count[2]).map(move |z| (x, y, z)))) {
         let at: Vec3 = std::array::from_fn(|i| a.min[i] + (a.max[i] - a.min[i]) * ([x, y, z][i] as f64 * step[i]).min(1.0));
         all += 1;
-        seen += raycast_solid(w, at, std::array::from_fn(|i| from[i] - at[i])).is_none() as i32;
+        seen += cast_in(&w, at, std::array::from_fn(|i| from[i] - at[i]), |s| info(s).collision).is_none() as i32;
     }
     seen as f64 / all as f64
 }
