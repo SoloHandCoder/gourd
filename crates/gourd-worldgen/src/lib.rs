@@ -76,9 +76,19 @@ struct World {
 
 /// Remembers recent chunks. Threads that need the same one wait for each other instead of making it twice.
 struct Cache<T> {
-    map: Mutex<HashMap<ChunkPos, (u64, Arc<OnceLock<Arc<T>>>)>>,
+    map: Mutex<HashMap<ChunkPos, Slot<T>>>,
     size: AtomicUsize,
+    /// Calls of [`Cache::forget_old`] so far.
+    round: AtomicU64,
 }
+struct Slot<T> {
+    /// When it was used last: a number that grows with each use, and the round.
+    used: u64,
+    round: u64,
+    value: Arc<OnceLock<Arc<T>>>,
+}
+/// Rounds (seconds) that something unused is remembered.
+const KEEP: u64 = 60;
 /// Bases and diffs to remember, for a number of players. A finished chunk needs 25 bases and 9 diffs, nearly all of which
 /// the next row of chunks needs as well: with fewer, everything is made again for every row.
 fn sizes(players: usize) -> (usize, usize) {
@@ -87,7 +97,7 @@ fn sizes(players: usize) -> (usize, usize) {
 
 impl<T> Cache<T> {
     fn new(size: usize) -> Self {
-        Self { map: Mutex::default(), size: size.into() }
+        Self { map: Mutex::default(), size: size.into(), round: 0.into() }
     }
     fn get(&self, pos: ChunkPos, make: impl FnOnce() -> T) -> Arc<T> {
         static CLOCK: AtomicU64 = AtomicU64::new(0);
@@ -97,16 +107,28 @@ impl<T> Cache<T> {
             let size = self.size.load(Ordering::Relaxed);
             if m.len() >= size && !m.contains_key(&pos) {
                 // drop a quarter at once, so that this happens rarely
-                let mut ages: Vec<u64> = m.values().map(|e| e.0).collect();
+                let mut ages: Vec<u64> = m.values().map(|e| e.used).collect();
                 let old = ages.len() - size / 4 * 3;
                 let limit = *ages.select_nth_unstable(old).1;
-                m.retain(|_, e| e.0 > limit);
+                m.retain(|_, e| e.used > limit);
             }
-            let e = m.entry(pos).or_default();
-            e.0 = now;
-            e.1.clone()
+            let round = self.round.load(Ordering::Relaxed);
+            let e = m.entry(pos).or_insert_with(|| Slot { used: 0, round, value: Arc::default() });
+            (e.used, e.round) = (now, round);
+            e.value.clone()
         };
         slot.get_or_init(|| Arc::new(make())).clone()
+    }
+    /// Takes out what wasn't used for a while. Freeing it takes time, so the caller decides where that happens.
+    fn forget_old(&self) -> Vec<Slot<T>> {
+        let round = self.round.fetch_add(1, Ordering::Relaxed);
+        let mut m = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        let old: Vec<ChunkPos> = m.iter().filter(|(_, e)| e.round + KEEP < round).map(|(p, _)| *p).collect();
+        let out = old.iter().filter_map(|p| m.remove(p)).collect();
+        if m.capacity() > 4 * m.len().max(256) {
+            m.shrink_to_fit();
+        }
+        out
     }
 }
 
@@ -195,6 +217,10 @@ impl Generator for NormalGenerator {
         let (w, (bases, diffs)) = (&self.dims[dim as usize], sizes(players.max(1)));
         w.bases.size.store(bases, Ordering::Relaxed);
         w.diffs.size.store(diffs, Ordering::Relaxed);
+        let old = (w.bases.forget_old(), w.diffs.forget_old());
+        if !old.0.is_empty() || !old.1.is_empty() {
+            std::thread::spawn(move || drop(old));
+        }
     }
     fn find_biome(&self, dim: Dim, wanted: &[u16], from: BlockPos, radius: i32) -> Option<(u16, BlockPos)> {
         self.dims[dim as usize].terrain.find_biome(wanted, from, radius)
