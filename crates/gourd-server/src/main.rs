@@ -1,6 +1,9 @@
 use gourd_server::{Config, Server, level, upgrade};
 use std::path::Path;
 
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> anyhow::Result<()> {
     let began = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
